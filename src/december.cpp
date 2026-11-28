@@ -52,9 +52,11 @@ void snow(TFT_eSPI& t, uint32_t now, int w, int h, uint32_t salt) {
     }
 }
 
-// The flare: the bulb the advert count lands on lights white for a moment
-// each time a new advert comes in.
-uint32_t s_advLast = 0, s_advAt = 0;
+// Flash only on real classified lifetime-counter increments, not raw adverts.
+uint32_t s_seen[(unsigned)DetectionType::COUNT]={};
+uint32_t s_flareAt=0,s_snowStart=0;
+bool s_seeded=false,s_flare=false,s_snowStarted=false;
+DetectionType s_flareType=DetectionType::UNKNOWN;
 
 void lights(TFT_eSPI& t, uint32_t now, int w, int top) {
     static const DetectionType KINDS[6] = {
@@ -64,10 +66,7 @@ void lights(TFT_eSPI& t, uint32_t now, int w, int top) {
     uint16_t pal[6];
     for (int i = 0; i < 6; i++) pal[i] = Theme::colorFor(KINDS[i]);
 
-    const uint32_t adv = advertsSeen();
-    if (adv != s_advLast) { s_advLast = adv; s_advAt = now; }
-    const bool flaring = now - s_advAt < 350;
-    const int flareK = (int)(adv % 27U);
+    const bool flaring=s_flare && (uint32_t)(now-s_flareAt)<350;
     const int chase = (int)(now / 200U);
 
     // Three swags across the width, as in the lab: ends a little off screen.
@@ -83,12 +82,12 @@ void lights(TFT_eSPI& t, uint32_t now, int w, int top) {
             const int y = ys[s] + (int)((ys[s + 1] - ys[s]) * u + sag[s] * 4.0f * u * (1.0f - u));
             t.drawLine(px, py, x, y, 0x1A45);
             if (i < SEG) {
-                const int k = s * SEG + i - s;               // 0..26 along all three
-                const bool flare = flaring && k == flareK;
+                const int k = s*(SEG-1)+i-1; // 0..26, no duplicate indices
+                const bool flare=flaring && (k%6)==((unsigned)s_flareType%6);
                 const bool on = ((k + chase) % 3) != 0;
                 if (flare) t.drawCircle(x, y + 3, 4, 0xFFFF);
                 t.fillRect(x - 1, y, 3, 1, 0x2945);
-                t.fillRect(x - 1, y + 1, 3, 4, flare ? 0xFFFF : on ? pal[k % 6] : 0x3986);
+                t.fillRect(x - 1, y + 1, 3, 4, flare ? Theme::colorFor(s_flareType) : on ? pal[k % 6] : 0x3986);
             }
             px = x; py = y;
         }
@@ -96,9 +95,11 @@ void lights(TFT_eSPI& t, uint32_t now, int w, int top) {
 }
 
 // A drift along the floor, its height per column from two sine waves.
-void drift(TFT_eSPI& t, int w, int floorY) {
+void drift(TFT_eSPI& t, uint32_t now, int w, int floorY) {
+    const uint32_t age=(uint32_t)(now-s_snowStart)/15000u;
+    const int extra=age>8?8:(int)age;
     for (int x = 0; x < w; x += 2) {
-        const int hgt = (int)lroundf(4.0f + 2.0f * sinf(x * 0.05f) + 1.5f * sinf(x * 0.13f + 1.0f));
+        const int hgt = extra+(int)lroundf(4.0f + 2.0f * sinf(x * 0.05f) + 1.5f * sinf(x * 0.13f + 1.0f));
         t.fillRect(x, floorY - hgt, 2, hgt, 0xF7BF);
         t.fillRect(x, floorY - hgt, 2, 1, 0xFFFF);
     }
@@ -130,10 +131,21 @@ bool active(uint32_t nowMs) {
     return s_on;
 }
 
+void observe(const DetectionEngine& eng,uint32_t now,bool enabled){
+    if(!enabled){s_seeded=false;s_flare=false;s_snowStarted=false;return;}
+    if(!s_snowStarted){s_snowStarted=true;s_snowStart=now;}
+    for(unsigned i=1;i<(unsigned)DetectionType::COUNT;++i){
+        const auto type=(DetectionType)i;
+        const uint32_t count=eng.lifetimeTypeCount(type);
+        if(s_seeded && count>s_seen[i]){s_flare=true;s_flareAt=now;s_flareType=type;}
+        s_seen[i]=count;
+    }
+    s_seeded=true;
+}
 void back(TFT_eSPI& t, uint32_t now, int w, int top, int floorY) {
     snow(t, now, w, floorY, 0);
     lights(t, now, w, top);
-    drift(t, w, floorY);
+    drift(t, now, w, floorY);
 }
 
 void front(TFT_eSPI& t, uint32_t now, int w, int top, int floorY) {

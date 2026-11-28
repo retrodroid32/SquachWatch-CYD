@@ -2945,7 +2945,9 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     Theme::clearBackgroundFloor();
     FrameProf::lap(FrameProf::BG);
 #if defined(FREENOVE35_N)
-    if(December::active(now)) December::back(t,now,w,titleBottom,squachyBottom);
+    const bool seasonal=December::active(now);
+    if(advance) December::observe(eng,now,seasonal);
+    if(seasonal) December::back(t,now,w,titleBottom,squachyBottom);
 #endif
 #if defined(FREENOVE35_N)
     drawTerminalRows(t,eng,w,headlineTop-8,Settings::boringMode() && !scanMenu &&

@@ -1,2 +1,2 @@
-R16.1.15-CUMULATIVE-XMAS1
-Begin R16.2 seasonal integration on Freenove 3.5 only: upstream snow, drift, three strings and classic hat, local calendar, seven guessed cold boots, appearance setting, holiday prompt and XMAS controls. Preserve cumulative scanner, alert and OTA gates. Full CI and LAB requested.
+R16.1.16-CUMULATIVE-XMAS2
+Freenove seasonal wizard and tinfoil outfit variants, actual classified detection flashes, progressive bounded snow drift, and corrected bulb indexing. Preserve R16.1.15 and classic OTA capacity. Full CI and LAB requested.

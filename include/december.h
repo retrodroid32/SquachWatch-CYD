@@ -13,6 +13,7 @@ static_assert(!dateAllows(11,1,true,8),"guessed limit");
 class TFT_eSPI;
 namespace December {
 bool active(uint32_t now);void setForce(uint8_t mode);uint8_t force();
+void observe(const DetectionEngine&,uint32_t,bool);
 void back(TFT_eSPI&,uint32_t,int,int,int);void front(TFT_eSPI&,uint32_t,int,int,int);
 void hat(TFT_eSPI&,int,int,uint32_t,float);
 enum class CardHit:uint8_t{NONE,CARD,OFF,KEEP};
