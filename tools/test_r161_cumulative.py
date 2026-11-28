@@ -65,6 +65,8 @@ markers={
         "+%u WAITING",
         "Settings::privacyMode()",
         "context+used",
+        "elapsed/1500u",
+        't.textWidth(" | +255 WAITING")',
         "uiAlertSetSpam"
     ],
     "include/info_card.h": [

@@ -14,6 +14,12 @@
 #include "ui_dex.h"
 #include <Arduino.h>
 
+// Classic OTA capacity experiment: limit compiler duplication in the settings
+// screen only. Keep the renderer, radio paths and library configuration intact.
+#if defined(ARDUINO_ARCH_ESP32) && defined(CYD) && !defined(FREENOVE35_N)
+#pragma GCC optimize ("Os","no-inline-small-functions","no-ipa-cp-clone")
+#endif
+
 // Was 16, which put the first row's top edge 4px ABOVE the bottom of the
 // title bar's 20px icon box (Theme::ICON_BOX_H) -- so the strip a thumb
 // reaches for to open/close this screen overlapped the first row's tap

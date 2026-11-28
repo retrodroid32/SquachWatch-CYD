@@ -1,2 +1,2 @@
-R16.1.13-CUMULATIVE-TERMINAL
-Freenove Boring Mode terminal background: real scrollable detection rows, identity-safe tap to existing alert card, return to terminal, no timeout on manually inspected cards. Preserve all R16.1.12 behavior. Full CI and LAB requested.
+R16.1.14-CUMULATIVE-OWNER-SIZE
+Enable actual tracker owner state on compact alert displays, reserve queue suffix width, alternate context when needed. Apply classic-only compiler size experiment on mascot body/outfit and settings without removing features. Full CI and LAB requested; compare real image bytes and hardware animation cadence.
