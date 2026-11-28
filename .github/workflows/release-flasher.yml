@@ -302,6 +302,11 @@ jobs:
       - name: Install PlatformIO
         run: pip install --upgrade platformio
 
+      - name: Verify real classic LTO toolchain before firmware build
+        run: |
+          pio pkg install -e cyd-ili9341-fast
+          bash tools/verify_classic_lto_toolchain.sh
+
       - name: Validate board matrix and release metadata
         run: python tools/board_matrix.py validate
 
@@ -321,6 +326,7 @@ jobs:
           # Compare FINAL ESP32 image bytes to the actual partition table.
           # The ELF estimate overlooked a 240-byte overflow and shipped black-screen LAB firmware.
           python3 tools/check_app_image_sizes.py $(python tools/board_matrix.py list release)
+          python3 tools/check_classic_flash_recovery.py
           # Compile-only capacitive Phantom: CI/source coverage, never published.
           pio run -e rlphantom
 

@@ -1,2 +1,2 @@
-R16.1.19-CUMULATIVE-FREENOVE-ANIMATION-PERF
-Freenove physical-row mapping and bulk RGB565 copy, same DMA scratch size and rotation, cached snow profile, measured [fn-frame] push/hash/copy/wire and physical frame rate. Test exact pixel/hash equivalence across all rotations. No classic CYD changes.
+R16.1.20-CUMULATIVE-CLASSIC-FLASH-RECOVERY
+Integrate CI 1235 verified classic LTO (75,968–77,360 bytes recovered) on the R16.1.19 parent, preserving Freenove animation hardware fix. Both Build and Release verify exact toolchain smoke test, partition safety and 64 KiB recovery. Request full matched LAB firmware.
