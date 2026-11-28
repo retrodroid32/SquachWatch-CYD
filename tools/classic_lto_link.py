@@ -1,14 +1,13 @@
-"""Use GCC's linker plugin with the pinned ESP32 Arduino toolchain.
+"""Force actual LTO on the six classic CYD profiles.
 
-PlatformIO 6.5.0's normal binutils archive and link commands reported
-'plugin needed to handle lto object' in CI 1232. Compile fat LTO objects
-so archives cloned before this post hook still contain real machine code
-and an ordinary symbol index. Explicitly enable LTO on the final compiler
-driver link command; build_flags alone does not guarantee LINKFLAGS.
+CI 1233 linked fat objects as normal machine code: the core's -fno-lto
+was still present and gcc reported only the unresolved plugin basename.
+Do not silently accept a missing plugin or conflicting options.
 """
 Import("env")
 import os
 import subprocess
+from pathlib import Path
 
 PROFILES = {
     "cyd", "cyd-ili9341", "cyd32-st7798",
@@ -31,9 +30,16 @@ if env["PIOENV"] in PROFILES:
         [cc, "-print-file-name=liblto_plugin.so" if os.name != "nt"
          else "-print-file-name=liblto_plugin-0.dll"], text=True
     ).strip()
-    # Explicit linker-driver flags are necessary, not '-Wl,-flto'.
-    env.Replace(AR=tool("gcc-ar"), RANLIB=tool("gcc-ranlib"))
-    env.AppendUnique(LINKFLAGS=["-flto=4", "-fuse-linker-plugin", "-Wl,-u,app_main"])
-    print("CLASSIC LTO:", env["PIOENV"], "AR:", env["AR"],
-          "RANLIB:", env["RANLIB"], "LINKFLAGS:", env["LINKFLAGS"],
-          "plugin:", plugin)
+    if not Path(plugin).is_file():
+        raise RuntimeError("GCC did not resolve the LTO plugin: " + plugin)
+    # Arduino's explicit -fno-lto is incompatible with this experiment.
+    # Keep all other framework compile/link options, including ROM scripts,
+    # entry-point retention and section garbage collection.
+    for key in ("CCFLAGS", "CFLAGS", "CXXFLAGS", "LINKFLAGS"):
+        flags = env.get(key, [])
+        env.Replace(**{key: [f for f in flags if str(f) != "-fno-lto"]})
+    env.Replace(LINK=tool("g++"), AR=tool("gcc-ar"), RANLIB=tool("gcc-ranlib"))
+    env.AppendUnique(CCFLAGS=["-flto=4", "-ffat-lto-objects"])
+    env.AppendUnique(LINKFLAGS=["-Os", "-flto=4", "-fuse-linker-plugin", "-Wl,-u,app_main"])
+    print("CLASSIC LTO:", env["PIOENV"], "LINK:", env["LINK"],
+          "AR:", env["AR"], "LINKFLAGS:", env["LINKFLAGS"], "plugin:", plugin)

@@ -53,6 +53,11 @@ jobs:
       - name: Install PlatformIO
         run: pip install --upgrade platformio
 
+      - name: Verify real classic LTO toolchain before firmware build
+        run: |
+          pio pkg install -e cyd-ili9341-fast
+          bash tools/verify_classic_lto_toolchain.sh
+
       # The board matrix is the authority for CI. Every release profile,
       # including the fast display variants and T-Watch beta, must compile
       # here. The known-boot-looping 3.5-inch development profile stays out

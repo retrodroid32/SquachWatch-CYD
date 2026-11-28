@@ -11,3 +11,7 @@ No LAB publication request is changed on this candidate branch. The authoritativ
 
 ## CI 1232 correction
 Build 1232 failed before measuring sizes: plain binutils reported that LTO objects needed a plugin, then FreeRTOS could not resolve app_main. Candidate B uses fat LTO objects, GCC-aware archive tools and explicit final LINKFLAGS. Existing 64 KiB gate remains mandatory. No partition or feature changes.
+
+
+## CI 1233 correction
+All targets linked but no flash recovery occurred; ILI9341 FAST had 8,176 bytes free and failed the unchanged 8,192-byte OTA gate. The printed flags contained -fno-lto and the plugin probe returned an unresolved filename. Candidate C removes the conflicting flag, explicitly uses the C++ linker driver, refuses a missing plugin, restores only the exact same checksum-verified Espressif toolchain version in Linux CI when necessary, and requires a real slim-object archive/link smoke test. Neither the 64 KiB gate nor the OTA gate is relaxed.
