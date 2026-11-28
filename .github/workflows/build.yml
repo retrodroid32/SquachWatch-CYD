@@ -178,6 +178,8 @@ jobs:
           python3 tools/test_check_app_image_sizes.py
           python3 tools/test_verify_lab_site_partitions.py
           python3 tools/test_blackbox_ota_layout.py
+      - name: Verify Freenove seasonal header is self-contained
+        run: g++ -std=c++11 -DFREENOVE35_N=1 -Iinclude -fsyntax-only test/december_header_compile.cpp
       - name: Run host tests
         run: make -C test
       - name: Verify upstream v1.48 Phase 1 guards
