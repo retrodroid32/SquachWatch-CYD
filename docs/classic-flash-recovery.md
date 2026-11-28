@@ -15,3 +15,7 @@ Build 1232 failed before measuring sizes: plain binutils reported that LTO objec
 
 ## CI 1233 correction
 All targets linked but no flash recovery occurred; ILI9341 FAST had 8,176 bytes free and failed the unchanged 8,192-byte OTA gate. The printed flags contained -fno-lto and the plugin probe returned an unresolved filename. Candidate C removes the conflicting flag, explicitly uses the C++ linker driver, refuses a missing plugin, restores only the exact same checksum-verified Espressif toolchain version in Linux CI when necessary, and requires a real slim-object archive/link smoke test. Neither the 64 KiB gate nor the OTA gate is relaxed.
+
+
+## CI 1234 correction
+The checksum verified, but the preflight exited without identifying the failing command. Candidate D locates the actual compiler executable and plugin rather than assuming archive layout or trusting a basename-only GCC probe; it uses explicit plugin-aware binutils and compiler search prefixes, and fails with command-level diagnostics if unavailable. The tightest classic variant is compiled and measured before spending time on all remaining boards. Full unchanged recovery and OTA gates still apply.

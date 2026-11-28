@@ -31,15 +31,24 @@ if env["PIOENV"] in PROFILES:
          else "-print-file-name=liblto_plugin-0.dll"], text=True
     ).strip()
     if not Path(plugin).is_file():
-        raise RuntimeError("GCC did not resolve the LTO plugin: " + plugin)
+        names = ("liblto_plugin-0.dll",) if os.name == "nt" else (
+            "liblto_plugin.so", "liblto_plugin.so.0", "liblto_plugin.so.0.*")
+        candidates = [p for name in names for p in Path(pkg).rglob(name) if p.is_file()]
+        if not candidates:
+            raise RuntimeError("Pinned GCC contains no usable LTO plugin: " + plugin)
+        plugin = str(candidates[0].resolve())
+    plugin_dir = str(Path(plugin).parent) + os.sep
+    prefix = "-B" + plugin_dir
     # Arduino's explicit -fno-lto is incompatible with this experiment.
     # Keep all other framework compile/link options, including ROM scripts,
     # entry-point retention and section garbage collection.
     for key in ("CCFLAGS", "CFLAGS", "CXXFLAGS", "LINKFLAGS"):
         flags = env.get(key, [])
         env.Replace(**{key: [f for f in flags if str(f) != "-fno-lto"]})
-    env.Replace(LINK=tool("g++"), AR=tool("gcc-ar"), RANLIB=tool("gcc-ranlib"))
-    env.AppendUnique(CCFLAGS=["-flto=4", "-ffat-lto-objects"])
-    env.AppendUnique(LINKFLAGS=["-Os", "-flto=4", "-fuse-linker-plugin", "-Wl,-u,app_main"])
+    env.Replace(LINK=tool("g++"), AR=tool("ar"), RANLIB=tool("ranlib"))
+    env.Prepend(ARFLAGS=["--plugin", plugin])
+    env.Replace(RANLIBCOM='$RANLIB --plugin "' + plugin + '" $TARGET')
+    env.AppendUnique(CCFLAGS=[prefix, "-flto=4", "-ffat-lto-objects"])
+    env.AppendUnique(LINKFLAGS=[prefix, "-Os", "-flto=4", "-fuse-linker-plugin", "-Wl,-u,app_main"])
     print("CLASSIC LTO:", env["PIOENV"], "LINK:", env["LINK"],
           "AR:", env["AR"], "LINKFLAGS:", env["LINKFLAGS"], "plugin:", plugin)
