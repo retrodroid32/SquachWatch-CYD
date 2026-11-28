@@ -1,6 +1,9 @@
 // SquachWatch-CYD — clear (idle) screen implementation
 #include "ui_clear.h"
 #if defined(FREENOVE35_N)
+#include "december.h"
+#endif
+#if defined(FREENOVE35_N)
 #include "privacy.h"
 #endif
 #include "clock.h"      // the watch's corner clock
@@ -2942,6 +2945,9 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     Theme::clearBackgroundFloor();
     FrameProf::lap(FrameProf::BG);
 #if defined(FREENOVE35_N)
+    if(December::active(now)) December::back(t,now,w,titleBottom,squachyBottom);
+#endif
+#if defined(FREENOVE35_N)
     drawTerminalRows(t,eng,w,headlineTop-8,Settings::boringMode() && !scanMenu &&
                      Settings::background()==Settings::Background::TERMINAL);
 #endif
@@ -3054,6 +3060,9 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     // the walkthrough's own bubble (onboarding) -- a UFO flying past
     // mid-lesson would be more distraction than delight.
     FrameProf::lap(FrameProf::SQUACHY);
+#if defined(FREENOVE35_N)
+    if(December::active(now)) December::front(t,now,w,titleBottom,squachyBottom);
+#endif
     if (!Settings::boringMode() && !Squachy::onboardingActive()) {
         IdleEvents::tick(t, now, 0, titleBottom, w, squachyBottom, step);
     }

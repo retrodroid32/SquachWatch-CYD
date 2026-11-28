@@ -112,6 +112,9 @@ static const SettingsRow APPEARANCE_ROWS[] = {
     SettingsRow::SHADES_COLOR, SettingsRow::BANTER, SettingsRow::AURA,
     SettingsRow::FONTS,
     // Then how the SCREEN looks.
+#if defined(FREENOVE35_N)
+    SettingsRow::SEASONAL,
+#endif
     SettingsRow::THEME, SettingsRow::BACKGROUND, SettingsRow::BACKGROUND_LOCK, SettingsRow::BRIGHTNESS,
     SettingsRow::INVERT, SettingsRow::RGB_SWAP, SettingsRow::ROTATION_LOCK,
     // And the one light that is not on the screen at all.
@@ -259,6 +262,9 @@ static RowGroupId groupFor(SettingsRow r) {
         case SettingsRow::OUTFIT:
         case SettingsRow::PET:
         case SettingsRow::BANTER:
+#if defined(FREENOVE35_N)
+        case SettingsRow::SEASONAL:
+#endif
         case SettingsRow::FONTS:
             return RowGroupId::APPEARANCE;
         case SettingsRow::FONT_MENUS:
@@ -1003,6 +1009,10 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
         case SettingsRow::ROTATION_LOCK:
             label = "ROTATION LOCK"; value = Settings::rotationLocked() ? "ON" : "OFF";
             break;
+#if defined(FREENOVE35_N)
+        case SettingsRow::SEASONAL:
+            label="SEASONAL"; value=Settings::seasonal()?"AUTO":"OFF"; break;
+#endif
         case SettingsRow::BORING_MODE:
             label = "BORING MODE"; value = Settings::boringMode() ? "ON" : "OFF";
             break;

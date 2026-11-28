@@ -1,2 +1,2 @@
-R16.1.14-CUMULATIVE-OWNER-SIZE
-Enable actual tracker owner state on compact alert displays, reserve queue suffix width, alternate context when needed. Apply classic-only compiler size experiment on mascot body/outfit and settings without removing features. Full CI and LAB requested; compare real image bytes and hardware animation cadence.
+R16.1.15-CUMULATIVE-XMAS1
+Begin R16.2 seasonal integration on Freenove 3.5 only: upstream snow, drift, three strings and classic hat, local calendar, seven guessed cold boots, appearance setting, holiday prompt and XMAS controls. Preserve cumulative scanner, alert and OTA gates. Full CI and LAB requested.

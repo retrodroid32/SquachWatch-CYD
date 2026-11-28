@@ -79,6 +79,9 @@ enum class SettingsRow : uint8_t {
     FONTS,              // appearance: open isolated font controls
     FONT_MENUS, FONT_TEXT, FONT_BUTTONS, FONT_BUBBLES, FONT_PETS, FONT_XP,
     BACK,
+#if defined(FREENOVE35_N)
+    SEASONAL,
+#endif
     COUNT,
     NONE = 255
 };

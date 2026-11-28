@@ -158,6 +158,12 @@ namespace Settings {
     // cameo) for anyone who just wants a plain detector.
     bool       boringMode();
     void       toggleBoringMode();
+#if defined(FREENOVE35_N)
+    bool seasonal();
+    void setSeasonal(bool on);
+    uint16_t seasonAskedYear();
+    void setSeasonAskedYear(uint16_t year);
+#endif
 
     // 32..255 — floor keeps the backlight from going fully dark and
     // unreadable via the settings screen itself.

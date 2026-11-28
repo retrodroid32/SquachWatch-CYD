@@ -41,6 +41,9 @@ bool isSet();
 // for a real answer. Any real set replaces the guess.
 bool trusted();
 bool guessed();
+#if defined(FREENOVE35_N)
+uint8_t guessBoots();
+#endif
 // From loop(): writes the note when it is due.
 void tick(uint32_t now);
 

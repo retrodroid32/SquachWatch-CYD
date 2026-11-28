@@ -1,5 +1,8 @@
 // SquachWatch-CYD — Squachy implementation
 #include "squachy.h"
+#if defined(FREENOVE35_N)
+#include "december.h"
+#endif
 #include "theme.h"
 #include "signatures.h"
 #include "settings.h"
@@ -7120,6 +7123,9 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     }   // end if (!hideFace)
 
     drawOutfit(t, cx2, hh, now, m, scale, outfitNow);
+#if defined(FREENOVE35_N)
+    if(outfitNow!=OutfitId::YZZERD && outfitNow!=OutfitId::TINFOIL && December::active(now)) December::hat(t,cx2,hh,now,scale);
+#endif
     if (t3) t3Front(t, cx2, hh, now, m, scale);
     if (s_outfitOverride < 0 && !hideFace) drawScouter(t, cx2, hh, now, scale);
 

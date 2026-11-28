@@ -138,6 +138,10 @@ static const AlertRule& ruleForConst(DetectionType t) {
 }
 
 static bool        s_boringMode = false;
+#if defined(FREENOVE35_N)
+static bool s_seasonal=true;
+static uint16_t s_seasonAsked=0;
+#endif
 
 // ---- power saver ---------------------------------------------------------
 // Indices into the tables below rather than raw values, so the menu can
@@ -473,6 +477,10 @@ void load() {
     s_minConf    = (Confidence)s_prefs.getUChar("conf", (uint8_t)Confidence::LOW_CONF);
     if ((uint8_t)s_minConf > (uint8_t)Confidence::HIGH_CONF) s_minConf = Confidence::LOW_CONF;
     s_boringMode = s_prefs.getBool("boring", false);
+#if defined(FREENOVE35_N)
+    s_seasonal=s_prefs.getBool("seasonal",true);
+    s_seasonAsked=(uint16_t)s_prefs.getUInt("seasonYear",0);
+#endif
     // BLACK only exists while boring mode does. A board that saved it and
     // then had boring mode turned off -- or one restored from someone
     // else's settings -- would otherwise boot to a flat screen with the
@@ -803,6 +811,12 @@ void stepTimeZone(int dir) {
 }
 
 bool boringMode() { return s_boringMode; }
+#if defined(FREENOVE35_N)
+bool seasonal(){return s_seasonal;}
+void setSeasonal(bool on){s_seasonal=on;s_prefs.putBool("seasonal",on);}
+uint16_t seasonAskedYear(){return s_seasonAsked;}
+void setSeasonAskedYear(uint16_t year){s_seasonAsked=year;s_prefs.putUInt("seasonYear",year);}
+#endif
 
 void toggleBoringMode() {
     s_boringMode = !s_boringMode;

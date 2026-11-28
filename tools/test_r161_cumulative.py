@@ -45,6 +45,8 @@ markers={
         "rowHoldFired = true;\n                        gestureActive = false;"
     ],
     "src/ui_clear.cpp": ["drawTerminalRows", "uiClearTerminalTouch", "Privacy::mac", "termPicked.mac", "termMoved"],
+    "src/december.cpp": ["dateAllows", "Settings::boringMode()", "void back(", "void front(", "void hat(", "HOLIDAY MODE!", "TURN OFF", "KEEP IT"],
+    "src/clock.cpp": ["guessActive", "guessBoots", "XMAS 0", "XMAS 1", "XMAS 2"],
     "src/info_card.cpp": [
         "\"SURE\"",
         "\"LIKELY\"",

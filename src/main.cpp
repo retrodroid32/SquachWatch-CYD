@@ -46,6 +46,9 @@
 #include "privacy.h"
 #include "clock.h"
 #include "info_card.h"
+#if defined(FREENOVE35_N)
+#include "december.h"
+#endif
 #if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
 #include "gps_runtime.h"
 #endif
@@ -5106,6 +5109,9 @@ void loop() {
                     drawTwoBand([&](TFT_eSPI& t, bool advance) {
                         uiClearTick(t, now, engine, advance, s_scanPickerOpen, tft.width(), tft.height());
                         if (uiZoneCardWanted()) uiZoneCardDraw(t, now);
+#if defined(FREENOVE35_N)
+                        else if(!s_scanPickerOpen && December::cardWanted(now)) December::cardDraw(t,now,tft.width(),tft.height());
+#endif
                         Theme::drawToast(t, now);
 #if CROWD_BENCH
                         if (CrowdBench::active()) CrowdBench::drawOver(t, now);
@@ -5134,6 +5140,9 @@ void loop() {
                     // For ordinary full-screen frames, overlays are part of
                     // the retained frame and pushed at the end of loop().
                     if (uiZoneCardWanted()) uiZoneCardDraw(*canvas, now);
+#if defined(FREENOVE35_N)
+                    else if(!s_scanPickerOpen && December::cardWanted(now)) December::cardDraw(*canvas,now,tft.width(),tft.height());
+#endif
                     Theme::drawToast(*canvas, now);
 #if CROWD_BENCH
                     if (CrowdBench::active()) CrowdBench::drawOver(*canvas, now);
@@ -5143,6 +5152,18 @@ void loop() {
                 renderedThisLoop = false;
             }
 
+#if defined(FREENOVE35_N)
+            if(!uiZoneCardWanted() && !s_scanPickerOpen && December::cardWanted(now) && touchJustDown &&
+               (now-lastTouch)>TOUCH_DEBOUNCE_MS){
+                auto hit=December::cardHit(tp.x,tp.y,tft.width(),tft.height());
+                if(hit!=December::CardHit::NONE){
+                    lastTouch=now;
+                    if(hit==December::CardHit::OFF || hit==December::CardHit::KEEP)
+                        December::cardAnswer(hit==December::CardHit::KEEP);
+                    break;
+                }
+            }
+#endif
             // Hit testing is independent of whether this loop repainted. The
             // retained frame is still exactly what the user is touching.
             if (uiZoneCardWanted() &&
@@ -6717,6 +6738,11 @@ void loop() {
                             if (Settings::boringMode()) Settings::toggleBoringMode();
                             else                        uiSettingsSetConfirm(row);
                             break;
+#if defined(FREENOVE35_N)
+                        case SettingsRow::SEASONAL:
+                            December::setForce(0);
+                            Settings::setSeasonal(!Settings::seasonal());break;
+#endif
                         case SettingsRow::CHECK_COLORS: enterColorCheck(true); break;
                         case SettingsRow::DIAGNOSTICS:  enterDiagnostics(); break;
                         case SettingsRow::SYSTEM_PROPERTIES: enterSysProps(true); break;

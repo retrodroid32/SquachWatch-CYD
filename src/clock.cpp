@@ -1,5 +1,8 @@
 // SquachWatch-CYD — wall-clock time. See clock.h.
 #include "clock.h"
+#if defined(FREENOVE35_N)
+#include "december.h"
+#endif
 #include "serial_flush.h"
 #include "security.h"   // a locked device takes no console commands
 #include "ota_wifi.h"    // the WIFI command lists the saved networks
@@ -81,6 +84,10 @@ static uint32_t    s_born     = 0;
 static uint32_t    s_greeted  = 0;
 static uint32_t    s_mileSaid = 0;
 static bool        s_guess    = false;   // running from the note to self
+#if defined(FREENOVE35_N)
+static uint8_t s_guessBoots=0;
+uint8_t guessBoots(){return s_guessBoots;}
+#endif
 static uint32_t    s_lastNote = 0;       // millis() of the last note written
 static const uint32_t NOTE_EVERY_MS = 10u * 60u * 1000u;
 
@@ -167,6 +174,10 @@ bool setEpoch(uint32_t epoch) {
     // A real answer, from wherever: the guess is over, and the note is
     // brought up to date at once rather than ten minutes from now.
     s_guess = false;
+#if defined(FREENOVE35_N)
+    s_guessBoots=0;
+    if(s_begun) { s_prefs.putBool("guessActive",false); s_prefs.putUChar("guessBoots",0); }
+#endif
     writeSystemClock(epoch);
     noteKnown();
     if (s_begun) { s_prefs.putUInt("last", epoch); s_lastNote = millis(); }
@@ -435,12 +446,25 @@ void begin() {
     s_mileSaid = s_prefs.getUInt("mile", 0);
     // Carried across a soft reset with the date already known: the first
     // such boot is still the first day.
-    if (isSet()) { noteKnown(); return; }
+    if (isSet()) {
+#if defined(FREENOVE35_N)
+        // A guessed RTC survives software reset; never silently upgrade it.
+        s_guess=s_prefs.getBool("guessActive",false);
+        s_guessBoots=s_prefs.getUChar("guessBoots",0);
+#endif
+        noteKnown(); return;
+    }
     // A cold boot: the note to self, if there is one, as a floor.
     const uint32_t last = s_prefs.getUInt("last", 0);
     if (last > kPlausible) {
         writeSystemClock(last);
         s_guess = true;
+#if defined(FREENOVE35_N)
+        s_guessBoots=s_prefs.getUChar("guessBoots",0);
+        if(s_guessBoots<255)++s_guessBoots;
+        s_prefs.putUChar("guessBoots",s_guessBoots);
+        s_prefs.putBool("guessActive",true);
+#endif
         char buf[40];
         formatClock(buf, sizeof buf);
         Serial.printf("[clock] no clock; starting from the last note: %s\n", buf);
@@ -509,6 +533,13 @@ void pollSerial() {
             continue;
         }
 
+#if defined(FREENOVE35_N)
+        if (strcasecmp(line,"XMAS 0")==0 || strcasecmp(line,"XMAS 1")==0 || strcasecmp(line,"XMAS 2")==0) {
+            December::setForce((uint8_t)(line[5]-'0'));
+            Serial.printf("[xmas] mode %u\n",(unsigned)December::force());
+            continue;
+        }
+#endif
         if (strncasecmp(line, "FLOOD ", 6) == 0) {
             // A thousand a second is five times the loudest room measured;
             // a typo like -1 would be sixty-five thousand in one burst.
