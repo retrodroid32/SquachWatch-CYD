@@ -1406,7 +1406,7 @@ static void restoreFrameBuffer();
 // is dismissed, not to CLEAR. Set in enterAlert(), spent here.
 static bool s_backToDesk = false;
 #if SQW_INFO_CARD
-static bool s_alertFromScan=false, s_alertScanBle=false;
+static bool s_alertFromScan=false, s_alertScanBle=false, s_alertFromTerminal=false;
 static void enterRawScanCached(bool isBle);
 #endif
 static void enterDesk();
@@ -1424,7 +1424,7 @@ static bool onRawScanScreen() {
 // Adaptive framebuffer recovery uses the band count declared above enterBoot().
 static void enterClear() {
 #if SQW_INFO_CARD
-    s_alertFromScan=false; InfoCard::clear();
+    s_alertFromScan=false; s_alertFromTerminal=false; InfoCard::clear();
 #endif
     s_alertQueue.clear();
     if (Security::locked()) { enterLocked(); return; }
@@ -1513,7 +1513,7 @@ static void enterAlert(const Detection& d, bool preserveQueue = false
 #endif
                        ) {
 #if SQW_INFO_CARD
-    s_alertFromScan=manualScan;
+    s_alertFromScan=manualScan; s_alertFromTerminal=false;
 #endif
     if (state != AppState::ALERT) {
         if (!preserveQueue) s_alertQueue.clear();
@@ -1635,7 +1635,7 @@ static bool nextQueuedAlert() {
 static void acknowledgeAlert() __attribute__((noinline));
 static void acknowledgeAlert() {
 #if SQW_INFO_CARD
-    if(s_alertFromScan){s_alertFromScan=false;s_infoPending=false;InfoCard::clear();if(Security::locked())enterClear();else enterRawScanCached(s_alertScanBle);return;}
+    if(s_alertFromScan){s_alertFromScan=false;s_infoPending=false;InfoCard::clear();if(Security::locked() || s_alertFromTerminal)enterClear();else enterRawScanCached(s_alertScanBle);return;}
 #endif
     alertTrace("POPUP_DISMISSED",lastAlertType,s_alertMac);
     squachyCatch(lastAlertType, s_alertMac, lastAlertHits, lastAlertRssi, lastAlertConf);
@@ -2299,7 +2299,7 @@ static void startPinFlow(PinFlow f, const char* prompt = nullptr) {
 
 static void enterLocked() {
 #if SQW_INFO_CARD
-    s_alertFromScan=false; InfoCard::clear();
+    s_alertFromScan=false; s_alertFromTerminal=false; InfoCard::clear();
 #endif
     s_alertQueue.clear();
     Settings::deskActive(false);
@@ -5225,6 +5225,27 @@ void loop() {
     if (Theme::consumePetUnlock())      Squachy::unlockPet();
 
             bool boring = Settings::boringMode();
+#if defined(FREENOVE35_N)
+            // The terminal owns only its drawn window; all other controls remain live.
+            if (state != AppState::CLEAR) break;
+            Detection terminalPick{};
+            bool picked = false;
+            if (uiClearTerminalTouch(tp.x,tp.y,tp.valid,touchJustDown,touchJustUp,
+                    boring && !s_scanPickerOpen && !Security::locked() &&
+                    !Squachy::onboardingActive() && Settings::background()==Settings::Background::TERMINAL,
+                    engine,terminalPick,picked)) {
+                lastTouch=now;
+                if(picked) {
+                    uiAlertSetRedacted(false);
+                    enterAlert(terminalPick,false,true);
+                    s_alertFromTerminal=true;
+                    uiAlertSetFirst(false);uiAlertSetNight(false);
+                    uiAlertSetLastFree(false);uiAlertSetSpam(false,0);
+                    s_firstLine[0]=0;
+                }
+                break;
+            }
+#endif
             DetectionType tappedCategory = DetectionType::UNKNOWN;
             ButtonId barBtn = tp.valid ? Theme::hitTestButtonBar(tp.x, tp.y, tft.width(), tft.height()) : ButtonId::NONE;
 
@@ -5733,17 +5754,25 @@ void loop() {
                     // on the info panel) both fire it.
                     if (s_alertIsBle) engine.huntBle(s_alertMac, s_alertLabel);
                     else              engine.huntWifi(s_alertMac, s_alertLabel);
-                    alertTrace("POPUP_DISMISSED",lastAlertType,s_alertMac,"HUNT");
 #if SQW_INFO_CARD
-                    if(s_alertFromScan){s_alertFromScan=false;s_alertQueue.clear();enterHunt(s_alertScanBle?HuntReturn::RAWSCAN_BLE:HuntReturn::RAWSCAN_WIFI);break;}
+                    if(s_alertFromScan){
+                        s_alertFromScan=false;s_alertQueue.clear();
+                        const bool terminal=s_alertFromTerminal;s_alertFromTerminal=false;
+                        enterHunt(terminal?HuntReturn::HOME:(s_alertScanBle?HuntReturn::RAWSCAN_BLE:HuntReturn::RAWSCAN_WIFI));break;
+                    }
 #endif
+                    alertTrace("POPUP_DISMISSED",lastAlertType,s_alertMac,"HUNT");
                     squachyCatch(lastAlertType, s_alertMac, lastAlertHits, lastAlertRssi, lastAlertConf);
                     s_alertQueue.clear(); // explicit HUNT owns the next screen
                     enterHunt();
                 } else {
                     acknowledgeAlert();
                 }
-            } else if ((now - alertStart) > ALERT_AUTO_DISMISS_MS) {
+            } else if (
+#if SQW_INFO_CARD
+                       !s_alertFromScan &&
+#endif
+                       (now - alertStart) > ALERT_AUTO_DISMISS_MS) {
                 acknowledgeAlert();
             }
             break;

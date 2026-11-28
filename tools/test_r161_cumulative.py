@@ -26,6 +26,10 @@ markers={
     ],
     "src/main.cpp": [
         "InfoCard::feed",
+        "s_alertFromTerminal=true",
+        "enterAlert(terminalPick,false,true)",
+        "uiClearTerminalTouch",
+        "!s_alertFromScan &&",
         "InfoCard::tapCloses",
         "enterAlert(copy,false,true)",
         "enterRawScanCached(s_alertScanBle)",
@@ -40,6 +44,7 @@ markers={
         "rowHoldFired = gestureMoved = true;",
         "rowHoldFired = true;\n                        gestureActive = false;"
     ],
+    "src/ui_clear.cpp": ["drawTerminalRows", "uiClearTerminalTouch", "Privacy::mac", "termPicked.mac", "termMoved"],
     "src/info_card.cpp": [
         "\"SURE\"",
         "\"LIKELY\"",

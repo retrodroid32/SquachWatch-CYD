@@ -1,5 +1,8 @@
 // SquachWatch-CYD — clear (idle) screen implementation
 #include "ui_clear.h"
+#if defined(FREENOVE35_N)
+#include "privacy.h"
+#endif
 #include "clock.h"      // the watch's corner clock
 #include "draw_band.h"
 #include "category_roster.h"
@@ -2801,6 +2804,85 @@ bool uiMascotStep(uint32_t now, bool advance) {
     return true;
 }
 
+#if defined(FREENOVE35_N)
+namespace {
+struct TerminalRow { uint8_t mac[6]; DetectionType type; bool ble; };
+static TerminalRow termRows[12], termPicked;
+static int termX,termY,termW,termH,termN,termOffset,termSlots;
+static bool termGesture,termMoved,termHasPick;
+static int termDownX,termDownY,termLastY;
+constexpr int TERM_ROW_H=16;
+static void drawTerminalRows(TFT_eSPI& t,const DetectionEngine& eng,int w,int bottom,bool enabled) {
+    termN=0;termSlots=0;
+    if(!enabled){termGesture=false;termOffset=0;return;}
+    termX=w/10+3;termY=44;termW=w-2*termX;
+    termSlots=(bottom-termY-16)/TERM_ROW_H;
+    if(termSlots<1)return;
+    if(termSlots>12)termSlots=12;
+    termH=16+termSlots*TERM_ROW_H;
+    int maxOffset=(int)eng.logCount()-termSlots;
+    if(maxOffset<0)maxOffset=0;
+    if(termOffset>maxOffset)termOffset=maxOffset;
+    t.fillRect(termX,termY,termW,termH,Theme::BLACK);
+    t.drawRect(termX,termY,termW,termH,Theme::GREEN);
+    t.setTextFont(1);t.setTextSize(1);t.setTextWrap(false);
+    t.setTextColor(Theme::GREEN,Theme::BLACK);
+    t.setCursor(termX+4,termY+4);t.print("TERMINAL / DETECTIONS");
+    for(int i=0;i<termSlots && i+termOffset<eng.logCount();++i){
+        const Detection* d=eng.logAt((uint8_t)(i+termOffset));
+        if(!d)break;
+        TerminalRow& row=termRows[termN++];
+        memcpy(row.mac,d->mac,6);row.type=d->type;row.ble=d->channel==0;
+        char mac[24],line[64];Privacy::mac(mac,sizeof mac,d->mac);
+        snprintf(line,sizeof line,"%s %d %s",detectionTypeName(d->type),(int)d->rssi,mac);
+        const int cap=(termW-8)/6;
+        if(cap>0 && cap<(int)sizeof line)line[cap]=0;
+        t.setTextColor(d->active?Theme::WHITE:Theme::CYAN,Theme::BLACK);
+        t.setCursor(termX+4,termY+18+i*TERM_ROW_H);t.print(line);
+    }
+    if(!termN){t.setCursor(termX+4,termY+18);t.print("NO DETECTIONS");}
+}
+}
+bool uiClearTerminalTouch(int x,int y,bool valid,bool down,bool up,bool enabled,
+                          const DetectionEngine& eng,Detection& out,bool& picked) {
+    picked=false;
+    if(!enabled){termGesture=false;return false;}
+    if(down){
+        termGesture=termSlots>0 && x>=termX && x<termX+termW && y>=termY && y<termY+termH;
+        termMoved=false;termHasPick=false;termDownX=x;termDownY=termLastY=y;
+        if(termGesture && y>=termY+16){
+            int row=(y-termY-16)/TERM_ROW_H;
+            if(row<termN){termPicked=termRows[row];termHasPick=true;}
+        }
+    }
+    if(!termGesture)return false;
+    if(valid){
+        int dx=x-termDownX,dy=y-termDownY;
+        if(dx*dx+dy*dy>100)termMoved=true;
+        int step=(termLastY-y)/TERM_ROW_H;
+        if(step){
+            termMoved=true;termOffset+=step;termLastY-=step*TERM_ROW_H;
+            int maxOffset=(int)eng.logCount()-termSlots;
+            if(maxOffset<0)maxOffset=0;
+            if(termOffset<0)termOffset=0;
+            if(termOffset>maxOffset)termOffset=maxOffset;
+        }
+    }
+    if(up){
+        termGesture=false;
+        if(!termMoved && termHasPick){
+            // Resolve the identity originally displayed, never a shifted ring index.
+            for(uint8_t i=0;i<eng.logCount();++i){
+                const Detection* d=eng.logAt(i);
+                if(d && d->type==termPicked.type && (d->channel==0)==termPicked.ble &&
+                   !memcmp(d->mac,termPicked.mac,6)){out=*d;picked=true;break;}
+            }
+        }
+    }else if(!valid)termGesture=false;
+    return true;
+}
+#endif
+
 void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
                  bool advance, bool scanMenu, int screenW, int screenH) {
     // The CYD32 two-band sprite can have HALF the physical panel height.
@@ -2859,6 +2941,10 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     Theme::drawActiveBackground(t, now, 0, h, eng, advance);
     Theme::clearBackgroundFloor();
     FrameProf::lap(FrameProf::BG);
+#if defined(FREENOVE35_N)
+    drawTerminalRows(t,eng,w,headlineTop-8,Settings::boringMode() && !scanMenu &&
+                     Settings::background()==Settings::Background::TERMINAL);
+#endif
 #if defined(TWATCH_S3)
     // Under everything that moves: see drawCornerClock().
     if (DrawBand::has(0, titleBottom)) s_cornerClockPillR = drawCornerClock(t, w);

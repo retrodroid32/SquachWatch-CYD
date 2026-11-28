@@ -1,2 +1,2 @@
-R16.1.12-CUMULATIVE-SCAN
-Preserve R16.1.11. Make result-row holds single-shot, cancel holds permanently after movement, and name unknown-row actions accurately. Full CI and LAB requested.
+R16.1.13-CUMULATIVE-TERMINAL
+Freenove Boring Mode terminal background: real scrollable detection rows, identity-safe tap to existing alert card, return to terminal, no timeout on manually inspected cards. Preserve all R16.1.12 behavior. Full CI and LAB requested.

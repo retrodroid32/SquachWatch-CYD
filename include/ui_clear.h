@@ -110,3 +110,9 @@ bool uiClearEmote(uint8_t emote, uint8_t setup, bool fromGuest);
 // straight from the compose screen.
 void uiClearEmoteTick(uint32_t now);
 #endif
+
+#if defined(FREENOVE35_N)
+// A terminal gesture owns its window through release; picked is an identity-resolved copy.
+bool uiClearTerminalTouch(int x,int y,bool valid,bool down,bool up,bool enabled,
+                          const DetectionEngine& eng,Detection& out,bool& picked);
+#endif
