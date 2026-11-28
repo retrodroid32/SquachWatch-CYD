@@ -115,18 +115,16 @@ bool active(uint32_t nowMs) {
     if (s_force == 1) return true;
     if (s_force == 2) return false;
     if (!Settings::seasonal()) return false;
+    // Never keep a cached seasonal decision after losing trustworthy date data.
+    if (!Clock::isSet() || (Clock::guessed() && Clock::guessBoots() > GUESS_BOOTS_MAX)){
+        s_checked=false;s_on=false;return false;
+    }
     if (s_checked && nowMs - s_checkAt < 1000) return s_on;
     s_checked = true; s_checkAt = nowMs;
     s_on = false;
-    if (!Clock::isSet()) return false;
-    // A guessed clock (a cold boot with nothing to set it) stops where the
-    // power went off, and nobody knows for how long. Trust it for a week of
-    // power-ons; after that the date is as good as unknown, so no December:
-    // late snow is fine, snow in January is not.
-    if (Clock::guessed() && Clock::guessBoots() > GUESS_BOOTS_MAX) return false;
-    struct tm tmv;
+    struct tm tmv{};
     const time_t e = (time_t)Clock::nowEpoch();
-    localtime_r(&e, &tmv);
+    if(!localtime_r(&e, &tmv))return false;
     s_on = dateAllows(tmv.tm_mon,tmv.tm_mday,Clock::guessed(),Clock::guessBoots());
     return s_on;
 }

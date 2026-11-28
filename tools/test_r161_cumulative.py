@@ -46,8 +46,9 @@ markers={
     ],
     "src/ui_clear.cpp": ["drawTerminalRows", "uiClearTerminalTouch", "Privacy::mac", "termPicked.mac", "termMoved"],
     "src/december.cpp": ["dateAllows", "Settings::boringMode()", "void back(", "void front(", "void hat(", "HOLIDAY MODE!", "TURN OFF", "KEEP IT", "eng.lifetimeTypeCount(type)", "s*(SEG-1)+i-1", "s_snowStart"],
+    "src/notices.cpp": ["December::active(millis())", "once(11)", "winter[random"],
     "src/squachy.cpp": ["December::hat", "hatC=xmas", "bDk=xmas"],
-    "src/clock.cpp": ["guessActive", "guessBoots", "XMAS 0", "XMAS 1", "XMAS 2"],
+    "src/clock.cpp": ["guessActive", "guessBoots", "XMAS 0", "XMAS 1", "XMAS 2", "epoch >= farFuture()", "last < farFuture()"],
     "src/info_card.cpp": [
         "\"SURE\"",
         "\"LIKELY\"",
@@ -69,6 +70,7 @@ markers={
         "Settings::privacyMode()",
         "context+used",
         "elapsed/1500u",
+        "!s_redacted && December::active(now)",
         't.textWidth(" | +255 WAITING")',
         "uiAlertSetSpam"
     ],

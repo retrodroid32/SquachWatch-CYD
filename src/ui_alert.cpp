@@ -1,5 +1,8 @@
 // SquachWatch-CYD — ALERT screen implementation
 #include "ui_alert.h"
+#if defined(FREENOVE35_N)
+#include "december.h"
+#endif
 #include "theme.h"
 #include "settings.h"
 #include "privacy.h"
@@ -787,6 +790,24 @@ void uiAlertTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     // The RGB frame, after the static so the chrome stays clean: the static
     // is meant to read as interference in the CONTENT, and a frame that
     // breaks up along with it stops reading as a frame at all.
+#if defined(FREENOVE35_N)
+    // Seasonal chrome replaces only the existing two-pixel decorative
+    // border. Type colors, labels, hit regions and alert priority stay intact.
+    if(!s_redacted && December::active(now)){
+        for(int x=0;x<w;x+=6){
+            uint16_t color=((x/6+now/300u)&1u)?0xD8A3:0xFFFF;
+            int run=w-x<6?w-x:6;
+            t.fillRect(x,0,run,BORDER_W,color);
+            t.fillRect(x,h-BORDER_W,run,BORDER_W,color);
+        }
+        for(int y=BORDER_W;y<h-BORDER_W;y+=6){
+            uint16_t color=((y/6+now/300u)&1u)?0x2E8A:0xFFFF;
+            int run=h-BORDER_W-y<6?h-BORDER_W-y:6;
+            t.fillRect(0,y,BORDER_W,run,color);
+            t.fillRect(w-BORDER_W,y,BORDER_W,run,color);
+        }
+    }else
+#endif
     drawRgbBorder(t, w, h, now);
 
     // Info panel drawn last, opaquely on top of everything above

@@ -1,2 +1,2 @@
-R16.1.16-CUMULATIVE-XMAS2
-Freenove seasonal wizard and tinfoil outfit variants, actual classified detection flashes, progressive bounded snow drift, and corrected bulb indexing. Preserve R16.1.15 and classic OTA capacity. Full CI and LAB requested.
+R16.1.17-CUMULATIVE-XMAS3
+Freenove seasonal idle dialogue, candy-cane alert border and invalid-clock rejection. Preserve category colors, privacy, queue and all cumulative features. No audio pin assumptions. Full CI and LAB requested.

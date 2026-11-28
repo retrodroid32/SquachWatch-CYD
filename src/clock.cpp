@@ -170,7 +170,11 @@ static void (*s_onSet)(uint32_t) = nullptr;
 void onSet(void (*fn)(uint32_t)) { s_onSet = fn; }
 
 bool setEpoch(uint32_t epoch) {
-    if (epoch <= kPlausible) return false;
+    if (epoch <= kPlausible
+#if defined(FREENOVE35_N)
+        || epoch >= farFuture()
+#endif
+       ) return false;
     // A real answer, from wherever: the guess is over, and the note is
     // brought up to date at once rather than ten minutes from now.
     s_guess = false;
@@ -456,7 +460,11 @@ void begin() {
     }
     // A cold boot: the note to self, if there is one, as a floor.
     const uint32_t last = s_prefs.getUInt("last", 0);
-    if (last > kPlausible) {
+    if (last > kPlausible
+#if defined(FREENOVE35_N)
+        && last < farFuture()
+#endif
+       ) {
         writeSystemClock(last);
         s_guess = true;
 #if defined(FREENOVE35_N)
