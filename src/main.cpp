@@ -6319,13 +6319,18 @@ void loop() {
                 rowHoldX = tp.x;
                 rowHoldY = tp.y;
             }
-            if (done && tp.valid && !rowHoldFired) {
+            if (gestureActive && tp.valid && !rowHoldFired) {
                 int32_t hdx = tp.x - rowHoldX, hdy = tp.y - rowHoldY;
-                if ((hdx * hdx + hdy * hdy) <= ROW_MOVE_PX_SQ && (now - rowHoldStart) >= ROW_HOLD_MS) {
+                // Once a finger leaves the hold radius, returning to its
+                // original position must not resurrect a row selection.
+                if (gestureMoved || hdx * hdx + hdy * hdy > ROW_MOVE_PX_SQ)
+                    rowHoldFired = gestureMoved = true;
+                if (done && !rowHoldFired && (now - rowHoldStart) >= ROW_HOLD_MS) {
                     int row = uiRawScanRowAt(*canvas, tp.x, tp.y, tft.width(), tft.height());
                     uint8_t count = s_rawScanIsBle ? engine.rawBleCount() : engine.rawWifiCount();
                     if (row >= 0 && row < (int)count) {
                         rowHoldFired = true;
+                        gestureActive = false;
                         bool haveTarget = false;
                         if (s_rawScanIsBle) {
                             const RawBleResult* r = engine.rawBleAt((uint8_t)row);

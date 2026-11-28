@@ -138,7 +138,7 @@ static void drawConfirmPanel(TFT_eSPI& t, int w, int h, const char* label, bool 
     t.setTextSize(1);
     t.setTextWrap(false);
     t.setTextColor(Theme::CYAN, Theme::BG);
-    const char* q = "TRACK THIS TARGET?";
+    const char* q = "TARGET ACTIONS";
     int qw = t.textWidth(q);
     t.setCursor(px + (pw - qw) / 2, py + 8);
     t.print(q);
@@ -812,10 +812,10 @@ static void drawList(TFT_eSPI& t, const DetectionEngine& eng, bool isBle,
     if (footer && count) {
         const int fy = listBottom + 3;
         t.drawFastHLine(ix0, fy - 2, ix1 - ix0, STRIP);
-        txt(t, "HOLD ROW TO TRACK", fx0 + 2, fy + 1, LABEL);
+        txt(t, "HOLD FOR ACTIONS", fx0 + 2, fy + 1, LABEL);
         const int last = g_scroll + max < count ? g_scroll + max : count;
         snprintf(b, sizeof b, "%d-%d OF %u", g_scroll + 1, last, (unsigned)count);
-        if (fx0 + 2 + t.textWidth("HOLD ROW TO TRACK") + 8 + t.textWidth(b) < ix1 - 2) txtR(t, b, ix1 - 2, fy + 1, ON);
+        if (fx0 + 2 + t.textWidth("HOLD FOR ACTIONS") + 8 + t.textWidth(b) < ix1 - 2) txtR(t, b, ix1 - 2, fy + 1, ON);
     }
 }
 

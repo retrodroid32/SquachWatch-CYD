@@ -1,2 +1,2 @@
-R16.1.11-CUMULATIVE-SCAN
-Keep R16.1.10 cumulative scanner and cards. Add CI and LAB source guards; preserve alert context with owner state, distinguish manual inspection from automatic catch, use measured channels only. Full CI and LAB requested.
+R16.1.12-CUMULATIVE-SCAN
+Preserve R16.1.11. Make result-row holds single-shot, cancel holds permanently after movement, and name unknown-row actions accurately. Full CI and LAB requested.

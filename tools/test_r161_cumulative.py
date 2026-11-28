@@ -20,7 +20,9 @@ markers={
         "Privacy::name",
         "uiRawScanHitConfirm",
         "uiRawScanRowAt",
-        "drawTargetFlags"
+        "drawTargetFlags",
+        '"TARGET ACTIONS"',
+        '"HOLD FOR ACTIONS"'
     ],
     "src/main.cpp": [
         "InfoCard::feed",
@@ -33,7 +35,10 @@ markers={
         "RawScanConfirmTap::IGNORE",
         "InfoPage::EVIDENCE",
         "InfoPage::EXPLAIN",
-        "engine.stopRawScan()"
+        "engine.stopRawScan()",
+        "if (gestureActive && tp.valid && !rowHoldFired)",
+        "rowHoldFired = gestureMoved = true;",
+        "rowHoldFired = true;\n                        gestureActive = false;"
     ],
     "src/info_card.cpp": [
         "\"SURE\"",
