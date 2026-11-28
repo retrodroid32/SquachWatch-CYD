@@ -11,6 +11,7 @@ static_assert(!dateAllows(11,1,true,8),"guessed limit");
 }
 #if defined(FREENOVE35_N)
 class TFT_eSPI;
+class DetectionEngine;
 namespace December {
 bool active(uint32_t now);void setForce(uint8_t mode);uint8_t force();
 void observe(const DetectionEngine&,uint32_t,bool);
