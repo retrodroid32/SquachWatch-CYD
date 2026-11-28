@@ -146,6 +146,8 @@ jobs:
               python3 "$guard"
             fi
           done
+      - name: Verify Freenove physical row addressing and pixel parity
+        run: g++ -std=c++11 -O2 -Iinclude test/freenove_frame_rows_test.cpp -o /tmp/freenove_frame_rows_test && /tmp/freenove_frame_rows_test
       - name: Run native host tests
         run: make -C test
       - name: Verify CYD32 LCD and rotation regression

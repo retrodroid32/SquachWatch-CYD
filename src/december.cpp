@@ -98,8 +98,17 @@ void lights(TFT_eSPI& t, uint32_t now, int w, int top) {
 void drift(TFT_eSPI& t, uint32_t now, int w, int floorY) {
     const uint32_t age=(uint32_t)(now-s_snowStart)/15000u;
     const int extra=age>8?8:(int)age;
+    // The drift profile is static; cache exact heights once instead of
+    // evaluating two sines for every column on every animation frame.
+    static int8_t profile[240];
+    static bool ready=false;
+    if(!ready){
+        for(int i=0;i<240;++i){const int x=i*2;
+            profile[i]=(int8_t)lroundf(4.0f+2.0f*sinf(x*0.05f)+1.5f*sinf(x*0.13f+1.0f));}
+        ready=true;
+    }
     for (int x = 0; x < w; x += 2) {
-        const int hgt = extra+(int)lroundf(4.0f + 2.0f * sinf(x * 0.05f) + 1.5f * sinf(x * 0.13f + 1.0f));
+        const int hgt=extra+(x<480?profile[x/2]:(int)lroundf(4.0f+2.0f*sinf(x*0.05f)+1.5f*sinf(x*0.13f+1.0f)));
         t.fillRect(x, floorY - hgt, 2, hgt, 0xF7BF);
         t.fillRect(x, floorY - hgt, 2, 1, 0xFFFF);
     }

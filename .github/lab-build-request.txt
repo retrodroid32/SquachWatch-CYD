@@ -1,2 +1,2 @@
-R16.1.18-CUMULATIVE-BUILD-REPAIR
-Repair the Freenove December header declaration confirmed missing by CI build 1229. Add standalone C++11 seasonal header compilation check. No new features. Rebuild and publish cumulative LAB.
+R16.1.19-CUMULATIVE-FREENOVE-ANIMATION-PERF
+Freenove physical-row mapping and bulk RGB565 copy, same DMA scratch size and rotation, cached snow profile, measured [fn-frame] push/hash/copy/wire and physical frame rate. Test exact pixel/hash equivalence across all rotations. No classic CYD changes.

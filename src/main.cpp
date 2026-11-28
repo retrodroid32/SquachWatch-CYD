@@ -506,8 +506,12 @@ static inline uint16_t fnSwapWireRB(uint16_t wire) {
     const uint16_t swapped=(uint16_t)((rgb&0x07E0u)|((rgb&0xF800u)>>11)|((rgb&0x001Fu)<<11));
     return (uint16_t)((swapped<<8)|(swapped>>8));
 }
+// Physical row mapping is invariant across each scanline.
+#include "freenove_frame_rows.h"
 static uint32_t fnNextHash[480];
 static bool fnRowDirty[480];
+static uint32_t fnHashUs=0,fnCopyUs=0,fnWireUs=0,fnRowsSent=0;
+static uint32_t fnFrameCount=0,fnPushTotalUs=0,fnHashTotalUs=0,fnCopyTotalUs=0,fnWireTotalUs=0,fnRowsTotal=0;
 static inline void pushFrame(int x, int y);
 static void fnBootStage(const char* stage, uint16_t color) {
     Serial.printf("[FNK0104N R14.7-R6.2] %s heap=%lu psram=%lu stack=%lu\n", stage,
@@ -4089,32 +4093,60 @@ static inline void pushFrame(int x, int y) {
     if(w!=((screenRotation&1)?480:320)||h!=((screenRotation&1)?320:480)) {
         fnBootStage("invalid frame geometry",0xF800); return;
     }
+    const uint32_t hashAt=micros();
+    const unsigned rot=screenRotation&3;
     for(int py=0;py<480;py++){
-        uint32_t h=2166136261u;
-        for(int px=0;px<320;px++){int sx,sy;fnMap(screenRotation,px,py,sx,sy);h=(h^src[(size_t)sy*w+sx])*16777619u;}
-        next[py]=h;dirty[py]=full||h!=fnHash[py];
+        const auto row=FreenoveRows::row(rot,py);
+        const uint32_t hash=FreenoveRows::hash(src,row);
+        next[py]=hash;dirty[py]=full||hash!=fnHash[py];
     }
+    fnHashUs=micros()-hashAt;fnCopyUs=fnWireUs=fnRowsSent=0;
     for(int first=0;first<480&&ok;){
         if(!dirty[first]){++first;continue;}
         int end=first+1;while(end<480&&dirty[end])++end;
         St77922::setWindow(0,first,319,end-1);
-        size_t off=(size_t)first*320,left=(size_t)(end-first)*320;
+        // Send whole rows; no division, modulo, or rotation switch per pixel.
+        // 6 rows fit in the existing 2048-pixel DMA scratch allocation.
         bool initial=true;
-        while(left){
-            size_t n=left<FN_CHUNK?left:FN_CHUNK;
+        for(int py=first;py<end;){
+            const int rows=(end-py)<(int)(FN_CHUNK/320)?end-py:(int)(FN_CHUNK/320);
+            uint32_t stamp=micros();
             St77922::wait();
-            for(size_t i=0;i<n;i++){int sx,sy;size_t p=off+i;fnMap(screenRotation,p%320,p/320,sx,sy);fnDma[i]=src[(size_t)sy*w+sx];}
+            fnWireUs+=micros()-stamp;
+            stamp=micros();
+            for(int i=0;i<rows;++i)
+                FreenoveRows::copy(src,FreenoveRows::row(rot,py+i),fnDma+i*320);
+            const size_t n=(size_t)rows*320;
             if(fnSwapRedBlue)for(size_t i=0;i<n;i++)fnDma[i]=fnSwapWireRB(fnDma[i]);
+            fnCopyUs+=micros()-stamp;
+            stamp=micros();
             if(!St77922::queuePixels(fnDma,n,initial)){ok=false;break;}
-            initial=false;off+=n;left-=n;
+            fnWireUs+=micros()-stamp;
+            initial=false;py+=rows;fnRowsSent+=rows;
         }
-        St77922::wait();first=end;
+        const uint32_t waitAt=micros();
+        St77922::wait();fnWireUs+=micros()-waitAt;first=end;
     }
     if(ok)memcpy(fnHash,next,sizeof fnHash);
     static bool firstFrameReported=false;
     if(ok&&!firstFrameReported){Serial.println("[FNK0104N R14.7-R6.2] first QSPI framebuffer transfer complete");firstFrameReported=true;}
     fnDirty=!ok;
-    s_pushAccumUs+=micros()-t0;
+    const uint32_t total=micros()-t0;
+    s_pushAccumUs+=total;
+    if(ok){++fnFrameCount;fnPushTotalUs+=total;fnHashTotalUs+=fnHashUs;
+        fnCopyTotalUs+=fnCopyUs;fnWireTotalUs+=fnWireUs;fnRowsTotal+=fnRowsSent;}
+    static uint32_t reportAt=0;
+    const uint32_t reportNow=millis();
+    if(!reportAt)reportAt=reportNow;
+    const uint32_t elapsed=reportNow-reportAt;
+    if(elapsed>=5000u && fnFrameCount){
+        Serial.printf("[fn-frame] fps=%lu.%lu push_us=%lu hash_us=%lu copy_us=%lu wire_us=%lu rows=%lu rot=%u heap=%lu\n",
+            (unsigned long)(fnFrameCount*1000u/elapsed),(unsigned long)(fnFrameCount*10000u/elapsed%10u),
+            (unsigned long)(fnPushTotalUs/fnFrameCount),(unsigned long)(fnHashTotalUs/fnFrameCount),
+            (unsigned long)(fnCopyTotalUs/fnFrameCount),(unsigned long)(fnWireTotalUs/fnFrameCount),
+            (unsigned long)(fnRowsTotal/fnFrameCount),(unsigned)rot,(unsigned long)ESP.getFreeHeap());
+        reportAt=reportNow;fnFrameCount=fnPushTotalUs=fnHashTotalUs=fnCopyTotalUs=fnWireTotalUs=fnRowsTotal=0;
+    }
 #else
 #if defined(TWATCH_S3)
     if (s_panelAsleep) return;   // nothing to show it to; see applyBrightness()
