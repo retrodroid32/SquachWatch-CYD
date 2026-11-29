@@ -559,7 +559,12 @@ private:
     // sightings on disk (see uiLogRow). Sixty-four is still four screens of
     // rows before the first flash read, and it gave back nearly 8 KB.
     static const uint8_t  LOG_CAP       = 64;
-    static const uint8_t  WIFI_Q_CAP    = 8;
+    // Keep the mailbox in internal RAM; the classic targets have tighter heap.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    static const uint8_t  WIFI_Q_CAP    = 64;
+#else
+    static const uint8_t  WIFI_Q_CAP    = 16;
+#endif
     static const uint32_t STALE_MS      = 60000;
     static const uint32_t ALERT_GRACE_MS= 200;
     // Manual/raw browsers: enough room for a dense room without making
