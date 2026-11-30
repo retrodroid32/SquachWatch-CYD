@@ -1633,14 +1633,9 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
     }
 }
 
-// Defined below, next to the aquarium that first needed it. Declared
-// here because drawStarfield sits earlier in the file and its nebula
-// gradient is exactly the kind of smooth dark ramp RGB332 bands worst.
-static uint16_t ditherRGB(TFT_eSPI& t, float r, float g, float b, uint8_t cell);
-
 // The catchable eye in the Starfield junk field. Defined next to
-// backgroundTap(), which is what consumes them, and declared here for the
-// same reason ditherRGB is: drawStarfield sits earlier in the file.
+// backgroundTap(), which is what consumes them, and declared here because
+// drawStarfield sits earlier in the file.
 //
 // An eye only becomes a target once it has grown past this radius. Below it
 // the thing is a speck at the vanishing point that nobody could deliberately
@@ -3114,22 +3109,6 @@ void drawFlyingToasters(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
 // them back into the gradient. The per-channel step sizes below are the
 // quantisation intervals RGB332 actually has (32/32/64), which is why
 // blue gets twice the nudge: it is twice as coarse.
-static uint16_t ditherRGB(TFT_eSPI& t, float r, float g, float b, uint8_t cell) {
-    static const int8_t BAYER[16] = { -8,  0, -6,  2,
-                                       4, -4,  6, -2,
-                                      -5,  3, -7,  1,
-                                       7, -1,  5, -3 };
-    const int d = BAYER[cell & 15];
-    int rr = (int)r + (d * 32) / 16;
-    int gg = (int)g + (d * 32) / 16;
-    int bb = (int)b + (d * 64) / 16;
-    if (rr < 0) rr = 0; else if (rr > 255) rr = 255;
-    if (gg < 0) gg = 0; else if (gg > 255) gg = 255;
-    if (bb < 0) bb = 0; else if (bb > 255) bb = 255;
-    return t.color565((uint8_t)rr, (uint8_t)gg, (uint8_t)bb);
-}
-
-// The same dither for colours already worked out in whole numbers.
 static uint16_t ditherRGBi(TFT_eSPI& t, int r, int g, int b, uint8_t cell) {
     static const int8_t BAYER[16] = { -8,  0, -6,  2,
                                        4, -4,  6, -2,
