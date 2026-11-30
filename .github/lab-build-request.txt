@@ -1,10 +1,10 @@
-CATEGORY-PILLS-CLOCK-DUALCOUNT-R3
-# LAB PR #226 — 2026-11-13; based on validated code commit edc0e5fd.
-# v1.41 clickable category roster, corrected no-trust timestamp UP+,
-# green radio-fresh active / blue unique-detection-records since boot.
-# Grouped TRACKER/CAMERA/HACKER counts match the roster's types.
-# GitHub Build #43485289268 passed all jobs on edc0e5fd.
-# Request-file-only commit triggers exact-commit PR Build then LAB build
-# and release firmware; CI gate MUST verify exact SHA before publishing.
-# Firmware 2.8 ST7789 and 3.2 ST7798; all required OTA slot guards unchanged.
+V1-22-1-RC1-CLEAN-BANDS
+# LAB build of the v1.22.1 "Clean Bands" release candidate (PR #272, c9a82f1e),
+# 2026-11-30. PR Build #1244 passed all jobs on c9a82f1e.
+# Contents: #270 audit fixes (OTA key scope, mesh replay/nonce, downgrade gate)
+# and #271 3.2" band-sprite ghosting fix, on master c111d6ec.
+# Request-file-only commit: the exact-commit PR Build must pass before the LAB
+# build runs. LAB builds are not OTA-signed: USB / web-flasher only.
+# Boards for hardware check: 2.8 ST7789, 3.2 ST7798, Freenove 3.2.
+# Not published to the ?lab=1 picker (that stays on the v1.50 LAB branch).
 # LAB only. No production GitHub Release, v-tag, master merge, or PR merge.
