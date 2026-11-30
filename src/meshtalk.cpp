@@ -28,6 +28,9 @@ bool     s_macSet    = false;
 
 MeshMsg::Counter  s_ctr;
 MeshMsg::Replay   s_replay;
+// Every roster member needs its own replay slot; with fewer, frames recorded
+// from enough members can be replayed round-robin (see MeshMsg::Replay).
+static_assert(MeshMsg::Replay::N >= ROSTER_N, "replay table smaller than the roster");
 MeshMsg::Assembly s_asm;
 
 // What is being broadcast right now, and until when. Thirty seconds is about
@@ -542,7 +545,11 @@ uint32_t hwRandom() { return esp_random(); }
 // a counter NVS does not know was handed out is one a reboot can hand out again.
 bool takeCounters(uint8_t n, uint32_t& base) {
     if (s_ctr.needsReserve() || s_ctr.limit - s_ctr.next < n) {
-        const uint32_t hw = s_ctr.reserve(s_prefs.getUInt("ctr", 0));
+        // No stored counter means a new or wiped board: never restart at 0
+        // under a key it may already have used (see Counter::freshStart).
+        const uint32_t stored = s_prefs.isKey("ctr") ? s_prefs.getUInt("ctr", 0)
+                                                     : MeshMsg::Counter::freshStart(hwRandom());
+        const uint32_t hw = s_ctr.reserve(stored);
         if (s_prefs.putUInt("ctr", hw) == 0) { s_ctr = MeshMsg::Counter(); return false; }
     }
     base = s_ctr.next;
