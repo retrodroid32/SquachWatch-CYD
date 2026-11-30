@@ -409,6 +409,14 @@ bool uiLogCategoryHitBack(int x, int y, int screenW, int screenH) {
 }
 
 static void drawLogFooter(TFT_eSPI& t, int w, int h) {
+    // Own the whole strip below the list, not just the buttons. Nothing else
+    // repaints it (the body background stops at bar.y - 4), and the MORE INFO
+    // card and the confirm panel both draw their buttons here. With a
+    // full-frame buffer those pixels simply stayed: closing MORE INFO from a
+    // category list left its BACK and GOT IT beside the list's own BACK. On a
+    // banded display the same gaps showed the other band's pixels.
+    const Theme::ButtonBarGeom strip = Theme::computeButtonBar(w, h);
+    t.fillRect(0, strip.y - 4, w, h - (strip.y - 4), Theme::BG);
     if (s_category == DetectionType::UNKNOWN) {
         Theme::drawButtonBar(t, ButtonId::LOG, Theme::ButtonBarMode::LOG);
     } else {
