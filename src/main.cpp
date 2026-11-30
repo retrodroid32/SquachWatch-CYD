@@ -3771,6 +3771,17 @@ static __attribute__((noinline, noclone)) void drawTwoBandCore(
         for (int b = 0; b < s_recoveryBands; ++b) {
             const int y = b * bandH;
             DrawBand::set(y, y + bandH);
+            // One sprite serves every band, so whatever a pass does not paint
+            // still holds the PREVIOUS band's pixels -- and gets pushed. Any
+            // screen that paints its background once on entry (DIARY) or
+            // leaves gaps (HUNT's gauge area, LOG's footer between buttons)
+            // showed the top half ghosted over the bottom on the 3.2", and on
+            // a 2.8"/Freenove in recovery bands. Nothing can legitimately
+            // survive here between frames (the other band overwrites it), so
+            // starting each band from BG never removes real content. The 3.5"
+            // learned the same lesson: see clearSharedFrameBuffer().
+            frame.resetViewport();
+            frame.fillSprite(Theme::BG);
             frame.setViewport(0, -y, tft.width(), tft.height(), true);
             const uint32_t drawStartUs = micros();
             invoke(context, (TFT_eSPI&)frame, b == 0);
