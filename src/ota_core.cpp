@@ -225,6 +225,23 @@ static bool verNewer(const char* a, const char* b) {   // a newer than b
     return false;
 }
 
+// Should a signed image be refused as a step backwards? Fails CLOSED.
+//
+// It used to install any signed image whose version it could not read, which
+// covered every release from before the marker and every LAB build ever
+// signed (a "lab-..." marker is not a version, so the scan skips it). Any of
+// those could roll a board on a real release back to old code. Now a board
+// running a real version accepts only an image that states a version at
+// least as new. A board on a development/LAB build (whose own version does
+// not parse) has nothing to compare against and keeps accepting anything
+// signed, as before.
+static bool refuseVersion(bool found, const char* imgVer) {
+    VersionParts run, img;
+    if (!verParts(runningVersion(), run)) return false;
+    if (!found || !verParts(imgVer, img)) return true;
+    return verNewer(runningVersion(), imgVer);
+}
+
 void noteAvailable(const char* version, const char* who) {
     if (!verNewer(version, runningVersion())) return;
     if (s_avail[0] && !verNewer(version, s_avail)) return;   // already know one as new
@@ -462,18 +479,13 @@ Fail finish() {
     // boundary. This version gate additionally prevents replay of a real,
     // signed OLD release. An equal version is allowed because reinstalling
     // the version you are on is a repair, not an attack.
-    if (s_verFound) {
-        if (verNewer(runningVersion(), s_imgVer)) {
-            Serial.printf("[ota] refused %s: older than %s\n", s_imgVer, runningVersion());
-            abort();
-            return Fail::TOO_OLD;
-        }
-        Serial.printf("[ota] the image says it is %s\n", s_imgVer);
-    } else {
-        // A release from before the marker existed. Its signature still has
-        // to check out; there is simply no version in it to compare.
-        Serial.println("[ota] the image carries no version marker");
+    if (refuseVersion(s_verFound, s_imgVer)) {
+        Serial.printf("[ota] refused %s while running %s: older, or no version to compare\n",
+                      s_verFound ? s_imgVer : "(no version marker)", runningVersion());
+        abort();
+        return Fail::TOO_OLD;
     }
+    Serial.printf("[ota] the image says it is %s\n", s_verFound ? s_imgVer : "(no version; running a dev build)");
 
     // esp_ota_end() checks the image itself: its segments and its own hash.
     if (!lock()) return Fail::LOW_MEMORY;
@@ -554,11 +566,11 @@ const char* testVersionDecision(const char* version) {
     s_verFound  = false;
     s_imgVer[0] = 0;
     scanVersion((const uint8_t*)fake, (size_t)n);
-    const bool older = s_verFound && verNewer(runningVersion(), s_imgVer);
+    const bool older = refuseVersion(s_verFound, s_imgVer);
     static char out[96];
     snprintf(out, sizeof out, "read \"%s\" from the image, running %s: %s",
              s_verFound ? s_imgVer : "(none)", runningVersion(),
-             older ? "REFUSED, older" : "accepted");
+             older ? "REFUSED, older or unversioned" : "accepted");
     s_tagMatch  = 0;
     s_verTaking = false;
     s_verFound  = false;
