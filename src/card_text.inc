@@ -43,6 +43,7 @@ static const CardType CARD_TYPES[] = {
     { "A smart speaker with mics.", "A SMART-SPEAKER RADIO", "In a rental? Ask the host about it, or unplug it.", 0xB37F, 0xFB75 },
 };
 
+#if SQW_CARD_DEVICE_LINES
 static const CardPage CARD_PAGES[] = {
     { "FLIPPER ZERO", "A Flipper Zero.", "ITS OWN BLUETOOTH NAME", "Phone popping up fake pairing alerts? This may be why." },
     { "PWNAGOTCHI", "A Pwnagotchi WiFi catcher.", "IT BROADCASTS ITS NAME", "A strong WiFi password is what beats it." },
@@ -101,3 +102,4 @@ static const CardPage CARD_PAGES[] = {
     { "HOMEPOD", "An Apple HomePod.", "SIRI WAKE-WORD BROADCAST", "It heard its wake word. In a rental? Ask the host." },
     { "GOOGLE HOME", "A Google speaker, setting up.", "A SETUP-MODE HOTSPOT", "Only shows while being set up. Ask the host about it." },
 };
+#endif  // SQW_CARD_DEVICE_LINES
