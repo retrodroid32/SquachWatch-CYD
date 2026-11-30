@@ -1,2 +1,2 @@
-R16.1.20-CUMULATIVE-CLASSIC-FLASH-RECOVERY
-Integrate CI 1235 verified classic LTO (75,968–77,360 bytes recovered) on the R16.1.19 parent, preserving Freenove animation hardware fix. Both Build and Release verify exact toolchain smoke test, partition safety and 64 KiB recovery. Request full matched LAB firmware.
+R16.1.21-AUDIT-AND-BAND-GHOSTING-FIXES
+R16.1.20 plus the bounded Wi-Fi mailbox commit and PR #274: master's audit fixes (#270: OTA signing key never reaches LAB/branch builds, SquachMesh replay table 4->16 senders, random counter start after a wipe, release boards refuse older/unversioned OTA images) and the 3.2" band-sprite ghosting fix (#271: DIARY, HUNT, LOG, menus). PR Build #1246 passed on the PR head. LAB builds are no longer OTA-signed: USB / web flasher only. Request full matched LAB firmware.
