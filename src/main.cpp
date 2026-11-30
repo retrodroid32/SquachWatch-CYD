@@ -3781,7 +3781,7 @@ static __attribute__((noinline, noclone)) void drawTwoBandCore(
             // starting each band from BG never removes real content. The 3.5"
             // learned the same lesson: see clearSharedFrameBuffer().
             frame.resetViewport();
-            frame.fillSprite(Theme::BG);
+            frame.fillRect(0, 0, frame.width(), frame.height(), Theme::BG);
             frame.setViewport(0, -y, tft.width(), tft.height(), true);
             const uint32_t drawStartUs = micros();
             invoke(context, (TFT_eSPI&)frame, b == 0);
