@@ -1,2 +1,2 @@
-R16.1.21-AUDIT-AND-BAND-GHOSTING-FIXES
-R16.1.20 plus the bounded Wi-Fi mailbox commit and PR #274: master's audit fixes (#270: OTA signing key never reaches LAB/branch builds, SquachMesh replay table 4->16 senders, random counter start after a wipe, release boards refuse older/unversioned OTA images) and the 3.2" band-sprite ghosting fix (#271: DIARY, HUNT, LOG, menus). PR Build #1246 passed on the PR head. LAB builds are no longer OTA-signed: USB / web flasher only. Request full matched LAB firmware.
+R16.1.22-LOG-FOOTER-STALE-BUTTONS
+R16.1.21 plus PR #275: clear the LOG footer strip before drawing its buttons, so closing MORE INFO (GOT IT) or the confirm panel on a category list opened from CLEAR's device pills no longer leaves a second BACK and a GOT IT on screen. Reported on Freenove 3.2 hardware; reproduced and verified in the emulator. PR Build #1249 passed. LAB builds are not OTA-signed: USB / web flasher only. Request full matched LAB firmware.
