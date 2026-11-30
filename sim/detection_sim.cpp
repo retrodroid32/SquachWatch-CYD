@@ -220,7 +220,8 @@ DetectionEngine::WatchToggle DetectionEngine::toggleWatchBle(const uint8_t* mac,
 DetectionEngine::WatchToggle DetectionEngine::toggleWatchWifi(const uint8_t* mac,const char* name){ return toggleWatch(mac,name,WatchKind::WIFI); }
 bool DetectionEngine::isWatched(const uint8_t* mac,bool ble) const { return findWatchTarget(mac,ble?WatchKind::BLE:WatchKind::WIFI)>=0; }
 bool DetectionEngine::watchTargetInfo(uint8_t idx, WatchTargetInfo& out) const {
-    if(idx>=_watchTargetCount) return false; const WatchEntry& e=_watchTargets[idx]; out=WatchTargetInfo();
+    if(idx>=_watchTargetCount) return false;
+    const WatchEntry& e=_watchTargets[idx]; out=WatchTargetInfo();
     out.kind=e.kind; memcpy(out.mac,e.mac,6); snprintf(out.label,sizeof out.label,"%s",e.label);
     out.samples=e.rssiCount; out.lastSeenMs=e.lastSeenMs; out.seen=e.rssiCount>0; out.needsAcknowledgement=e.unacknowledged;
     if(e.rssiCount){ out.rssi=watchEntryRssiAt(e,e.rssiCount-1); out.previousRssi=e.rssiCount>=2?watchEntryRssiAt(e,e.rssiCount-2):out.rssi;
@@ -274,7 +275,7 @@ DetectionEngine::HuntToggle DetectionEngine::toggleHunt(const uint8_t* mac,
             _huntTargets[i] = _huntTargets[i + 1];
         if (_huntTargetCount) {
             _huntTargetCount--;
-            memset(&_huntTargets[_huntTargetCount], 0, sizeof(_huntTargets[0]));
+            _huntTargets[_huntTargetCount] = HuntEntry{};
         }
         if (wasActive) deactivateHunt();
         return HuntToggle::REMOVED;
@@ -282,7 +283,7 @@ DetectionEngine::HuntToggle DetectionEngine::toggleHunt(const uint8_t* mac,
 
     if (_huntTargetCount >= HUNT_TARGET_CAP) return HuntToggle::FULL;
     HuntEntry& e = _huntTargets[_huntTargetCount++];
-    memset(&e, 0, sizeof e);
+    e = HuntEntry{};
     e.kind = kind;
     if (mac) memcpy(e.mac, mac, 6);
     const char* fallback = (kind == WatchKind::BLE) ? "Unnamed device" : "(hidden)";
@@ -345,13 +346,13 @@ void DetectionEngine::clearHunt() {
         for (uint8_t i = (uint8_t)found; i + 1 < _huntTargetCount; i++)
             _huntTargets[i] = _huntTargets[i + 1];
         _huntTargetCount--;
-        memset(&_huntTargets[_huntTargetCount], 0, sizeof(_huntTargets[0]));
+        _huntTargets[_huntTargetCount] = HuntEntry{};
     }
     deactivateHunt();
 }
 
 void DetectionEngine::clearHunts() {
-    memset(_huntTargets, 0, sizeof _huntTargets);
+    for (HuntEntry& h : _huntTargets) h = HuntEntry{};
     _huntTargetCount = 0;
     deactivateHunt();
 }

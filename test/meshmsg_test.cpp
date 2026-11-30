@@ -15,6 +15,7 @@
 // otherwise only show up as two boards that cannot read each other.
 #include "meshmsg.h"
 #include "meshmsg_vectors.h"
+#include "meshtalk.h"   // ROSTER_N: the replay table must cover it
 #include "test_util.h"
 #include <cstring>
 #include <cstdio>
@@ -469,13 +470,33 @@ int main() {
         ck("after it, none is", !t.fresh(me, 10) && !t.fresh(me, 11) && !t.fresh(me, 12));
         ck("and the next message is", t.fresh(me, 13));
 
-        // Five senders into four slots: the one heard from longest ago goes.
-        uint8_t m[5][6];
-        for (int i = 0; i < 5; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x10 + i); }
+        // N+1 senders into N slots: the one heard from longest ago goes.
+        constexpr int K = Replay::N + 1;
+        uint8_t m[K][6];
+        for (int i = 0; i < K; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x10 + i); }
         Replay q;
-        for (int i = 0; i < 5; i++) q.record(m[i], 100);
-        ck("the four most recent are remembered", !q.fresh(m[4], 100) && !q.fresh(m[1], 100));
+        for (int i = 0; i < K; i++) q.record(m[i], 100);
+        ck("the N most recent are remembered", !q.fresh(m[K - 1], 100) && !q.fresh(m[1], 100));
         ck("the oldest was dropped, so it is fresh again", q.fresh(m[0], 100));
+    }
+
+    suite("A full squad cannot be replayed round-robin");
+    {
+        // The table used to hold four senders while a roster holds sixteen.
+        // Replaying recorded frames from five members in turn pushed each
+        // one out and made it fresh again. Every roster member now keeps a
+        // slot, so replaying a whole roster's frames gets nothing through.
+        static_assert(Replay::N >= MeshTalk::ROSTER_N, "replay table smaller than the roster");
+        constexpr int R = MeshTalk::ROSTER_N;
+        uint8_t m[R][6];
+        for (int i = 0; i < R; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x40 + i); }
+        Replay r;
+        for (int i = 0; i < R; i++) r.record(m[i], 500 + i);   // every member talks once
+        bool anyFresh = false;
+        for (int round = 0; round < 3; round++)
+            for (int i = 0; i < R; i++)
+                if (r.fresh(m[i], 500 + i)) { anyFresh = true; r.record(m[i], 500 + i); }
+        ck("no member's old frame is fresh again", !anyFresh);
     }
 
     suite("Only the verified re-paired peer loses its stale replay counter");
@@ -503,6 +524,26 @@ int main() {
            rebooted.load(stored, sizeof stored) &&
            !rebooted.fresh(me, 2) && rebooted.fresh(me, 3) &&
            !rebooted.fresh(you, 420) && rebooted.fresh(you, 421));
+    }
+
+    suite("A wiped board does not restart its counter at zero");
+    {
+        // Same MAC + same phrase = same key after a wipe, so restarting at 0
+        // would reseal counters already used. freshStart() must land above
+        // anything a board reaches from 0, and leave room to keep counting.
+        bool inRange = true;
+        const uint32_t probes[] = { 0u, 1u, 0x3FFFFFu, 0x400000u, 0x7FFFFFu, 0xFFFFFFFFu, 0x12345678u };
+        for (uint32_t r : probes) {
+            const uint32_t v = Counter::freshStart(r);
+            inRange = inRange && v >= Counter::FRESH_BASE && v < Counter::FRESH_BASE + Counter::FRESH_SPAN &&
+                      COUNTER_MAX - v >= (1u << 22) - 1u;
+        }
+        ck("every random start is in the upper half, with 2^22 left", inRange);
+        Counter c;
+        const uint32_t start = Counter::freshStart(0xBEEFu);
+        const uint32_t hw = c.reserve(start);
+        ck("reserving from it starts there", c.take() == start && hw == start + Counter::BLOCK);
+        ck("and lands above an old high-water mark from normal use", start > 100000u);
     }
 
     suite("The counter never repeats, even across a crash");
@@ -581,17 +622,32 @@ int main() {
         ck("and the next message from each is fresh", after.fresh(me, 41) && after.fresh(you, 8));
 
         // Which sender goes next must survive the reboot too.
-        uint8_t m[5][6];
-        for (int i = 0; i < 5; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x20 + i); }
+        constexpr int K = Replay::N + 1;
+        uint8_t m[K][6];
+        for (int i = 0; i < K; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x20 + i); }
         Replay q;
-        for (int i = 0; i < 4; i++) q.record(m[i], 100 + i);
+        for (int i = 0; i < Replay::N; i++) q.record(m[i], 100 + i);
         q.record(m[0], 200);                    // heard again: m[1] is now the oldest
         q.save(b);
         Replay q2;
         q2.load(b, sizeof b);
-        q2.record(m[4], 300);                   // a fifth sender takes a slot
+        q2.record(m[K - 1], 300);               // one sender too many takes a slot
+        bool othersKept = !q2.fresh(m[0], 200);
+        for (int i = 2; i < Replay::N; i++) othersKept = othersKept && !q2.fresh(m[i], 100 + i);
         ck("after loading, the one heard from longest ago is the one dropped",
-           q2.fresh(m[1], 101) && !q2.fresh(m[0], 200) && !q2.fresh(m[2], 102) && !q2.fresh(m[3], 103));
+           q2.fresh(m[1], 101) && othersKept);
+
+        // A board upgraded from firmware whose table held four senders.
+        uint8_t legacy[Replay::LEGACY_BYTES] = {};
+        legacy[0] = 2;
+        memcpy(legacy + 1, me, 6);  legacy[1 + 6] = 40;
+        memcpy(legacy + 11, you, 6); legacy[11 + 6] = 7;
+        Replay up;
+        ck("the old four-sender record still loads",
+           up.load(legacy, sizeof legacy) && !up.fresh(me, 40) && !up.fresh(you, 7) &&
+           up.fresh(me, 41) && up.fresh(you, 8));
+        legacy[0] = Replay::LEGACY_N + 1;
+        ck("but not one claiming more senders than it had room for", !up.load(legacy, sizeof legacy));
 
         Replay bad;
         ck("a record of the wrong size loads as empty", !bad.load(b, sizeof b - 1) && bad.fresh(m[0], 0));

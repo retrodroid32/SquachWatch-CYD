@@ -637,7 +637,7 @@ static bool     s_shamblerUnlocked   = false;  // earned by tapping the owl whil
 static bool     s_th3Unlocked        = false;  // earned by tapping the red glyph in the DIGITAL rain
 static bool s_stripesUnlocked = false;
 static uint32_t s_jailLeft = 0, s_jailLast = 0, s_jailSaved = 0, s_yankAt = 0;
-static bool s_jailFreed = false, s_thYanked = false;
+static bool s_jailFreed = false;
 static int s_chainX = 0, s_chainY = 0;
 static uint32_t s_chainAt = 0;
 static bool     s_sharkUnlocked      = false;  // earned by catching the Aquarium shark on his return pass

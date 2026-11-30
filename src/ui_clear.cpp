@@ -1716,8 +1716,8 @@ static bool    s_huntPillOn  = false;
 // Squachy, the visitor and every speech bubble, so a bubble that reaches the
 // top band covers the clock rather than the clock cutting a hole in the
 // bubble. Returns where the WATCH pill's free span must end, or -1.
-static int16_t s_cornerClockPillR = -1;
 #if defined(TWATCH_S3)
+static int16_t s_cornerClockPillR = -1;
 static int16_t drawCornerClock(TFT_eSPI& t, int w) {
     if (!Clock::trusted()) return -1;
     char tm[8];
