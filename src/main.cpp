@@ -46,6 +46,13 @@
 #include "privacy.h"
 #include "clock.h"
 #include "info_card.h"
+// Opening the ALERT screen from a manual scan row (RAW SCAN / terminal): a
+// Freenove 3.5" feature. It used to share SQW_INFO_CARD with the card.
+#if defined(FREENOVE35_N)
+#define SQW_SCAN_ALERT 1
+#else
+#define SQW_SCAN_ALERT 0
+#endif
 #if defined(FREENOVE35_N)
 #include "december.h"
 #endif
@@ -1284,12 +1291,59 @@ static bool    s_alertIsBle = true;
 static DetectionType s_confirmType = DetectionType::UNKNOWN;
 static Detection     s_confirmDetection = {};
 
-enum class InfoPage : uint8_t { PRIMER = 0, EVIDENCE, TRAIL, EXPLAIN };
+// The MORE INFO card for the detection behind the open panel, fed every frame
+// it is up (InfoCard::fresh() lets drawInfoPanel use it). The short lines come
+// from tools/card_text.json; WHY is this sighting's own evidence when the
+// engine recorded one (what the old EVIDENCE page showed), the type's line
+// otherwise. The tiles are hidden in privacy mode and on a locked board.
+// PLACES / FOLLOWING come from TrailHistory where the board has it, with
+// upstream's rule for FOLLOWING (3 stops over at least 15 minutes); boards
+// without trail history show dashes rather than a guess.
+static void feedInfoCard(const Detection& d, const char* title, const char* body, uint32_t now) {
+    const char* nm = privName(s_confirmName);
+    const DetectionInfo::CardLines L = DetectionInfo::cardLines(s_confirmType, s_confirmVendor, nm);
+    InfoCard::Card c{};
+    c.name  = title;
+    c.head  = L.head;
+    const char* ev = evidenceKindShortName(d.evidence);
+    c.why   = (ev && ev[0]) ? ev : L.why;
+    c.tip   = L.tip;
+    c.kindA = L.kindA; c.kindB = L.kindB;
+    c.conf  = d.conf == Confidence::HIGH_CONF ? 2 : d.conf == Confidence::MED_CONF ? 1 : 0;
+    c.body  = body;
+    c.type  = s_confirmType;
+    c.history = !(Settings::privacyMode() || Security::locked());
+    if (c.history) {
+        snprintf(c.seen, sizeof c.seen, "%uX", (unsigned)d.repeats);
+        char first[24];
+        if (d.restored) Clock::formatEpochStamp(d.firstSeen, first, sizeof first);
+        else            Clock::formatStamp(d.firstSeen, first, sizeof first);
+        snprintf(c.first, sizeof c.first, "%.5s", first);   // HH:MM
+#if SQW_TRAIL_ENABLED
+        const TrailHistory::Entry* e = d.restored ? nullptr
+            : TrailHistory::cache().find(d.mac, (uint8_t)d.type);
+        if (e) {
+            uint8_t n = 0;
+            for (uint8_t i = 0; i < e->count; i++) if (Places::exists(e->stop[i])) ++n;
+            if (n) {
+                c.trail = true;
+                snprintf(c.places, sizeof c.places, "%u", (unsigned)(n % 10));
+                c.following = n >= 3 && (e->lastMs - e->firstMs) >= 15u * 60u * 1000u;
+            }
+        }
+#endif
+    }
+    InfoCard::feed(c, now);
+}
+
+// MORE INFO: the one-time RSSI/confidence primer, then the card. The old
+// EVIDENCE and TRAIL pages were folded into the card (WHY and the tiles).
+enum class InfoPage : uint8_t { PRIMER = 0, EXPLAIN };
 
 // MORE INFO has three layers: the one-time RSSI/confidence primer, concrete
 // evidence for this exact sighting, then the longer device/type explanation.
 static bool     s_infoPending = false;
-static InfoPage s_infoPage    = InfoPage::EVIDENCE;
+static InfoPage s_infoPage    = InfoPage::EXPLAIN;
 // Same "ignore the touch that opened this" gate s_confirmArmed uses,
 // applied to the info panel's own GOT IT button.
 static bool          s_infoArmed         = false;
@@ -1412,7 +1466,7 @@ static void restoreFrameBuffer();
 // An ALERT opened from the desk's small card goes back to the desk when it
 // is dismissed, not to CLEAR. Set in enterAlert(), spent here.
 static bool s_backToDesk = false;
-#if SQW_INFO_CARD
+#if SQW_SCAN_ALERT
 static bool s_alertFromScan=false, s_alertScanBle=false, s_alertFromTerminal=false;
 static void enterRawScanCached(bool isBle);
 #endif
@@ -1430,9 +1484,10 @@ static bool onRawScanScreen() {
 }
 // Adaptive framebuffer recovery uses the band count declared above enterBoot().
 static void enterClear() {
-#if SQW_INFO_CARD
-    s_alertFromScan=false; s_alertFromTerminal=false; InfoCard::clear();
+#if SQW_SCAN_ALERT
+    s_alertFromScan=false; s_alertFromTerminal=false;
 #endif
+    InfoCard::clear();
     s_alertQueue.clear();
     if (Security::locked()) { enterLocked(); return; }
     restoreFrameBuffer();   // lent to a download that did not end in a restart
@@ -1515,11 +1570,11 @@ enum class Buzz : uint8_t { ALERT, WATCH, SAMPLE };
 static void twatchBuzz(Buzz kind);
 #endif
 static void enterAlert(const Detection& d, bool preserveQueue = false
-#if SQW_INFO_CARD
+#if SQW_SCAN_ALERT
                        , bool manualScan = false
 #endif
                        ) {
-#if SQW_INFO_CARD
+#if SQW_SCAN_ALERT
     s_alertFromScan=manualScan; s_alertFromTerminal=false;
 #endif
     if (state != AppState::ALERT) {
@@ -1584,7 +1639,7 @@ static void enterAlert(const Detection& d, bool preserveQueue = false
     // buffer that keeps being written while the alert is up, so the
     // entry this came from can be overwritten before HUNT is tapped.
     memcpy(s_alertMac, d.mac, 6);
-#if SQW_INFO_CARD
+#if SQW_SCAN_ALERT
     if (!s_alertFromScan)
 #endif
         alertTrace("POPUP_OPENED",d.type,d.mac);
@@ -1603,7 +1658,7 @@ static void enterAlert(const Detection& d, bool preserveQueue = false
 // side-effect-free; spend the existing cooldown/auto-snooze/spam gates only
 // when a waiting card actually takes the screen.
 static void collectQueuedAlert(const Detection& candidate) {
-#if SQW_INFO_CARD
+#if SQW_SCAN_ALERT
     // Manual inspection is not an automatic catch screen.
     if (s_alertFromScan && state == AppState::ALERT) return;
 #endif
@@ -1641,7 +1696,7 @@ static bool nextQueuedAlert() {
 }
 static void acknowledgeAlert() __attribute__((noinline));
 static void acknowledgeAlert() {
-#if SQW_INFO_CARD
+#if SQW_SCAN_ALERT
     if(s_alertFromScan){s_alertFromScan=false;s_infoPending=false;InfoCard::clear();if(Security::locked() || s_alertFromTerminal)enterClear();else enterRawScanCached(s_alertScanBle);return;}
 #endif
     alertTrace("POPUP_DISMISSED",lastAlertType,s_alertMac);
@@ -2305,9 +2360,10 @@ static void startPinFlow(PinFlow f, const char* prompt = nullptr) {
 }
 
 static void enterLocked() {
-#if SQW_INFO_CARD
-    s_alertFromScan=false; s_alertFromTerminal=false; InfoCard::clear();
+#if SQW_SCAN_ALERT
+    s_alertFromScan=false; s_alertFromTerminal=false;
 #endif
+    InfoCard::clear();
     s_alertQueue.clear();
     Settings::deskActive(false);
     state = AppState::LOCKED;
@@ -5630,23 +5686,13 @@ void loop() {
             if (Security::locked()) s_infoPending = false;
             const char* alertInfoText = !s_infoPending ? nullptr :
                 s_infoPage == InfoPage::PRIMER ? DetectionInfo::rssiConfidencePrimer()
-              : s_infoPage == InfoPage::EVIDENCE ? DetectionInfo::evidenceText(s_confirmDetection)
-#if SQW_TRAIL_ENABLED
-              : s_infoPage == InfoPage::TRAIL ? TrailHistory::describe(s_confirmDetection.mac,(uint8_t)s_confirmDetection.type,Settings::privacyMode() || Security::locked(),s_confirmDetection.restored)
-#endif
               : DetectionInfo::explainFor(s_confirmType, s_confirmVendor, privName(s_confirmName), engine);
             const char* alertInfoTypeName = !s_infoPending ? nullptr :
                 s_infoPage == InfoPage::PRIMER ? nullptr
-              : s_infoPage == InfoPage::EVIDENCE ? "EVIDENCE"
-#if SQW_TRAIL_ENABLED
-              : s_infoPage == InfoPage::TRAIL ? "TRAIL"
-#endif
               : DetectionInfo::titleFor(s_confirmType, s_confirmVendor, privName(s_confirmName));
-#if SQW_INFO_CARD
             if (s_infoPending && s_infoPage == InfoPage::EXPLAIN && !Security::locked())
-                InfoCard::feed(s_confirmDetection,alertInfoTypeName,alertInfoText,Settings::privacyMode(),now);
+                feedInfoCard(s_confirmDetection, alertInfoTypeName, alertInfoText, now);
             else InfoCard::clear();
-#endif
 #if defined(CYD35)
             if (frameBufferOk) {
                 // Same two-pass half-height `frame` trick CLEAR/BOOT
@@ -5725,25 +5771,13 @@ void loop() {
                 if (!s_infoArmed) {
                     if (!tp.valid) s_infoArmed = true;
                 } else if (tp.valid && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
-#if SQW_INFO_CARD
-                           (s_infoPage == InfoPage::EXPLAIN ? (touchJustDown && InfoCard::tapCloses(tp.x,tp.y,tft.width(),tft.height())) :
-#endif
-                           Theme::infoPanelHitDismiss(tp.x, tp.y, tft.width(), tft.height())
-#if SQW_INFO_CARD
-                           )
-#endif
+                           (s_infoPage == InfoPage::EXPLAIN && InfoCard::fresh(now)
+                                ? (touchJustDown && InfoCard::tapCloses(tp.x,tp.y,tft.width(),tft.height()))
+                                : Theme::infoPanelHitDismiss(tp.x, tp.y, tft.width(), tft.height()))
                            ) {
                     lastTouch = now;
                     if (s_infoPage == InfoPage::PRIMER) {
                         Settings::markInfoPrimerShown();
-                        s_infoPage = InfoPage::EVIDENCE;
-                        s_infoArmed = false;
-                    } else if (s_infoPage == InfoPage::EVIDENCE) {
-#if SQW_TRAIL_ENABLED
-                        s_infoPage = InfoPage::TRAIL;
-                        s_infoArmed = false;
-                    } else if (s_infoPage == InfoPage::TRAIL) {
-#endif
                         s_infoPage = InfoPage::EXPLAIN;
                         s_infoArmed = false;
                     } else {
@@ -5776,7 +5810,7 @@ void loop() {
                     memcpy(s_confirmName,   s_alertName,   sizeof s_confirmName);
                     const Detection* live = engine.findDetection(s_alertMac, lastAlertType);
                     if (live) s_confirmDetection = *live;
-                    s_infoPage           = Settings::infoPrimerShown() ? InfoPage::EVIDENCE : InfoPage::PRIMER;
+                    s_infoPage           = Settings::infoPrimerShown() ? InfoPage::EXPLAIN : InfoPage::PRIMER;
                     s_infoPending        = true;
                     s_infoArmed          = false;
                 } else if (uiAlertHitIgnore(tp.x, tp.y, tft.width(), tft.height())) {
@@ -5818,7 +5852,7 @@ void loop() {
                     // on the info panel) both fire it.
                     if (s_alertIsBle) engine.huntBle(s_alertMac, s_alertLabel);
                     else              engine.huntWifi(s_alertMac, s_alertLabel);
-#if SQW_INFO_CARD
+#if SQW_SCAN_ALERT
                     if(s_alertFromScan){
                         s_alertFromScan=false;s_alertQueue.clear();
                         const bool terminal=s_alertFromTerminal;s_alertFromTerminal=false;
@@ -5833,7 +5867,7 @@ void loop() {
                     acknowledgeAlert();
                 }
             } else if (
-#if SQW_INFO_CARD
+#if SQW_SCAN_ALERT
                        !s_alertFromScan &&
 #endif
                        (now - alertStart) > ALERT_AUTO_DISMISS_MS) {
@@ -6048,24 +6082,14 @@ void loop() {
         case AppState::LOG: {
             const char* infoText =
                 s_infoPage == InfoPage::PRIMER ? DetectionInfo::rssiConfidencePrimer()
-              : s_infoPage == InfoPage::EVIDENCE ? DetectionInfo::evidenceText(s_confirmDetection)
-#if SQW_TRAIL_ENABLED
-              : s_infoPage == InfoPage::TRAIL ? TrailHistory::describe(s_confirmDetection.mac,(uint8_t)s_confirmDetection.type,Settings::privacyMode() || Security::locked(),s_confirmDetection.restored)
-#endif
               : DetectionInfo::explainFor(s_confirmType, s_confirmVendor, privName(s_confirmName), engine);
 
             const char* infoTypeName =
                 s_infoPage == InfoPage::PRIMER ? nullptr
-              : s_infoPage == InfoPage::EVIDENCE ? "EVIDENCE"
-#if SQW_TRAIL_ENABLED
-              : s_infoPage == InfoPage::TRAIL ? "TRAIL"
-#endif
               : DetectionInfo::titleFor(s_confirmType, s_confirmVendor, privName(s_confirmName));
-#if SQW_INFO_CARD
             if (s_infoPending && s_infoPage == InfoPage::EXPLAIN && !Security::locked())
-                InfoCard::feed(s_confirmDetection,infoTypeName,infoText,Settings::privacyMode(),now);
+                feedInfoCard(s_confirmDetection, infoTypeName, infoText, now);
             else InfoCard::clear();
-#endif
             // The shared background renderer advances only on the first
             // logical frame pass; this also fixes double-stepping on CYD32.
             drawTwoBand([&](TFT_eSPI& t, bool advance) {
@@ -6087,25 +6111,13 @@ void loop() {
                 if (!s_infoArmed) {
                     if (!tp.valid) s_infoArmed = true;
                 } else if (tp.valid && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
-#if SQW_INFO_CARD
-                           (s_infoPage == InfoPage::EXPLAIN ? (touchJustDown && InfoCard::tapCloses(tp.x,tp.y,tft.width(),tft.height())) :
-#endif
-                           Theme::infoPanelHitDismiss(tp.x, tp.y, tft.width(), tft.height())
-#if SQW_INFO_CARD
-                           )
-#endif
+                           (s_infoPage == InfoPage::EXPLAIN && InfoCard::fresh(now)
+                                ? (touchJustDown && InfoCard::tapCloses(tp.x,tp.y,tft.width(),tft.height()))
+                                : Theme::infoPanelHitDismiss(tp.x, tp.y, tft.width(), tft.height()))
                            ) {
                     lastTouch = now;
                     if (s_infoPage == InfoPage::PRIMER) {
                         Settings::markInfoPrimerShown();
-                        s_infoPage = InfoPage::EVIDENCE;
-                        s_infoArmed = false;
-                    } else if (s_infoPage == InfoPage::EVIDENCE) {
-#if SQW_TRAIL_ENABLED
-                        s_infoPage = InfoPage::TRAIL;
-                        s_infoArmed = false;
-                    } else if (s_infoPage == InfoPage::TRAIL) {
-#endif
                         s_infoPage = InfoPage::EXPLAIN;
                         s_infoArmed = false;
                     } else {
@@ -6167,7 +6179,7 @@ void loop() {
                     } else if (ctap == LogConfirmTap::INFO) {
                         lastTouch = now;
                         s_confirmPending = false;
-                        s_infoPage = Settings::infoPrimerShown() ? InfoPage::EVIDENCE : InfoPage::PRIMER;
+                        s_infoPage = Settings::infoPrimerShown() ? InfoPage::EXPLAIN : InfoPage::PRIMER;
                         s_infoPending = true;
                         s_infoArmed   = false;
                     } else if (ctap == LogConfirmTap::CANCEL) {
@@ -6446,7 +6458,7 @@ void loop() {
                         }
                         if (haveTarget) {
                             s_confirmLabel[sizeof(s_confirmLabel) - 1] = 0;
-#if SQW_INFO_CARD
+#if SQW_SCAN_ALERT
                             // Open only a real classified log record matching this radio and MAC.
                             // Unknown scan rows retain the existing tracking menu.
                             for(uint8_t i=0;i<engine.logCount();++i){

@@ -26,6 +26,7 @@
 #include "detection.h"
 #include "ignore_list.h"
 #include "detection_info.h"
+#include "info_card.h"
 #include "ui_clear.h"
 #include "ui_log.h"
 #include "ui_alert.h"
@@ -646,6 +647,26 @@ int main(int argc, char** argv) {
         else if (screen == "log") {
             const bool info = (infoType >= 0);
             const DetectionType it = info ? (DetectionType)infoType : DetectionType::UNKNOWN;
+            // The MORE INFO card, fed as main.cpp feeds it, with a made-up
+            // history: SQUACHSIM_INFO_CONF=0..2 for the pill,
+            // SQUACHSIM_INFO_FOLLOW for FOLLOWING, SQUACHSIM_INFO_NOTRAIL for
+            // a board without trail history, SQUACHSIM_INFO_OLD for the panel.
+            if (info && !getenv("SQUACHSIM_INFO_OLD")) {
+                const DetectionInfo::CardLines L = DetectionInfo::cardLines(it, nullptr, nullptr);
+                InfoCard::Card c{};
+                c.name = detectionTypeName(it);
+                c.head = L.head; c.why = L.why; c.tip = L.tip; c.kindA = L.kindA; c.kindB = L.kindB;
+                c.body = DetectionInfo::explainLive(it, engine);
+                c.type = it;
+                c.conf = getenv("SQUACHSIM_INFO_CONF") ? (uint8_t)atoi(getenv("SQUACHSIM_INFO_CONF")) : 2;
+                c.history = true;
+                c.trail = !getenv("SQUACHSIM_INFO_NOTRAIL");
+                c.following = getenv("SQUACHSIM_INFO_FOLLOW") != nullptr;
+                snprintf(c.seen, sizeof c.seen, "%s", c.following ? "41X" : "12X");
+                snprintf(c.places, sizeof c.places, "%s", c.following ? "3" : "1");
+                snprintf(c.first, sizeof c.first, "%s", "07:40");
+                InfoCard::feed(c, t);
+            }
             uiLogTick(frame, t, engine, 0, false, "", info,
                       info ? detectionTypeName(it) : nullptr,
                       info ? DetectionInfo::explainLive(it, engine) : "",

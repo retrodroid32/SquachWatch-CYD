@@ -91,6 +91,7 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/notices.cpp \
             $(SRC)/ui_dex.cpp \
             $(SRC)/detection_info.cpp \
+            $(SRC)/info_card.cpp \
             $(SRC)/device_info.cpp \
             $(SRC)/idle_events.cpp \
             $(SRC)/ui_clear.cpp \

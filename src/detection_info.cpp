@@ -3,6 +3,7 @@
 #include "detection.h"
 #include "device_info.h"
 #include <stdio.h>
+#include <string.h>
 
 namespace DetectionInfo {
 
@@ -95,6 +96,25 @@ const char* explainFor(DetectionType t, const char* vendor, const char* name,
     if (t == DetectionType::DRONE) return explainLive(t, eng);
     const DeviceInfo::Device* d = DeviceInfo::find(t, vendor, name);
     return d ? d->text : explain(t);
+}
+
+// ---- the info card's short lines (ported from upstream) --------------------
+struct CardType { const char* head; const char* why; const char* tip; uint16_t a, b; };
+struct CardPage { const char* title; const char* head; const char* why; const char* tip; };
+#include "card_text.inc"
+static_assert(sizeof(CARD_TYPES) / sizeof(CARD_TYPES[0]) == (size_t)DetectionType::COUNT,
+              "every DetectionType needs a line in tools/card_text.json, in enum order");
+
+CardLines cardLines(DetectionType t, const char* vendor, const char* name) {
+    uint8_t idx = (uint8_t)t;
+    if (idx >= (uint8_t)DetectionType::COUNT) idx = 0;
+    const CardType& ct = CARD_TYPES[idx];
+    CardLines c = { ct.head, ct.why, ct.tip, ct.a, ct.b };
+    if (const DeviceInfo::Device* d = DeviceInfo::find(t, vendor, name)) {
+        for (const CardPage& p : CARD_PAGES)
+            if (strcmp(p.title, d->title) == 0) { c.head = p.head; c.why = p.why; c.tip = p.tip; break; }
+    }
+    return c;
 }
 
 const char* titleFor(DetectionType t, const char* vendor, const char* name) {
