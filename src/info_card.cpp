@@ -1,125 +1,298 @@
+// SquachWatch-CYD — the MORE INFO card. See include/info_card.h.
 #include "info_card.h"
-#if SQW_INFO_CARD
 #include "theme.h"
-#include "clock.h"
-#include "trail_history.h"
 #include <Arduino.h>
 #include <string.h>
+
 namespace InfoCard {
-struct Lines { const char* head; const char* tip; uint16_t a,b; };
-static const Lines lines[] = {
-    {"A device nothing matched.", "Seeing it everywhere you go? WATCH it.", 0x9375, 0xB5BF},
-    {"License-plate camera.", "Sold for plates; police use it to track people too.", 0x4B7F, 0x937F},
-    {"Police body-cam gear nearby.", "Means police gear is near, not who is filming you.", 0x4B7F, 0x6DBF},
-    {"Camera glasses, maybe.", "Look for glasses with a small LED on the frame.", 0xFB75, 0xB37F},
-    {"The chip inside card skimmers.", "At a pump or ATM? Don't use it. Tell the clerk.", 0xFA4A, 0xFC8A},
-    {"Gunshot-detection sensor.", "It listens all the time, usually from a pole or roof.", 0x4B7F, 0x6C9F},
-    {"Someone's Find My tracker.", "Not yours and been with you a while? Check bags and the car.", 0xFDA0, 0xFB75},
-    {"A drone, with its ID.", "When it sends one, INFO shows where the pilot is standing.", 0x06DF, 0x6C9F},
-    {"License-plate reader.", "Logs every passing plate into a shared database.", 0x4B7F, 0x937F},
-    {"A camera's radio.", "In a rental? Look around the room for a lens.", 0xFB75, 0xFDB5},
-    {"Someone's Samsung SmartTag.", "Not yours and been with you a while? Check bags and the car.", 0xFDA0, 0xFECA},
-    {"A Find My Device tracker.", "Not yours and been with you a while? Check bags and the car.", 0xFDA0, 0x6EDF},
-    {"Someone's Tile tracker.", "Not yours and been with you a while? Check bags and the car.", 0xFDA0, 0xFED5},
-    {"A Ring doorbell or camera.", "Police can ask its owner for footage via Neighbors.", 0xFB75, 0x05BF},
-    {"Someone kicking WiFi users off.", "WiFi may drop. Don't rejoin networks you don't know.", 0xFA4A, 0xFDA0},
-    {"A fake copy of a WiFi network.", "Don't join the open one. Use your phone's data instead.", 0xFA4A, 0xB37F},
-    {"A store or venue beacon.", "Only apps you installed can use it. Check app permissions.", 0x05B5, 0x6EDF},
-    {"A wireless hacking tool.", "Usually a hobbyist. Watch for odd popups or WiFi drops.", 0x27F5, 0x05BF},
-    {"A smart speaker with mics.", "In a rental? Ask the host about it, or unplug it.", 0xB37F, 0xFB75}
+
+static Card     s_card;
+static uint32_t s_fedAt = 0;
+static uint8_t  s_page = 0, s_pages = 1;
+static const char* s_lastName = nullptr;
+
+// Where the last draw put the buttons, for the tap.
+struct Rect { int16_t x, y, w, h; bool in(int px, int py) const { return w > 0 && px >= x && px < x + w && py >= y && py < y + h; } };
+static Rect s_back, s_more, s_got;
+
+void feed(const Card& c, uint32_t now) {
+    // A different card, or one opened again after a pause: page one.
+    if (c.name != s_lastName || now - s_fedAt > 500) s_page = 0;
+    s_lastName = c.name;
+    s_card = c;
+    s_fedAt = now ? now : 1;
+}
+bool fresh(uint32_t now) { return s_fedAt && now - s_fedAt < 500; }
+void clear() { s_fedAt = 0; s_page = 0; }
+
+// ---- sizes per panel (the studio's picks, mapped onto the board's fonts) ----
+// The studio set pixel sizes on a stand-in font; the board has three Bangers
+// sizes (SM 22 pt, MD 30, LG 34), the 6x8 GLCD font and the 16 px font 2, so
+// each pick lands on the nearest of those.
+struct Size {
+    Theme::BangersSize name;   // the banner's name
+    uint8_t bodyFont, bodyLh;  // description and TIP: GLCD 6x8 (10 px rows) or font 2 (16)
+    Theme::BangersSize tile;   // the tiles' numbers
+    int8_t  tileH, btnH;
 };
-static_assert(sizeof(lines)/sizeof(lines[0]) == (unsigned)DetectionType::COUNT,"card category order");
-static Detection row;
-static const char* title;
-static const char* body;
-static bool hidden, enabled;
-static uint32_t fedAt;
-static unsigned page, pages;
-static int buttonY, buttonW;
-static char wrapped[32][48];
-void clear(){enabled=false;page=0;}
-void feed(const Detection& d,const char* name,const char* text,bool privateMode,uint32_t now){
-    if(!enabled || row.type!=d.type || memcmp(row.mac,d.mac,6))page=0;
-    row=d; title=name; body=text; hidden=privateMode; enabled=true; fedAt=now;
+static Size sizeFor(int w, int h) {
+    if (w >= 400 || h >= 400) return { Theme::BangersSize::LG, 2, 17, Theme::BangersSize::SM, 30, 32 };   // 3.5in (SM carries the colon)
+    if (h > w)                return { Theme::BangersSize::MD, 2, 16, Theme::BangersSize::SM, 24, 26 };   // 2.8in upright
+    return                           { Theme::BangersSize::SM, 1, 10, Theme::BangersSize::SM, 24, 24 };   // T-Deck, 2.8in, watch
 }
-bool active(uint32_t now){return enabled && now==fedAt;}
-static void label(TFT_eSPI& t,int x,int y,const char* s,uint16_t fg,uint16_t bg){
-    t.setTextColor(fg,bg);t.setCursor(x,y);t.print(s);
+static int ascentOf(Theme::BangersSize s) { return s == Theme::BangersSize::LG ? 31 : s == Theme::BangersSize::MD ? 27 : 20; }
+
+// The pill's three states, in colours that read on every banner.
+static const uint16_t PILL_C[3] = { 0xFCCD, 0xFE89, 0x37F3 };   // #ff9a6a, #ffd04a, #33ff99
+static const char*    PILL_W[3] = { "MAYBE", "LIKELY", "SURE" };
+
+static void font(TFT_eSPI& t, uint8_t f) { t.setTextFont(f); t.setTextSize(1); }
+
+// The pill: black, rounded, the word and three dots. Returns its width.
+static int pillWidth(TFT_eSPI& t, uint8_t conf) {
+    font(t, 1);
+    return 6 + t.textWidth(PILL_W[conf]) + 4 + 3 * 7 + 4;
 }
-static void fitLabel(TFT_eSPI& t,int x,int y,int w,const char* s,uint16_t fg,uint16_t bg){
-    char out[48]; size_t n=strnlen(s,sizeof(out)-1); memcpy(out,s,n);out[n]=0;
-    while(n && t.textWidth(out)>w)out[--n]=0;
-    label(t,x,y,out,fg,bg);
+static void drawPill(TFT_eSPI& t, int x, int y, uint8_t conf) {
+    const int pw = pillWidth(t, conf), ph = 14;
+    t.fillRoundRect(x, y, pw, ph, 7, TFT_BLACK);
+    font(t, 1);
+    t.setTextColor(PILL_C[conf]);
+    t.setCursor(x + 6, y + 3);
+    t.print(PILL_W[conf]);
+    int dx = x + 6 + t.textWidth(PILL_W[conf]) + 6;
+    for (int i = 0; i < 3; i++, dx += 7) {
+        if (i <= conf) t.fillCircle(dx, y + 7, 2, PILL_C[conf]);
+        else           t.drawCircle(dx, y + 7, 2, PILL_C[conf]);
+    }
 }
-void draw(TFT_eSPI& t,int w,int h){
-    const unsigned ix=(unsigned)row.type;
-    const Lines& L=lines[ix<(unsigned)DetectionType::COUNT?ix:0];
-    const uint16_t A=L.a,B=L.b;
-    const int x=8, room=w-16;
-    t.setTextFont(1);t.setTextSize(1);t.setTextWrap(false);
-    t.fillRect(0,0,w,h,Theme::BG);t.drawRect(3,3,w-6,h-6,A);
-    for(int i=4;i<w-4;++i)t.drawFastVLine(i,4,29,Theme::blend(A,B,(i-4)*255/(w-9)));
-    const char* grade=row.conf==Confidence::HIGH_CONF?"SURE":row.conf==Confidence::MED_CONF?"LIKELY":"MAYBE";
-    const int pill=t.textWidth(grade)+12;
-    t.fillRoundRect(w-pill-8,10,pill,16,7,TFT_BLACK);
-    label(t,w-pill-2,14,grade,row.conf==Confidence::HIGH_CONF?Theme::GREEN:Theme::AMBER,TFT_BLACK);
-    t.setTextSize(2);
-    fitLabel(t,x,11,room-pill-6,title?title:"MORE INFO",TFT_BLACK,A);
-    t.setTextSize(1);
-    int y=40;
-    fitLabel(t,x,y,room,L.head,Theme::CYAN,Theme::BG); y+=13;
-    const char* ev=evidenceKindShortName(row.evidence);
-    char why[48];snprintf(why,sizeof why,"WHY: %s",ev[0]?ev:"EVIDENCE UNAVAILABLE");
-    fitLabel(t,x,y,room,why,A,Theme::BG);y+=15;
-    buttonY=h-33;buttonW=(w-20)/3;
-    const int tileY=buttonY-32;
-    const unsigned tipN=Theme::wrapText(t,L.tip,room-14,wrapped,4);
-    const int tipY=tileY-8-(int)tipN*11-13;
-    t.fillRect(x,tipY,room,tileY-6-tipY,Theme::blend(Theme::BG,A,40));
-    t.fillRect(x,tipY,3,tileY-6-tipY,A);
-    label(t,x+6,tipY+3,"TIP",A,Theme::blend(Theme::BG,A,40));
-    for(unsigned j=0;j<tipN;j++)label(t,x+6,tipY+14+j*11,wrapped[j],Theme::WHITE,Theme::blend(Theme::BG,A,40));
-    // No fabricated place history or following verdict. Use only actual cache entries.
-    char seen[12]="--",places[12]="--",first[24]="--";
-    const char* movement="UNVERIFIED";
-    if(!hidden){
-        snprintf(seen,sizeof seen,"%uX",(unsigned)row.repeats);
-        if(row.restored)Clock::formatEpochStamp(row.firstSeen,first,sizeof first);
-        else Clock::formatStamp(row.firstSeen,first,sizeof first);
-        first[5]=0;
-#if SQW_TRAIL_ENABLED
-        const auto* e=TrailHistory::cache().find(row.mac,(uint8_t)row.type);
-        if(e && !row.restored){
-            unsigned n=0; for(unsigned j=0;j<e->count;j++){bool duplicate=false;for(unsigned k=0;k<j;k++)if(e->stop[k]==e->stop[j])duplicate=true;if(!duplicate && Places::exists(e->stop[j]))++n;}
-            snprintf(places,sizeof places,"%u",n);
-            if(n>1)movement="MULTI STOP";
+
+// The name, as the font has it: capitals, no underscores; LG/MD step down to
+// a size that fits, and SM drops letters off the end if even that is too wide.
+static Theme::BangersSize fitName(char* name, Theme::BangersSize want, int room) {
+    Theme::BangersSize sz = want;
+    for (;;) {
+        if (Theme::bangersTextWidth(name, sz) <= room) return sz;
+        if (sz == Theme::BangersSize::LG) sz = Theme::BangersSize::MD;
+        else if (sz == Theme::BangersSize::MD) sz = Theme::BangersSize::SM;
+        else break;
+    }
+    size_t n = strlen(name);
+    while (n > 1 && Theme::bangersTextWidth(name, sz) > room) name[--n] = 0;
+    return sz;
+}
+
+static char s_rows[32][80];
+
+// Word wrap for the description. With per > 0 the last line of every page
+// is kept to shortW, so the MORE n/m label sits beside it, not on top of it.
+static uint8_t wrapPaged(TFT_eSPI& t, const char* text, int w, int per, int shortW) {
+    char buf[640];
+    strncpy(buf, text, sizeof buf - 1);
+    buf[sizeof buf - 1] = 0;
+    uint8_t n = 0;
+    char line[80] = "";
+    for (char* word = strtok(buf, " "); word; word = strtok(nullptr, " ")) {
+        char trial[80];
+        snprintf(trial, sizeof trial, line[0] ? "%s %s" : "%s%s", line, word);
+        const int maxW = (per > 0 && n % per == per - 1) ? shortW : w;
+        if (line[0] && (t.textWidth(trial) > maxW || strlen(trial) >= sizeof line - 1)) {
+            if (n >= 31) break;
+            strcpy(s_rows[n++], line);
+            snprintf(line, sizeof line, "%s", word);
+        } else {
+            strcpy(line, trial);
         }
-#endif
     }
-    const char* captions[]={"SEEN","PLACES","FIRST","TRAIL"};
-    const char* values[]={seen,places,first,movement};
-    const int cell=room/4;
-    for(int j=0;j<4;j++){
-        const int cx=x+j*cell;t.drawRect(cx,tileY,cell-1,27,A);
-        fitLabel(t,cx+3,tileY+3,cell-6,captions[j],A,Theme::BG);
-        fitLabel(t,cx+3,tileY+15,cell-6,values[j],Theme::WHITE,Theme::BG);
-    }
-    // Paginate the full description; no animation state advances during band redraw.
-    const unsigned count=Theme::wrapText(t,body?body:"",room,wrapped,32);
-    const unsigned per=tipY>y+10?(tipY-y-5)/11:1;
-    pages=count?(count+per-1)/per:1;if(page>=pages)page=0;
-    for(unsigned j=page*per;j<count && j<(page+1)*per;j++)label(t,x,y+(j-page*per)*11,wrapped[j],Theme::WHITE,Theme::BG);
-    char more[20];snprintf(more,sizeof more,"MORE %u/%u",page+1,pages);
-    Theme::drawButton(t,6,buttonY,buttonW,26,"BACK",false);
-    Theme::drawButton(t,10+buttonW,buttonY,buttonW,26,more,false);
-    Theme::drawButton(t,14+2*buttonW,buttonY,buttonW,26,"GOT IT",false);
+    if (line[0] && n < 32) strcpy(s_rows[n++], line);
+    return n;
 }
-bool tapCloses(int x,int y,int w,int h){
-    (void)w;(void)h;
-    if(y<buttonY || y>=buttonY+26)return false;
-    if(x>=10+buttonW && x<10+2*buttonW){page=(page+1)%(pages?pages:1);return false;}
-    if((x>=6 && x<6+buttonW)||(x>=14+2*buttonW && x<14+3*buttonW)){clear();return true;}
+
+// The card's middle, everything but the frame and the buttons, in the box
+// given: on its own (drawTrail) or in a window skin's content box. Returns
+// the buttons it needs: 3 with MORE when the description pages, else 2.
+static uint8_t drawBody(TFT_eSPI& t, int bx, int by, int bw, int bh, const Size& S) {
+    const Card& c = s_card;
+    const uint16_t A = c.kindA, B = c.kindB;
+    (void)B;
+    t.setTextWrap(false);
+    const int cx = bx, cy = by, cw = bw, ch = bh;
+    t.fillRect(cx, cy, cw, ch, Theme::BG);
+    const int ix = cx + 5, iw = cw - 10;
+
+    // The banner: a left-to-right blend of the kind's two colours.
+    const int bannerH = ascentOf(S.name) + 6;
+    for (int x = cx; x < cx + cw; x++) {
+        const uint16_t col = Theme::blend(A, B, (uint16_t)((x - cx) * 255 / (cw > 1 ? cw - 1 : 1)));
+        t.drawFastVLine(x, cy, bannerH, col);
+    }
+    const uint8_t conf = c.conf > 2 ? 2 : c.conf;
+    const int pw = pillWidth(t, conf);
+    drawPill(t, cx + cw - pw - 5, cy + (bannerH - 14) / 2, conf);
+    char name[40];
+    snprintf(name, sizeof name, "%s", c.name ? c.name : "");
+    for (char* p = name; *p; p++) { if (*p == '_') *p = ' '; else if (*p >= 'a' && *p <= 'z') *p -= 32; }
+    const Theme::BangersSize nsz = fitName(name, S.name, iw - pw - 8);
+    Theme::drawBangersText(t, ix, cy + (bannerH - ascentOf(nsz)) / 2 + 1, name, TFT_BLACK, nsz);
+    int y = cy + bannerH + 4;
+
+    // The headline (font 2, up to two lines), then WHY.
+    font(t, 2);
+    uint8_t n = Theme::wrapText(t, c.head ? c.head : "", iw, s_rows, 2);
+    t.setTextColor(Theme::CYAN);
+    for (uint8_t i = 0; i < n; i++) { t.setCursor(ix, y); t.print(s_rows[i]); y += 16; }
+    y += 1;
+    font(t, 1);
+    t.setTextColor(A);
+    char why[48];
+    snprintf(why, sizeof why, "WHY: %s", c.why ? c.why : "");
+    n = Theme::wrapText(t, why, iw, s_rows, 1);
+    if (n) { t.setCursor(ix, y); t.print(s_rows[0]); }
+    y += 12;
+
+    // From the bottom up: the tiles, then the TIP box sitting on them.
+    const int tileY = c.history ? cy + ch - 2 - S.tileH : cy + ch - 3;
+    font(t, S.bodyFont);
+    char tip[160];
+    snprintf(tip, sizeof tip, "TIP  %s", c.tip ? c.tip : "");
+    const uint8_t tn = Theme::wrapText(t, tip, iw - 12, s_rows, 4);
+    const int tipH = tn * S.bodyLh + 6;
+    const int tipY = tileY - 4 - tipH;
+    t.fillRect(ix, tipY, iw, tipH, Theme::blend(Theme::BG, A, 40));
+    t.fillRect(ix, tipY, 3, tipH, A);
+    for (uint8_t i = 0; i < tn; i++) {
+        t.setTextColor(TFT_WHITE);
+        t.setCursor(ix + 9, tipY + 3 + i * S.bodyLh + (S.bodyFont == 1 ? 1 : 0));
+        t.print(s_rows[i]);
+        if (i == 0) {   // the label over its own letters, in the kind's colour
+            t.setTextColor(A);
+            t.setCursor(ix + 9, tipY + 3 + (S.bodyFont == 1 ? 1 : 0));
+            t.print("TIP");
+        }
+    }
+
+    // The description, a page at a time in the room that is left.
+    font(t, S.bodyFont);
+    int per = (tipY - 3 - y) / S.bodyLh;
+    if (per < 1) per = 1;
+    uint8_t dn = wrapPaged(t, c.body ? c.body : "", iw, 0, iw);
+    if (dn > per) {
+        // It pages: wrap again with room for the label on each last line.
+        font(t, 1);
+        const int lw = t.textWidth(" MORE 9/9 >") + 4;
+        font(t, S.bodyFont);
+        dn = wrapPaged(t, c.body ? c.body : "", iw, per, iw - lw);
+    }
+    s_pages = (uint8_t)((dn + per - 1) / per);
+    if (!s_pages) s_pages = 1;
+    if (s_page >= s_pages) s_page = 0;
+    t.setTextColor(TFT_WHITE);
+    const int first = s_page * per;
+    for (int i = first; i < dn && i < first + per; i++) {
+        t.setCursor(ix, y + (i - first) * S.bodyLh);
+        t.print(s_rows[i]);
+    }
+    if (s_pages > 1) {
+        font(t, 1);
+        char more[16];
+        snprintf(more, sizeof more, s_page + 1 < s_pages ? " MORE %u/%u >" : " %u/%u", s_page + 1, s_pages);
+        const int mw = t.textWidth(more);
+        const int my = y + (per - 1) * S.bodyLh + (S.bodyFont == 1 ? 1 : 4);
+        t.fillRect(ix + iw - mw - 2, my - 1, mw + 2, 10, Theme::BG);
+        t.setTextColor(A);
+        t.setCursor(ix + iw - mw, my);
+        t.print(more);
+    }
+
+    // The tiles, docked on the frame's bottom edge.
+    if (c.history) {
+        t.fillRect(cx + 2, tileY, cw - 4, S.tileH, Theme::blend(Theme::BG, A, 25));
+        t.drawFastHLine(cx + 2, tileY, cw - 4, A);
+        const int cellW = (cw - 4) / 4;
+        // PLACES and FOLLOWING need trail history, which the classic 4 MB
+        // boards leave out (SQW_TRAIL_ENABLED): dashes there, never a guess.
+        const char* vals[3] = { c.seen, c.trail ? c.places : "--", c.first };
+        const char* labs[3] = { "SEEN", "PLACES", "FIRST" };
+        for (int k = 0; k < 4; k++) {
+            const int tx = cx + 2 + k * cellW;
+            if (k) t.drawFastVLine(tx, tileY + 4, S.tileH - 8, Theme::blend(Theme::BG, A, 110));
+            if (k < 3) {
+                const int ty = tileY + (S.tileH - ascentOf(S.tile)) / 2;
+                Theme::drawBangersText(t, tx + 5, ty, vals[k], TFT_WHITE, S.tile);
+                font(t, 1);
+                t.setTextColor(Theme::blend(Theme::BG, TFT_WHITE, 150));
+                const int lx = tx + 5 + Theme::bangersTextWidth(vals[k], S.tile) + 4;
+                if (lx + t.textWidth(labs[k]) < tx + cellW - 2) { t.setCursor(lx, tileY + S.tileH / 2 - 2); t.print(labs[k]); }
+            } else {
+                font(t, 1);
+                // The long words where the tile has room, the short ones on the watch.
+                const char* st = !c.trail ? "TRAIL --" : c.following ? "FOLLOWING" : "STAYS PUT";
+                if (5 + t.textWidth(st) > cellW - 2) st = !c.trail ? "--" : c.following ? "FOLLOWS" : "STAYS";
+                t.setTextColor(c.trail && c.following ? 0xFA6D : Theme::blend(Theme::BG, TFT_WHITE, 150));   // #ff4d6a
+                t.setCursor(tx + 5, tileY + S.tileH / 2 - 4);
+                t.print(st);
+            }
+        }
+    }
+
+    return s_pages > 1 ? 3 : 2;
+}
+
+// The card on its own: a rounded frame in the kind's colour, its own buttons.
+static void drawTrail(TFT_eSPI& t, int w, int h, const Size& S) {
+    const Card& c = s_card;
+    const uint16_t A = c.kindA, B = c.kindB;
+    const int cx = 4, cy = 4, cw = w - 8, btnY = h - S.btnH - 3, ch = btnY - 4 - cy;
+    t.fillRect(0, 0, w, h, Theme::BG);
+    t.drawRoundRect(cx, cy, cw, ch, 8, A);
+    t.drawRoundRect(cx + 1, cy + 1, cw - 2, ch - 2, 7, A);
+    drawBody(t, cx + 2, cy + 2, cw - 4, ch - 4, S);
+    // The buttons: BACK in the kind's colour, MORE only when the text pages, GOT IT.
+    const char* labels[3] = { "BACK", "MORE", "GOT IT" };
+    const bool more = s_pages > 1;
+    const int nb = more ? 3 : 2, gap = 4, bw = (w - 8 - (nb - 1) * gap) / nb;
+    s_back = s_more = s_got = { 0, 0, 0, 0 };
+    int bx = 4;
+    for (int i = 0; i < 3; i++) {
+        if (i == 1 && !more) continue;
+        const bool hot = i == 0;
+        t.fillRoundRect(bx, btnY, bw, S.btnH, 4, hot ? B : Theme::BG);
+        t.drawRoundRect(bx, btnY, bw, S.btnH, 4, B);
+        font(t, 2);
+        t.setTextColor(hot ? TFT_BLACK : TFT_WHITE);
+        t.setCursor(bx + (bw - t.textWidth(labels[i])) / 2, btnY + (S.btnH - 16) / 2 + 1);
+        t.print(labels[i]);
+        const Rect r = { (int16_t)bx, (int16_t)btnY, (int16_t)bw, (int16_t)S.btnH };
+        if (i == 0) s_back = r; else if (i == 1) s_more = r; else s_got = r;
+        bx += bw + gap;
+    }
+    font(t, 1);
+}
+
+// This fork has no alert window skins (upstream's AlertSkin): the card
+// always draws on its own frame.
+void draw(TFT_eSPI& t, int w, int h, uint32_t now) {
+    (void)now;
+    drawTrail(t, w, h, sizeFor(w, h));
+}
+
+
+
+bool buttonCenter(uint8_t i, int& x, int& y) {
+    const Rect& r = i == 0 ? s_back : i == 1 ? s_more : s_got;
+    if (r.w <= 0) return false;
+    x = r.x + r.w / 2; y = r.y + r.h / 2;
+    return true;
+}
+
+bool tapCloses(int x, int y, int w, int h) {
+    (void)w; (void)h;
+    static uint32_t last = 0;
+    const uint32_t now = millis();
+    if (now - last < 250) return false;     // one press, one page
+    if (s_more.in(x, y)) { last = now; s_page = (uint8_t)((s_page + 1) % (s_pages ? s_pages : 1)); return false; }
+    if (s_back.in(x, y) || s_got.in(x, y)) { last = now; s_page = 0; return true; }
     return false;
 }
-}
-#endif
+
+}  // namespace InfoCard

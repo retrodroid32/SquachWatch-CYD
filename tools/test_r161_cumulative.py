@@ -37,8 +37,11 @@ markers={
         "RawScanConfirmTap::WATCH",
         "RawScanConfirmTap::HUNT",
         "RawScanConfirmTap::IGNORE",
-        "InfoPage::EVIDENCE",
         "InfoPage::EXPLAIN",
+        "feedInfoCard(",
+        "evidenceKindShortName(d.evidence)",
+        "TrailHistory::cache().find(d.mac",
+        "#define SQW_SCAN_ALERT",
         "engine.stopRawScan()",
         "if (gestureActive && tp.valid && !rowHoldFired)",
         "rowHoldFired = gestureMoved = true;",
@@ -58,9 +61,9 @@ markers={
         "\"SEEN\"",
         "\"PLACES\"",
         "\"FIRST\"",
-        "TrailHistory::cache()",
         "tapCloses",
-        "hidden"
+        "TRAIL --",
+        "c.trail ? c.places"
     ],
     "src/ui_alert.cpp": [
         "OWNER_WITH",
@@ -75,17 +78,27 @@ markers={
         "uiAlertSetSpam"
     ],
     "include/info_card.h": [
-        "FREENOVE35_N",
-        "SQW_INFO_CARD"
+        "bool        trail;",
+        "void clear();",
+        "bool fresh(uint32_t now);"
     ],
     "src/theme.cpp": [
-        "InfoCard::active(now)",
+        "InfoCard::fresh(now)",
         "InfoCard::draw"
+    ],
+    "src/detection_info.cpp": [
+        "#include \"card_text.inc\"",
+        "CardLines cardLines("
     ]
 }
 for path, required in markers.items():
     data=(root/path).read_text(encoding="utf-8")
     for marker in required:
         assert marker in data, f"{path}: missing cumulative feature {marker}"
+# MORE INFO is the one-time primer, then the upstream card: the old EVIDENCE
+# and TRAIL pages were folded into the card's WHY line and tiles (2026-11-30).
+_main=(root/"src/main.cpp").read_text(encoding="utf-8")
+assert "InfoPage::EVIDENCE" not in _main and "InfoPage::TRAIL" not in _main, "old info pages are back"
+assert "#if SQW_INFO_CARD" not in _main, "the card is on every board; scan alerts use SQW_SCAN_ALERT"
 assert "chNow" not in (root/"src/ui_rawscan.cpp").read_text(), "No fabricated channel progress"
 print("PASS: cumulative scanner, tracking, information and alert-card source guards")

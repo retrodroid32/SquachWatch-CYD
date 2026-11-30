@@ -603,7 +603,7 @@ namespace Theme {
     // Covers A-Z, 0-9, space, '!'; anything else is silently skipped.
     // LG is sized for the boot splash title, MD for the ALERT screen's
     // "!! DETECTION !!" — pick whichever fits the string in question.
-    enum class BangersSize { LG, MD };
+    enum class BangersSize { LG, MD, SM };   // SM: the MORE INFO card (bangers_font.h)
 
     // x,y is the top-left of the font's ascender box, same convention
     // as TFT_eSPI's setCursor for the built-in font.
@@ -692,6 +692,9 @@ namespace Theme {
     // losing the rest of the sentence.
     uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
                      char lines[][48], uint8_t maxLines);
+    // The same, 80 letters to a row: the MORE INFO card's running text.
+    uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
+                     char lines[][80], uint8_t maxLines);
 
     // Modal "MORE INFO" explanation panel -- shared by LOG's confirm
     // panel and ALERT's own MORE INFO button (the two screens are never

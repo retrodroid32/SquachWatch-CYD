@@ -54,8 +54,10 @@ with tempfile.TemporaryDirectory() as td:
 s=(root/"src/main.cpp").read_text()
 d=(root/"src/detection.cpp").read_text()
 gps=(root/"src/gps_runtime.cpp").read_text()
-assert s.count("s_infoPage = InfoPage::TRAIL;")==2
-assert s.count("Settings::privacyMode() || Security::locked(),s_confirmDetection.restored")==2
+# The trail now reaches the user through the MORE INFO card's tiles: hidden
+# in privacy mode and on a locked board, never for a restored record.
+assert "c.history = !(Settings::privacyMode() || Security::locked());" in s
+assert "d.restored ? nullptr" in s and "TrailHistory::cache().find(d.mac" in s
 assert "TrailHistory::clear();" in d.split("void DetectionEngine::clearLog() {",1)[1]
 assert "Places::noteBssid" in d.split("void DetectionEngine::processWiFiQ",1)[1]
 assert "Gnss::fresh(nowMs) && !Gnss::faked()" in gps

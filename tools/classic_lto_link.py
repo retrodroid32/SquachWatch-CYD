@@ -1,4 +1,4 @@
-"""Force actual LTO on the six classic CYD profiles.
+"""Force actual LTO on the classic CYD profiles and the Freenove 3.2.
 
 CI 1233 linked fat objects as normal machine code: the core's -fno-lto
 was still present and gcc reported only the unresolved plugin basename.
@@ -13,6 +13,9 @@ PROFILES = {
     "cyd", "cyd-ili9341", "cyd32-st7798",
     "cyd-fast", "cyd-ili9341-fast", "cyd32-st7798-fast",
     "cyd-fast-crowd", "cyd-fast-flood", "cyd-crowd", "cyd-ili9341-crowd",
+    # Freenove 3.2 (classic ESP32, same 4 MB layout): the MORE INFO card took
+    # it under the 8 KiB OTA reserve without real LTO (2026-11-30).
+    "freenove32",
 }
 if env["PIOENV"] in PROFILES:
     pkg = env.PioPlatform().get_package_dir("toolchain-xtensa-esp32")

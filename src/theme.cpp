@@ -9381,8 +9381,10 @@ void drawSignalRadar(TFT_eSPI& t, int cx, int cy, int r, uint32_t now,
 }
 
 static const BangersFont::Glyph* bangersFind(char c, BangersSize size) {
-    const BangersFont::Glyph* table = (size == BangersSize::LG) ? BangersFont::LG_GLYPHS : BangersFont::MD_GLYPHS;
-    uint8_t count = (size == BangersSize::LG) ? BangersFont::LG_GLYPH_COUNT : BangersFont::MD_GLYPH_COUNT;
+    const BangersFont::Glyph* table = size == BangersSize::LG ? BangersFont::LG_GLYPHS
+                                    : size == BangersSize::SM ? BangersFont::SM_GLYPHS : BangersFont::MD_GLYPHS;
+    uint8_t count = size == BangersSize::LG ? BangersFont::LG_GLYPH_COUNT
+                  : size == BangersSize::SM ? BangersFont::SM_GLYPH_COUNT : BangersFont::MD_GLYPH_COUNT;
     for (uint8_t i = 0; i < count; i++) {
         if (table[i].ch == c) return &table[i];
     }
@@ -9927,8 +9929,9 @@ void drawBangersOutline(TFT_eSPI& t, int x, int y, const char* s, uint16_t color
 // The strlen() check added below is the actual fix (forces a break the
 // moment the buffer itself would fill, independent of maxW); the wider
 // buffer just means that happens less often in the first place.
-uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
-                 char lines[][48], uint8_t maxLines) {
+template <size_t N>
+static uint8_t wrapInto(TFT_eSPI& t, const char* text, int maxW,
+                       char lines[][N], uint8_t maxLines) {
     // 320, not the original 160 -- fine for every short quip/bubble
     // this ran on originally, but LOG's MORE INFO panel passes real
     // paragraph-length explanations (the RSSI/confidence primer alone
@@ -9939,10 +9942,10 @@ uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
     buf[sizeof(buf) - 1] = 0;
 
     uint8_t n = 0;
-    char lineBuf[48] = "";
+    char lineBuf[N] = "";
     char* word = strtok(buf, " ");
     while (word) {
-        char trial[48];
+        char trial[N];
         if (lineBuf[0]) snprintf(trial, sizeof(trial), "%s %s", lineBuf, word);
         else            snprintf(trial, sizeof(trial), "%s", word);
         bool tooWide = lineBuf[0] &&
@@ -9960,6 +9963,15 @@ uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
         strncpy(lines[n], lineBuf, sizeof(lines[n]) - 1); lines[n][sizeof(lines[n]) - 1] = 0; n++;
     }
     return n;
+}
+uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
+                 char lines[][48], uint8_t maxLines) {
+    return wrapInto<48>(t, text, maxW, lines, maxLines);
+}
+// The same, 80 letters to a row: the MORE INFO card's running text.
+uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
+                 char lines[][80], uint8_t maxLines) {
+    return wrapInto<80>(t, text, maxW, lines, maxLines);
 }
 
 // Info panel geometry -- see theme.h's comment on drawInfoPanel() for
@@ -10008,9 +10020,9 @@ bool infoPanelHitDismiss(int x, int y, int screenW, int screenH) {
 
 void drawInfoPanel(TFT_eSPI& t, int w, int h, uint32_t now,
                    const char* typeName, const char* text) {
-#if SQW_INFO_CARD
-    if (InfoCard::active(now)) { InfoCard::draw(t,w,h); return; }
-#endif
+    // A detection's MORE INFO: the card main.cpp fed this frame. The primer
+    // (no typeName) and Bingo keep the panel below.
+    if (typeName && InfoCard::fresh(now)) { InfoCard::draw(t, w, h, now); return; }
     int px, py, pw, ph, headingY, squachyCx, squachyBaseY, squachyWander, textTop, textMaxW, btnX, btnY, btnW, btnH;
     float squachyScale;
     infoRects(w, h, px, py, pw, ph, headingY, squachyCx, squachyBaseY, squachyScale, squachyWander,

@@ -46,4 +46,10 @@ namespace DetectionInfo {
     const char* explainFor(DetectionType t, const char* vendor, const char* name,
                            const DetectionEngine& eng);
     const char* titleFor(DetectionType t, const char* vendor, const char* name);
+
+    // The MORE INFO card's short lines: a one-line headline, WHY the pill
+    // says what it says, a TIP, and the kind's two colours. Per type, and
+    // per device page where one has its own (tools/card_text.json).
+    struct CardLines { const char* head; const char* why; const char* tip; uint16_t kindA, kindB; };
+    CardLines cardLines(DetectionType t, const char* vendor, const char* name);
 }

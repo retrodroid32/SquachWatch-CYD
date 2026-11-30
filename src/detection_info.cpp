@@ -3,6 +3,7 @@
 #include "detection.h"
 #include "device_info.h"
 #include <stdio.h>
+#include <string.h>
 
 namespace DetectionInfo {
 
@@ -95,6 +96,38 @@ const char* explainFor(DetectionType t, const char* vendor, const char* name,
     if (t == DetectionType::DRONE) return explainLive(t, eng);
     const DeviceInfo::Device* d = DeviceInfo::find(t, vendor, name);
     return d ? d->text : explain(t);
+}
+
+// ---- the info card's short lines (ported from upstream) --------------------
+// Per-device lines cost about 6 KB of flash. The classic 4 MB boards (CYD
+// 2.8/3.2, Freenove 3.2) have the LAB's 64 KiB flash-recovery goal to keep,
+// so they show the per-type lines; the 16 MB boards and the emulator get
+// both. Same split as trail history (SQW_TRAIL_ENABLED).
+#if defined(FREENOVE35_N) || defined(TWATCH_S3) || defined(TDECK_PLUS) || !defined(ARDUINO_ARCH_ESP32)
+#define SQW_CARD_DEVICE_LINES 1
+#else
+#define SQW_CARD_DEVICE_LINES 0
+#endif
+struct CardType { const char* head; const char* why; const char* tip; uint16_t a, b; };
+struct CardPage { const char* title; const char* head; const char* why; const char* tip; };
+#include "card_text.inc"
+static_assert(sizeof(CARD_TYPES) / sizeof(CARD_TYPES[0]) == (size_t)DetectionType::COUNT,
+              "every DetectionType needs a line in tools/card_text.json, in enum order");
+
+CardLines cardLines(DetectionType t, const char* vendor, const char* name) {
+    uint8_t idx = (uint8_t)t;
+    if (idx >= (uint8_t)DetectionType::COUNT) idx = 0;
+    const CardType& ct = CARD_TYPES[idx];
+    CardLines c = { ct.head, ct.why, ct.tip, ct.a, ct.b };
+#if SQW_CARD_DEVICE_LINES
+    if (const DeviceInfo::Device* d = DeviceInfo::find(t, vendor, name)) {
+        for (const CardPage& p : CARD_PAGES)
+            if (strcmp(p.title, d->title) == 0) { c.head = p.head; c.why = p.why; c.tip = p.tip; break; }
+    }
+#else
+    (void)vendor; (void)name;
+#endif
+    return c;
 }
 
 const char* titleFor(DetectionType t, const char* vendor, const char* name) {
