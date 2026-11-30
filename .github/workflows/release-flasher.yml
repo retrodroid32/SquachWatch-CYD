@@ -191,6 +191,12 @@ jobs:
 
       - name: Determine version
         id: ver
+        # Dispatch inputs reach the shell as environment variables, never as
+        # text pasted into the script: a label containing $(...) or a quote
+        # must stay a label.
+        env:
+          INPUT_LAB: ${{ inputs.lab }}
+          INPUT_LABEL: ${{ inputs.label }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
@@ -204,7 +210,7 @@ jobs:
               echo "::error::Missing LAB request file"; exit 1;
             }
             IS_LAB=true
-          elif [ "${{ inputs.lab }}" = "true" ]; then
+          elif [ "${INPUT_LAB}" = "true" ]; then
             IS_LAB=true
           else
             case "$TAG" in
@@ -214,7 +220,7 @@ jobs:
           echo "is_lab=$IS_LAB" >> "$GITHUB_OUTPUT"
 
           if [ "$IS_LAB" = "true" ]; then
-            LABEL="$(echo "${{ inputs.label }}" | tr -cd 'A-Za-z0-9-' | tr 'A-Z' 'a-z')"
+            LABEL="$(printf '%s' "${INPUT_LABEL}" | tr -cd 'A-Za-z0-9-' | tr 'A-Z' 'a-z')"
             if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "branch" ]; then
               LABEL="$(head -n 1 .github/lab-build-request.txt | tr -cd 'A-Za-z0-9-' | tr 'A-Z' 'a-z' | cut -c1-40)"
               test -n "$LABEL" || { echo "::error::Empty LAB label"; exit 1; }
@@ -235,6 +241,12 @@ jobs:
             exit 0
           fi
 
+          # A BRANCH named like a version (workflow_dispatch on "v9.9.9") has
+          # the same GITHUB_REF_NAME as the tag would. Only a real tag counts.
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "::error::Real releases must run from a v*.*.* tag, not a branch."
+            exit 1
+          fi
           case "$TAG" in
             v*.*.*) ;;
             *)
@@ -406,16 +418,24 @@ jobs:
             cp ".pio/build/$v/firmware.bin" "$v-firmware.bin"
           done
 
+      # LAB builds are never signed. Every production board trusts this key,
+      # so a LAB image signed with it would install over the air on all of
+      # them -- and a LAB build runs code straight from a feature/fix/lab
+      # branch (extra_script.py, the PlatformIO build) in this same job, which
+      # could read the key out of a later step. Skipping the step keeps the
+      # secret from ever being materialised on those runs. LAB builds stay
+      # USB/web-flasher only; the LAB site copies a .sig only if one exists.
+      - name: Note that LAB builds are USB-only
+        if: steps.ver.outputs.is_lab == 'true'
+        run: echo "::notice::LAB build is not OTA-signed; flash it over USB or the web flasher."
+
       - name: Sign firmware for OTA updates
+        if: steps.ver.outputs.is_lab != 'true' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
         env:
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
         run: |
           set -euo pipefail
           if [ -z "$OTA_SIGNING_KEY" ]; then
-            if [ "${{ steps.ver.outputs.is_lab }}" = "true" ]; then
-              echo "::warning::OTA_SIGNING_KEY is not configured; this lab build will be USB-only."
-              exit 0
-            fi
             echo "::error::OTA_SIGNING_KEY is required for a real release."
             echo "::error::Add it in Settings > Secrets and variables > Actions as OTA_SIGNING_KEY."
             exit 1
@@ -425,11 +445,7 @@ jobs:
           KEY="$RUNNER_TEMP/ota_key.pem"
           printf '%s\n' "$OTA_SIGNING_KEY" > "$KEY"
 
-          VERIFY=(python tools/verify_ota_key.py --key "$KEY" --header include/ota_pubkey.h)
-          if [ "${{ steps.ver.outputs.is_lab }}" != "true" ]; then
-            VERIFY+=(--require-production)
-          fi
-          "${VERIFY[@]}"
+          python tools/verify_ota_key.py --key "$KEY" --header include/ota_pubkey.h --require-production
 
           for v in $(python tools/board_matrix.py list sign); do
             python tools/sign_firmware.py --key "$KEY" \
