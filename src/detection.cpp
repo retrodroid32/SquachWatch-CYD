@@ -2959,7 +2959,7 @@ DetectionEngine::HuntToggle DetectionEngine::toggleHunt(const uint8_t* mac,
             _huntTargets[i] = _huntTargets[i + 1];
         if (_huntTargetCount) {
             _huntTargetCount--;
-            memset(&_huntTargets[_huntTargetCount], 0, sizeof(_huntTargets[0]));
+            _huntTargets[_huntTargetCount] = HuntEntry{};
         }
         if (wasActive) {
             _huntKind = WatchKind::NONE;
@@ -3061,7 +3061,7 @@ void DetectionEngine::clearHunt() {
             for (uint8_t i = (uint8_t)found; i + 1 < _huntTargetCount; i++)
                 _huntTargets[i] = _huntTargets[i + 1];
             _huntTargetCount--;
-            memset(&_huntTargets[_huntTargetCount], 0, sizeof(_huntTargets[0]));
+            _huntTargets[_huntTargetCount] = HuntEntry{};
         }
         _huntKind = WatchKind::NONE;
         memset(_huntMac, 0, sizeof _huntMac);
@@ -3073,7 +3073,7 @@ void DetectionEngine::clearHunt() {
 
 void DetectionEngine::clearHunts() {
     portENTER_CRITICAL(&s_huntMutex);
-    memset(_huntTargets, 0, sizeof _huntTargets);
+    for (HuntEntry& h : _huntTargets) h = HuntEntry{};
     _huntTargetCount = 0;
     _huntKind = WatchKind::NONE;
     memset(_huntMac, 0, sizeof _huntMac);
