@@ -615,10 +615,11 @@ constexpr bool PANEL_NEEDS_INVERSION = true;
 // Confirmed on the stick 2026-10-04.
 constexpr bool PANEL_NEEDS_INVERSION = true;
 #elif defined(FREENOVE_S3_35)
-// Freenove's init for the 3.5" ST77922 turns inversion on (0x21), which is
-// what St77922TFT::invertDisplay(true) sends. UNCONFIRMED by eye until the
-// board is looked at; INVERT in Settings flips it if wrong.
-constexpr bool PANEL_NEEDS_INVERSION = true;
+// Freenove's init for the 3.5" ST77922 turns inversion on (0x21), but on an
+// FNK0104N that came out inverted: black and white swapped. Confirmed by eye
+// on this fork's LAB R14.5 (2026-11-25), where inversion OFF is right with
+// the same MADCTL 0 / RGB order. INVERT in Settings still flips it.
+constexpr bool PANEL_NEEDS_INVERSION = false;
 #elif defined(FREENOVE_S3)
 // Freenove's own setup for the S3 2.8" (FNK0104AB) turns inversion on, and
 // confirmed on an FNK0104B 2026-09-25: colours right with INVERT untouched.

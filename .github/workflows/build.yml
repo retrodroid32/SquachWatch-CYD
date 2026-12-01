@@ -132,18 +132,18 @@ jobs:
         run: pip install --upgrade platformio esptool
       - name: Build the target boards
         run: |
-          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 tdeck-plus; do
+          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
             pio run -e "$e"
           done
       - name: Flash room per board
-        run: python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 tdeck-plus
+        run: python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus
       - name: Package merged images
         if: always()
         run: |
           set -e
           mkdir -p merged
           BOOT_APP0="$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
-          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 tdeck-plus; do
+          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
             d=".pio/build/$e"
             [ -f "$d/firmware.bin" ] || continue
             case "$e" in
