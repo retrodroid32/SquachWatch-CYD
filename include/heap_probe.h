@@ -8,6 +8,9 @@
 // still whole, so the next crash log names the code between the two.
 // S3 boards only; nothing anywhere else.
 #pragma once
+#if defined(ESP_PLATFORM)
+#include <sdkconfig.h>   // CONFIG_IDF_TARGET_*, whatever was included first
+#endif
 
 #if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3)
 #define SQW_HEAP_PROBE 1
