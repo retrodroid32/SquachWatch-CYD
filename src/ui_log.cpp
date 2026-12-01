@@ -10,6 +10,7 @@
 #include "log_index.h"
 #include "regulars.h"
 #include "ignore_list.h"
+#include "ui_clear.h"   // uiClearColumnHolds: one definition of what a column holds
 #include <Arduino.h>
 #include <ctype.h>
 #include <string.h>
@@ -76,13 +77,58 @@ static void ensureIndex(const DetectionEngine& eng) {
     invalidatePage();
 }
 
+// ---- the category list ---------------------------------------------------------
+// Only the ring in RAM (the last 64 devices), indexed afresh on each call:
+// 64 compares, no flash reads, no allocation. Live first so what is in range
+// now is at the top; within each half the ring's own newest-first order.
+static DetectionType s_cat = DetectionType::UNKNOWN;
+static uint8_t s_catIdx[64];
+static uint8_t s_catN = 0, s_catLive = 0;
+
+static bool catLive(const Detection& d, uint32_t now) {
+    return d.active && !d.restored && (int32_t)(now - d.lastSeen) <= 60000;
+}
+static void buildCategory(const DetectionEngine& eng) {
+    s_catN = s_catLive = 0;
+    const uint8_t n = eng.logCount() > 64 ? 64 : eng.logCount();
+    const uint32_t now = millis();
+    for (int pass = 0; pass < 2; pass++)
+        for (uint8_t i = 0; i < n; i++) {
+            const Detection* d = eng.logAt(i);
+            if (!d || !uiClearColumnHolds(s_cat, d->type)) continue;
+            if (catLive(*d, now) != (pass == 0)) continue;
+            s_catIdx[s_catN++] = i;
+            if (pass == 0) s_catLive++;
+        }
+}
+void uiLogSetCategory(DetectionType column) {
+    s_cat = column;
+    g_scroll = 0;
+}
+DetectionType uiLogCategory() { return s_cat; }
+const char* uiLogCategoryLabel(DetectionType column) {
+    switch (column) {
+        case DetectionType::AIRTAG: return "TRACKERS";
+        case DetectionType::CAMERA: return "CAMERAS";
+        case DetectionType::HACKER: return "HACKER KIT";
+        default:                    return detectionTypeName(column);
+    }
+}
+
 uint16_t uiLogRowCount(const DetectionEngine& eng) {
+    if (s_cat != DetectionType::UNKNOWN) { buildCategory(eng); return s_catN; }
     ensureIndex(eng);
     return (uint16_t)(eng.logCount() + LogIndex::count());
 }
 
 const Detection* uiLogRow(const DetectionEngine& eng, int idx) {
     if (idx < 0) return nullptr;
+    if (s_cat != DetectionType::UNKNOWN) {
+        // Built by the uiLogRowCount() that every caller makes first; the
+        // ring index is checked again in case it shrank in between.
+        if (idx >= s_catN || s_catIdx[idx] >= eng.logCount()) return nullptr;
+        return eng.logAt(s_catIdx[idx]);
+    }
     if (idx < (int)eng.logCount()) return eng.logAt((uint8_t)idx);
 
     const uint16_t want = (uint16_t)(idx - eng.logCount());
@@ -130,6 +176,7 @@ const Detection* uiLogRow(const DetectionEngine& eng, int idx) {
 }
 
 void uiLogLeave() {
+    s_cat = DetectionType::UNKNOWN;
     // The index's position list (up to 4 KB) is only for this screen; it
     // used to stay allocated from the first LOG visit until a restart.
     if (LogIndex::filtering()) LogIndex::release();
@@ -401,9 +448,31 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
     }
     Theme::restorePalette(saved);
     // Title bar
-    char title[32];
-    snprintf(title, sizeof(title), ">> LOG  (%u) <<", (unsigned)uiLogRowCount(eng));
+    char title[40];
+    if (s_cat != DetectionType::UNKNOWN) {
+        uiLogRowCount(eng);
+        // Live now / everything this session, as the fork's pills showed.
+        snprintf(title, sizeof(title), ">> %s  %u NOW / %u <<", uiLogCategoryLabel(s_cat),
+                 (unsigned)s_catLive, (unsigned)s_catN);
+    } else {
+        snprintf(title, sizeof(title), ">> LOG  (%u) <<", (unsigned)uiLogRowCount(eng));
+    }
     Theme::drawTitleBar(t, title);
+    if (s_cat != DetectionType::UNKNOWN) {
+        // The title bar draws no title any more (only its corner icons), so
+        // the category names itself in that strip, between the icons.
+        const char* shown = title + 3;                   // without the ">> "
+        char line[40];
+        snprintf(line, sizeof line, "%.*s", (int)strlen(shown) - 3, shown);   // nor " <<"
+        t.setTextSize(1);
+        t.setTextColor(Theme::CYAN, Theme::BG);
+        const int tw = t.textWidth(line);
+        t.fillRect((w - tw) / 2 - 3, 2, tw + 6, 12, Theme::BG);
+        t.setCursor((w - tw) / 2, 4);
+        t.print(line);
+    }
+    const Theme::ButtonBarMode footer = s_cat != DetectionType::UNKNOWN ? Theme::ButtonBarMode::BACK_ONLY
+                                                                        : Theme::ButtonBarMode::LOG;
 
     const uint16_t count = uiLogRowCount(eng);
 
@@ -413,7 +482,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         uint16_t col = Theme::blend(Theme::GREEN, Theme::CYAN, (uint16_t)(pulse * 200.0f));
         t.setTextSize(3);
         t.setTextColor(col, Theme::BG);
-        const char* msg = "LOG EMPTY";
+        const char* msg = s_cat != DetectionType::UNKNOWN ? "NONE YET" : "LOG EMPTY";
         int mw = t.textWidth(msg);
         t.setCursor((w - mw) / 2, bodyTop + bodyH / 3);
         t.print(msg);
@@ -425,7 +494,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         t.setCursor((w - sw) / 2, bodyTop + bodyH / 3 + 35);
         t.print(sub);
 
-        Theme::drawButtonBar(t, ButtonId::LOG, Theme::ButtonBarMode::LOG);
+        Theme::drawButtonBar(t, ButtonId::LOG, footer);
         if (infoPending)        Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
         else if (confirmPending) drawConfirmPanel(t, w, h, confirmLabel, confirmWatched, confirmHunted, confirmIgnored);
         return;
@@ -637,7 +706,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
     Theme::drawScrollbar(t, w - 4, bodyTop, bodyH, count, max, g_scroll);
 
     // Bottom soft buttons
-    Theme::drawButtonBar(t, ButtonId::LOG, Theme::ButtonBarMode::LOG);
+    Theme::drawButtonBar(t, ButtonId::LOG, footer);
 
     if (infoPending)        Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
     else if (confirmPending) drawConfirmPanel(t, w, h, confirmLabel, confirmWatched, confirmHunted, confirmIgnored);

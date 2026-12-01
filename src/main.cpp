@@ -4346,7 +4346,12 @@ static bool nextQueued() {
 // it, and the next waiting catch takes the screen, or the main screen does.
 static void enterLog();   // further down; a card opened from LOG goes back to it
 static void backToRawScan();   // ...and one opened from SCAN's list, to that
+// The category list a card was opened from (UNKNOWN: the full LOG, or not
+// from LOG at all), so closing the card lands back on that same list.
+static DetectionType s_cardCategory = DetectionType::UNKNOWN;
 static void leaveAlert() {
+    const DetectionType cat = s_cardCategory;
+    s_cardCategory = DetectionType::UNKNOWN;
     // A card opened from LOG goes back to LOG, and is not a catch to tell
     // Squachy about -- he heard about this device when it was caught.
     if (s_alertByHand) {
@@ -4354,7 +4359,10 @@ static void leaveAlert() {
         if (s_cardFromRawScan) { s_cardFromRawScan = false; backToRawScan(); return; }
         const bool toTerminal = s_cardFromTerminal;
         s_cardFromTerminal = false;
-        if (!nextQueued()) { if (toTerminal) enterClear(); else enterLog(); }
+        if (!nextQueued()) {
+            if (toTerminal) enterClear();
+            else { enterLog(); if (cat != DetectionType::UNKNOWN) uiLogSetCategory(cat); }
+        }
         return;
     }
     squachyCatch(lastAlertType, s_alertMac, lastAlertHits, lastAlertRssi, lastAlertConf);
@@ -4366,7 +4374,9 @@ static void leaveAlert() {
 // whichever skin is picked. A copy, because the log keeps being written.
 static void openCardFromLog(const Detection& d) {
     const Detection copy = d;
+    const DetectionType cat = uiLogCategory();   // before the LOG closes and forgets it
     enterAlert(copy);
+    s_cardCategory = cat;
     s_firstLine[0] = '\0';     // FIRST EVER and AT NIGHT are for a catch, not a look
     s_alertByHand = true;
     uiAlertSetByHand(true);
@@ -4435,7 +4445,12 @@ static void enterWatchAlert() {
 #endif
 }
 
+// The finger that opened the LOG (a counter tile, the LOG button) may still
+// be down when it draws; until it lifts, it is not a tap, a scroll or a
+// hold on whatever row now sits under it.
+static bool s_logWaitLift = false;
 static void enterLog() {
+    s_logWaitLift = true;
     state = AppState::LOG;
     transitionStart = millis();
     s_confirmPending = false;
@@ -10511,27 +10526,14 @@ void loop() {
 #endif
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS && !s_scanPickerOpen &&
                        uiClearCounterHit(tp.x, tp.y, s_tileColumn)) {
-                // A counter tile: the closest device of that kind, by signal.
-                // One you have not silenced if there is one, since that is the
-                // one the tile is lit for.
+                // A counter tile: every device of that kind this session, live
+                // ones first (this fork's category list). Upstream opened only
+                // the closest one; the list puts that one at the top anyway,
+                // and a short tap on it opens the same card.
                 lastTouch = now;
                 sqActive  = false;
-                const Detection* best = nullptr;
-                bool bestQuiet = true;
-                for (uint8_t i = 0; i < engine.logCount(); i++) {
-                    const Detection* d = engine.logAt(i);
-                    if (!d || !d->active || !uiClearColumnHolds(s_tileColumn, d->type)) continue;
-                    const bool quiet = IgnoreList::silenced(d->mac);
-                    if (!best || (bestQuiet && !quiet) || (quiet == bestQuiet && d->rssi > best->rssi)) {
-                        best = d; bestQuiet = quiet;
-                    }
-                }
-                if (best) {
-                    uiAlertSetRedacted(false);
-                    enterAlert(*best);
-                } else {
-                    Theme::showToast("GONE", "It just left", Theme::CYAN);
-                }
+                enterLog();
+                uiLogSetCategory(s_tileColumn);
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
                        uiClearEncounterTap(tp.x, tp.y, now)) {
                 // A random encounter took it: the Lost Signal, the Elder's
@@ -11134,6 +11136,11 @@ void loop() {
             static int  gestureStartX = 0, gestureStartY = 0;
             static int  lastY = -1;
             static uint32_t gestureDownMs = 0;
+            if (s_logWaitLift) {
+                if (!tp.valid) s_logWaitLift = false;
+                gestureActive = false;
+                break;   // nothing below acts on the touch that opened the LOG
+            }
             if (touchJustDown) {
                 gestureActive = true;
                 gestureMoved  = false;
@@ -11154,14 +11161,35 @@ void loop() {
                 if (!gestureMoved && now - gestureDownMs <= TAP_MAX_MS) {
                     lastTouch = now;
                     ButtonId b = Theme::hitTestButtonBar(gestureStartX, gestureStartY, tft.width(), tft.height());
+                    // CLR erases the whole history, flash included. One tap used
+                    // to do it -- a brushed corner of the screen was enough. Now
+                    // the first tap asks and a second within 3 s erases.
+                    static uint32_t clrArmedAt = 0;
+                    if (uiLogCategory() != DetectionType::UNKNOWN) {
+                        // The category list: BACK is its only button, and a
+                        // short tap on a row opens that device's card.
+                        if (b == ButtonId::LOG) enterClear();
+                        else if (b == ButtonId::NONE) {
+                            const int row = uiLogRowAt(*canvas, gestureStartX, gestureStartY, tft.width(), tft.height());
+                            const Detection* d = row >= 0 ? uiLogRow(engine, row) : nullptr;
+                            if (d) openCardFromLog(*d);
+                        }
+                    } else {
                     if (b == ButtonId::SCAN) { enterClear(); }
                     if (b == ButtonId::CLR)  {
-                        engine.clearLog();
-                        BlackBox::markCleared();   // or a restart brings it all back
-                        Squachy::trigger(Squachy::Event::LOG_CLEARED);
-                        enterClear();
+                        if (clrArmedAt && now - clrArmedAt <= 3000) {
+                            clrArmedAt = 0;
+                            engine.clearLog();
+                            BlackBox::markCleared();   // or a restart brings it all back
+                            Squachy::trigger(Squachy::Event::LOG_CLEARED);
+                            enterClear();
+                        } else {
+                            clrArmedAt = now;
+                            Theme::showToast("ERASE THE LOG?", "CLR again to erase", Theme::RED, 3000);
+                        }
                     }
                     if (b == ButtonId::LOG)  { enterClear(); }   // toggle off
+                    }
                 }
                 gestureActive = false;
             }

@@ -413,7 +413,10 @@ namespace Theme {
     // LOG is the log screen's own bar: [SCAN][LOG][CLR]. The main screen's
     // third slot is DESK, and clearing the log is only offered where the log
     // is actually on screen.
-    enum class ButtonBarMode { MAIN, SCAN_PICKER, LOG };
+    // BACK_ONLY: one [ BACK ] in the middle slot (hit-tests as ButtonId::LOG),
+    // the rest of the strip cleared -- the category list's footer, where a
+    // stray tap must never land on CLR.
+    enum class ButtonBarMode { MAIN, SCAN_PICKER, LOG, BACK_ONLY };
     void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode = ButtonBarMode::MAIN);
     ButtonId hitTestButtonBar(int x, int y, int screenW, int screenH);
 

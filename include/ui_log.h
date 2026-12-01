@@ -58,6 +58,15 @@ int uiLogRowAt(TFT_eSPI& t, int x, int y, int screenW, int screenH);
 // true; main.cpp owns that flag, not this module.
 enum class LogConfirmTap { NONE, WATCH, HUNT, INFO, IGNORE, CANCEL, RING };
 LogConfirmTap uiLogHitConfirm(int x, int y, int screenW, int screenH);
+
+// The category list: LOG narrowed to one of CLEAR's counter columns (the
+// same columns, through uiClearColumnHolds), live devices first, then the
+// ones that have gone quiet this session. UNKNOWN turns it off. Opened from
+// a counter tile; uiLogLeave() turns it off again when the LOG closes.
+void          uiLogSetCategory(DetectionType column);
+DetectionType uiLogCategory();
+// What the category's title reads: "TRACKERS", "CAMERAS"...
+const char*   uiLogCategoryLabel(DetectionType column);
 // RING on the panel: shown for a tracker on the boards built with it (set
 // when the panel opens), and held down while a ring is under way.
 void uiLogSetConfirmRing(bool show);

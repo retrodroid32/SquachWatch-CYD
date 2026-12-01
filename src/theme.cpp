@@ -917,6 +917,13 @@ ButtonBarGeom computeButtonBar(int screenW, int screenH) {
 
 void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode) {
     ButtonBarGeom g = computeButtonBar(t.width(), t.height());
+    if (mode == ButtonBarMode::BACK_ONLY) {
+        // Cleared first: panels drawn over this strip leave their buttons
+        // behind otherwise (the stale BACK / GOT IT the fork once shipped).
+        t.fillRect(0, g.y - 4, t.width(), t.height() - (g.y - 4), BG);
+        drawButton(t, g.x[1], g.y, g.w[1], g.h, "[ BACK ]", highlighted == ButtonId::LOG);
+        return;
+    }
     if (mode == ButtonBarMode::SCAN_PICKER) {
         drawButton(t, g.x[0], g.y, g.w[0], g.h, "[ BLE ]",  highlighted == ButtonId::SCAN);
         drawButton(t, g.x[1], g.y, g.w[1], g.h, "[ WIFI ]", highlighted == ButtonId::LOG);
