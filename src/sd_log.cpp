@@ -2,6 +2,11 @@
 #include "sd_log.h"
 #include "clock.h"
 #include "sd_timestamp.h"
+#include "sd_row.h"
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <esp_heap_caps.h>
 #include "theme.h"
 #include "sd_io_policy.h"
 #include <time.h>
@@ -18,6 +23,10 @@
 #include <esp_idf_version.h>
 #include <esp_vfs_fat.h>
 #include <esp_err.h>
+
+// Only bounded RAM copies under this lock; never perform card I/O here.
+static portMUX_TYPE sdQueueMux = portMUX_INITIALIZER_UNLOCKED;
+
 // The Phantoms define CYD (they ARE a CYD) but still need this reference,
 // because their touch shares the display's bus and SdLog::begin() has to hand
 // SD the display's own SPI instance -- see the comment on that branch below.
@@ -50,7 +59,7 @@ extern TFT_eSPI tft;
 // contiguous allocation and has been demonstrated to fail on reinsert
 // even though one slot can be registered (R5 hardware diagnosis).
 // Do not increase without redesigning and verifying hot-insert allocation.
-#if defined(FREENOVE35_N)
+#if defined(FREENOVE35_N) || defined(FREENOVE_S3)
 static const uint8_t SD_MAX_FILES = 2; // PSRAM board: directory + preview
 #else
 static const uint8_t SD_MAX_FILES = 1;
@@ -64,9 +73,6 @@ bool SdLog::begin() {
     // remount attempts: the user must see the latched error until recovery.
 #if defined(TWATCH_S3)
     return false;   // no card slot; GPIO19/20 are the S3's USB pins
-#endif
-#if defined(FREENOVE_S3)
-    return false;   // this board's slot is SDMMC; the SPI logger has no validated mapping
 #endif
 #if defined(CYD) && !defined(CYD32) && !defined(CYD35) && !defined(AWOK) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R)
     // Classic 2.8: SD/FAT consumed ~16 KB on the user's SD-in boot,
@@ -83,7 +89,7 @@ bool SdLog::begin() {
     }
 #endif
     Serial.printf("[sd] mounting: heap %lu, largest block %lu\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-#if defined(FREENOVE35_N)
+#if defined(FREENOVE35_N) || defined(FREENOVE_S3)
     // SDMMC needs internal DMA memory even with PSRAM available.
     const size_t internalFree=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
     const size_t internalLargest=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
@@ -93,11 +99,19 @@ bool SdLog::begin() {
         return false;
     }
     // Upstream v1.50 FNK0104N schematic mapping. Never format on failure.
+#if defined(FREENOVE35_N)
     const bool pins4 = SD_MMC.setPins(5,4,6,7,2,3);
+#else
+    const bool pins4 = SD_MMC.setPins(38,40,39,41,48,47);
+#endif
     bool mounted = pins4 && SD_MMC.begin("/sd",false,false,SDMMC_FREQ_DEFAULT,SD_MAX_FILES);
     if (!mounted) {
         SD_MMC.end();
+#if defined(FREENOVE35_N)
         const bool pins1 = SD_MMC.setPins(5,4,6);
+#else
+        const bool pins1 = SD_MMC.setPins(38,40,39);
+#endif
         mounted = pins1 && SD_MMC.begin("/sd",true,false,SDMMC_FREQ_DEFAULT,SD_MAX_FILES);
         if (mounted) Serial.println("[sdmmc] mounted in 1-bit fallback");
     } else Serial.println("[sdmmc] mounted in 4-bit mode");
@@ -190,13 +204,11 @@ bool SdLog::begin() {
             Serial.println("[sd] WARNING: no retained FAT context; legacy full remount only");
     }
 #endif
+    discardPending(); // never replay rows belonging to an old card
     _ready = true;
     _everMounted = true;
     _statusDetail = "SD READY";
-    _pendingLen = 0;   // old RAM queue was associated with the old card
-    _filename[0] = '\0';
     Theme::setSdStatus(Theme::SdStatus::READY);
-    openDaily();
     _lastFlush = millis();
     return true;
 }
@@ -237,14 +249,12 @@ bool SdLog::remountRetained() {
         return false;
     }
     _retainedDetached = false;
+    discardPending();
     _ready = true;
     _everMounted = true;
-    _pendingLen = 0;
-    _filename[0] = '\0';
     _statusDetail = "SD READY (REUSED VFS)";
     Theme::setSdStatus(Theme::SdStatus::READY);
     _lastFlush = millis();
-    openDaily();
     Serial.println("[sd] hot reinsertion succeeded without VFS realloc");
     return true;
 #else
@@ -255,8 +265,7 @@ bool SdLog::remountRetained() {
 void SdLog::disableAfterIoFailure(const char* operation) {
     if (!_ready) return;
     ++_flushFailures;
-    Serial.printf("[sd] %s failed; disabling SD logging until reboot (pending %u bytes discarded)\n",
-                  operation, (unsigned)_pendingLen);
+    Serial.printf("[sd] %s failed; disabling writes until remount\n", operation);
     _ready = false;
 #if defined(CYD) && !defined(AWOK) && !defined(CYD35) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(TWATCH_S3)
     if (_retainedFs && !_retainedDetached && _retainedPdrv < FF_VOLUMES) {
@@ -271,8 +280,7 @@ void SdLog::disableAfterIoFailure(const char* operation) {
 #endif
     _statusDetail = "CARD REMOVED / IO FAILED";
     Theme::setSdStatus(Theme::SdStatus::ERROR);
-    _pendingLen = 0;
-    _filename[0] = '\0';
+    discardPending();
 }
 
 void SdLog::browseFault() {
@@ -380,15 +388,22 @@ static const char* sdDiagnosePostCmd0MountFailure(uint8_t* sector) {
 // unlike SD.cardType()/cardSize(), it is NOT a cached presence flag.
 void SdLog::monitorEntry(void* ctx) {
     SdLog* self = static_cast<SdLog*>(ctx);
-#if defined(FREENOVE35_N)
+#if defined(FREENOVE35_N) || defined(FREENOVE_S3)
     // Arduino 2.0.x SDMMC has no readRAW API. Check root directory access
     // and let actual append/browser errors detect removal as well.
     // Only this worker mounts/unmounts; no SPI probing or FAT VFS surgery.
+    uint32_t healthAt = 0;
     for (;;) {
-        const uint32_t signalled=ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(5000));
+        const uint32_t signalled=ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(100));
         if (!self) continue;
         const SemaphoreHandle_t m=static_cast<SemaphoreHandle_t>(self->_ioMutex);
         if (!m || xSemaphoreTake(m,pdMS_TO_TICKS(150))!=pdTRUE) continue;
+        self->serviceWritesLocked();
+        const uint32_t healthNow = millis();
+        if (!signalled && !self->_requestRescan && healthNow - healthAt < 5000u && self->_mountAttempts) {
+            xSemaphoreGive(m); continue;
+        }
+        healthAt = healthNow;
         if (self->_ready && !self->_browsing) {
             File root=SQW_CARD.open("/");
             const bool ok=root && root.isDirectory();
@@ -417,14 +432,21 @@ void SdLog::monitorEntry(void* ctx) {
     // Avoid repeated full SDFS allocations after a failed *first*
     // mount. Re-arm only after a physical absence is observed.
     bool coldCardPresenceLatched = false;
+    uint32_t healthAt = 0;
     for (;;) {
         if (!self) { vTaskDelay(pdMS_TO_TICKS(2500)); continue; }
         // RESCAN interrupts the regular 2.5 second delay. It does not
         // call synchronous FAT/SPI APIs on the touchscreen/UI thread.
-        const uint32_t signalled = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2500));
+        const uint32_t signalled = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
         if (!sector) continue;
         const SemaphoreHandle_t m = static_cast<SemaphoreHandle_t>(self->_ioMutex);
         if (!m || xSemaphoreTake(m, pdMS_TO_TICKS(150)) != pdTRUE) continue;
+        self->serviceWritesLocked();
+        const uint32_t healthNow = millis();
+        if (!signalled && !self->_requestRescan && healthNow - healthAt < 2500u) {
+            xSemaphoreGive(m); continue;
+        }
+        healthAt = healthNow;
         // A file browser can be open while a card is removed/reinserted.
         // Skip raw reads while browsing, but ALWAYS allow an offline remount.
         // The browser borrows the same mutex only around individual I/O.
@@ -608,7 +630,7 @@ void SdLog::monitorEntry(void* ctx) {
 }
 
 void SdLog::startMonitor() {
-#if (defined(CYD) && !defined(TWATCH_S3)) || defined(FREENOVE35_N)
+#if (defined(CYD) && !defined(TWATCH_S3) && !defined(CYD35) && !defined(AWOK)) || defined(FREENOVE35_N) || defined(FREENOVE_S3)
     if (_monitorTask) return;
     if (!_ioMutex) _ioMutex = xSemaphoreCreateMutex();
     if (!_ioMutex) { Serial.println("[sd] monitor unavailable: no mutex"); return; }
@@ -617,7 +639,7 @@ void SdLog::startMonitor() {
                                 &task, 0) == pdPASS)
         _monitorTask = task;
     else Serial.println("[sd] monitor task allocation failed");
-#if defined(FREENOVE35_N)
+#if defined(FREENOVE35_N) || defined(FREENOVE_S3)
     if (_monitorTask) xTaskNotifyGive(static_cast<TaskHandle_t>(_monitorTask));
 #endif
 #endif
@@ -627,8 +649,7 @@ void SdLog::browseBegin() {
     // No SD operation here: opening the menu must not wait for a hot-unplug
     // SPI timeout in the worker. Each actual browser file operation takes
     // the mutex separately (try-lock, never blocks the display task).
-    _browsing = true;
-    _pendingLen = 0;
+    _browsing = true; // keep pending records when the browser opens
 }
 void SdLog::browseEnd() {
     _browsing = false;
@@ -732,8 +753,7 @@ bool SdLog::wipeAllFiles() {
 
     // Clear buffered rows: don't recreate a just-deleted log on the next
     // timer tick. A new detection may start a fresh file later, as expected.
-    _pendingLen = 0;
-    _filename[0] = '\0';
+    discardPending();
     _lastFlush = millis();
 
     uint32_t files = 0, dirs = 0;
@@ -754,127 +774,100 @@ bool SdLog::wipeAllFiles() {
     return true;
 }
 
-void SdLog::openDaily() {
-    if (!_ready) return;
-    if (Clock::trusted()) {
-        time_t epoch = (time_t)Clock::nowEpoch();
-        struct tm tmv = {};
-        localtime_r(&epoch, &tmv);
-        snprintf(_filename, sizeof(_filename), "/squachwatch-%04d%02d%02d.log",
-                 tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
-    } else {
-        const uint32_t day = millis() / (24UL * 60UL * 60UL * 1000UL);
-        snprintf(_filename, sizeof(_filename), "/squachwatch-up-%lu.log", (unsigned long)day);
+bool SdLog::enqueue(const char* path, SdPending::Kind kind, const char* row, size_t len) {
+    portENTER_CRITICAL(&sdQueueMux);
+    const bool online = _ready;
+    const bool queued = online && _pending.push(path, kind, row, len);
+    portEXIT_CRITICAL(&sdQueueMux);
+    if (!queued) {
+        noteDropped();
+        if (!online) __atomic_fetch_add(&_offlineLines, 1u, __ATOMIC_RELAXED);
     }
+    return queued;
+}
+void SdLog::discardPending() {
+    portENTER_CRITICAL(&sdQueueMux);
+    const uint32_t n = _pending.clear();
+    portEXIT_CRITICAL(&sdQueueMux);
+    __atomic_fetch_add(&_droppedLines, n, __ATOMIC_RELAXED);
 }
 
-// UI thread never waits for the monitor task's raw read/remount:
- // any flush that would contend simply stays queued until the next tick.
-bool SdLog::flushPending() {
-    const SemaphoreHandle_t m = static_cast<SemaphoreHandle_t>(_ioMutex);
-    if (m && xSemaphoreTake(m, 0) != pdTRUE) return false;
-    const bool ok = flushPendingLocked();
-    if (m) xSemaphoreGive(m);
-    return ok;
+// Shared POSIX append for all three existing file formats.
+bool SdLog::writeBatch(const SdPending::Batch& batch) {
+    char path[48];
+    const int n = snprintf(path, sizeof path, "/sd%s", batch.path);
+    if (n <= 0 || (size_t)n >= sizeof path) return false;
+    const uint32_t started = millis();
+    const int fd = ::open(path, O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (fd < 0) return false;
+    bool ok = true;
+    if (batch.kind != SdPending::DAILY) {
+        struct stat st = {};
+        ok = ::fstat(fd, &st) == 0;
+        if (ok && st.st_size == 0) {
+            const char* hdr = batch.kind == SdPending::EVIDENCE
+                ? "timestamp,mode,type,mac,rssi,channel,name\n"
+                : "timestamp,rssi,original_bytes,captured_bytes,ad_hex\n";
+            const size_t len = strlen(hdr);
+            ok = ::write(fd, hdr, len) == (ssize_t)len;
+        }
+    }
+    const ssize_t written = ok ? ::write(fd, batch.data, batch.len) : -1;
+    const int closed = ::close(fd);
+    return ok && closed == 0 && written >= 0 &&
+           SdIoPolicy::evaluate(true, batch.len, (size_t)written,
+                               millis() - started) == SdIoPolicy::Verdict::OK;
 }
+
 bool SdLog::flushPendingLocked() {
-    if (!_ready || _pendingLen == 0 || _browsing) return true;
-    if (_filename[0] == '\0') openDaily();
-    if (_filename[0] == '\0') return false;
-
-    // Rate-limit retry attempts when a card disappears or temporarily stops
-    // answering. A successful close() commits FatFS' cached sector metadata.
+    if (!_ready || _browsing) return true;
+    SdPending::Batch batch;
+    portENTER_CRITICAL(&sdQueueMux);
+    const bool have = _pending.take(batch);
+    portEXIT_CRITICAL(&sdQueueMux);
+    if (!have) return true;
     _lastFlush = millis();
-    const uint32_t ioStartedAt = _lastFlush;
-    File f = SQW_CARD.open(_filename, FILE_APPEND);
-    if (!f) {
-        disableAfterIoFailure("open");
+    if (!writeBatch(batch)) {
+        __atomic_fetch_add(&_droppedLines, (uint32_t)batch.rows, __ATOMIC_RELAXED);
+        disableAfterIoFailure("SD append");
         return false;
     }
-
-    const size_t written = f.write((const uint8_t*)_pending, _pendingLen);
-    // The Arduino File::close() API returns no error status, although the FAT
-    // sync may be the very operation that stalls after hot removal. Measure
-    // the COMPLETE append, including close(), to catch this case as well.
-    f.close();
-    const uint32_t elapsedMs = (uint32_t)(millis() - ioStartedAt);
-    const auto verdict = SdIoPolicy::evaluate(true, _pendingLen, written, elapsedMs);
-    if (verdict == SdIoPolicy::Verdict::SHORT_WRITE) {
-        disableAfterIoFailure("write");
-        return false;
-    }
-    if (verdict == SdIoPolicy::Verdict::SLOW_IO) {
-        disableAfterIoFailure("slow SD append");
-        return false;
-    }
-    _pendingLen = 0;
+    __atomic_fetch_add(&_writtenLines, (uint32_t)batch.rows, __ATOMIC_RELAXED);
     return true;
 }
 
+void SdLog::serviceWritesLocked() {
+    if (!_ready || _browsing) return;
+    portENTER_CRITICAL(&sdQueueMux);
+    const size_t pending = _pending.used();
+    portEXIT_CRITICAL(&sdQueueMux);
+    const uint32_t elapsed = millis() - _lastFlush;
+    if (pending && (elapsed >= 1000u || (pending >= WRITE_BUFFER_FLUSH_AT && elapsed >= 50u)))
+        flushPendingLocked();
+}
+
 void SdLog::logEvent(const Detection& d) {
-    if (!_ready || _browsing) return;
-    // Monitor may invalidate/remount media on core 0. Protect the entire
-    // formatting/enqueue operation, not just the eventual flush: it also
-    // clears the pending buffer and filename on a card-state transition.
-    const SemaphoreHandle_t m = static_cast<SemaphoreHandle_t>(_ioMutex);
-    if (m && xSemaphoreTake(m, 0) != pdTRUE) return;
-    struct Unlock {
-        SemaphoreHandle_t m;
-        ~Unlock() { if (m) xSemaphoreGive(m); }
-    } unlock{m};
-    if (!_ready || _browsing) return;
-    if (_filename[0] == '\0') openDaily();
-
-    char line[128];
-    char timestamp[28];
-    SdTimestamp::format(timestamp, sizeof timestamp, Clock::trusted(),
-                        Clock::nowEpoch(), millis());
-    char mac[18];
-    snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
-             d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5]);
-    // Sanitize any commas in vendor / name
-    char vendorSafe[12], nameSafe[20];
-    strncpy(vendorSafe, vendorText(d), sizeof(vendorSafe) - 1); vendorSafe[sizeof(vendorSafe)-1] = 0;
-    strncpy(nameSafe,   d.name,   sizeof(nameSafe)   - 1); nameSafe[sizeof(nameSafe)-1]   = 0;
-    for (char* p = vendorSafe; *p; p++) if (*p == ',') *p = '.';
-    for (char* p = nameSafe;   *p; p++) if (*p == ',') *p = '.';
-
-    const int n = snprintf(line, sizeof(line),
-                           "%s,%s,%d,%s,%u,%s,%s\n",
-                           timestamp,
-                           detectionTypeName(d.type),
-                           d.rssi,
-                           mac,
-                           d.channel,
-                           vendorSafe,
-                           nameSafe);
-    if (n <= 0) return;
-    const size_t lineLen = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
-
-    // The queue feeding this method is already bounded. This second fixed
-    // buffer converts several small event writes into one card transaction.
-    // If the buffer is full, try to commit the older rows first; if the card
-    // is unavailable, retain those older rows and drop the newest one.
-    if ((size_t)_pendingLen + lineLen > WRITE_BUFFER_CAP) {
-        flushPendingLocked(); // logEvent already owns the SD mutex
-    }
-    if ((size_t)_pendingLen + lineLen > WRITE_BUFFER_CAP) {
-        _droppedLines++;
-        if (_droppedLines == 1 || ((_droppedLines & (_droppedLines - 1)) == 0)) {
-            Serial.printf("[sd] write buffer full; dropped %lu line(s), %u bytes pending\n",
-                          (unsigned long)_droppedLines, (unsigned)_pendingLen);
-        }
+    if (!_ready) {
+        noteDropped();
+        __atomic_fetch_add(&_offlineLines, 1u, __ATOMIC_RELAXED);
         return;
     }
-
-    memcpy(_pending + _pendingLen, line, lineLen);
-    _pendingLen = (uint16_t)(_pendingLen + lineLen);
-
-    // Batch normal traffic, but do not let a busy room fill the whole sector.
-    // The 50 ms guard avoids hammering a failing card once per detection.
-    if (_pendingLen >= WRITE_BUFFER_FLUSH_AT && millis() - _lastFlush >= 50) {
-        flushPendingLocked(); // mutex already held by logEvent()
+    char path[40], row[SdRow::ROW_MAX];
+    const bool trusted = Clock::trusted();
+    const uint32_t now = millis();
+    if (!SdRow::fileName(path, sizeof path, trusted ? Clock::localDay() : 0)) {
+        noteDropped(); return;
     }
+#if defined(GPS_SUPPORT) || defined(CYD_GPS)
+    const int n = SdRow::line(row, sizeof row, d, trusted ? Clock::nowEpoch() : 0,
+                              now, &Gnss::fix(), Gnss::faked(), now);
+#else
+    const int n = SdRow::line(row, sizeof row, d, trusted ? Clock::nowEpoch() : 0,
+                              now, nullptr, false, now);
+#endif
+    if (n > 0 && (size_t)n < sizeof row && row[n-1] == '\n')
+        enqueue(path, SdPending::DAILY, row, (size_t)n);
+    else noteDropped();
 }
 
 // One evidence file per watched/hunted MAC, or classified Evil Twin MAC.
@@ -882,7 +875,7 @@ void SdLog::logEvent(const Detection& d) {
 // seconds. No radio callback ever invokes this method or touches SD.
 void SdLog::logTargetEvidence(const Detection& d, bool watched, bool hunted) {
     const bool rogue = d.type == DetectionType::EVILTWIN;
-    if ((!watched && !hunted && !rogue) || !_ready || _browsing) return;
+    if (!watched && !hunted && !rogue) return;
     const uint32_t now = millis();
     struct Recent { uint32_t key, at; bool used; };
     static Recent recent[8] = {};
@@ -902,12 +895,7 @@ void SdLog::logTargetEvidence(const Detection& d, bool watched, bool hunted) {
     snprintf(mac, sizeof mac, "%02X:%02X:%02X:%02X:%02X:%02X",
              d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5]);
     char safe[sizeof d.name] = {};
-    for (size_t i = 0; i + 1 < sizeof safe && d.name[i]; ++i) {
-        const unsigned char c = (unsigned char)d.name[i];
-        safe[i] = c < 32 || c > 126 || c == ',' || c == '"' ? '.' : (char)c;
-    }
-    if (safe[0] == '=' || safe[0] == '+' || safe[0] == '-' || safe[0] == '@')
-        safe[0] = '_';
+    SdRow::safeCopy(safe, sizeof safe, d.name);
     const char* mode = rogue ? "EVILTWIN" : watched && hunted ? "WATCH+HUNT"
                        : watched ? "WATCH" : "HUNT";
     char row[160];
@@ -916,28 +904,8 @@ void SdLog::logTargetEvidence(const Detection& d, bool watched, bool hunted) {
                            (int)d.rssi, (unsigned)d.channel, safe);
     if (n <= 0 || (size_t)n >= sizeof row) return;
 
-    // The monitor owns the dedicated SD SPI bus on another task. A failed
-    // immediate lock acquisition drops optional evidence, never stalls UI.
-    const SemaphoreHandle_t mutex = static_cast<SemaphoreHandle_t>(_ioMutex);
-    if (mutex && xSemaphoreTake(mutex, 0) != pdTRUE) return;
-    struct Unlock { SemaphoreHandle_t mutex; ~Unlock() { if (mutex) xSemaphoreGive(mutex); } } unlock{mutex};
-    if (!_ready || _browsing) return;
-    const uint32_t started = millis();
-    const bool existed = SQW_CARD.exists(path);
-    File out = SQW_CARD.open(path, FILE_APPEND);
-    if (!out) { disableAfterIoFailure("evidence open"); return; }
-    bool ok = true;
-    if (!existed) {
-        static const char hdr[] = "timestamp,mode,type,mac,rssi,channel,name\n";
-        ok = out.write((const uint8_t*)hdr, sizeof hdr - 1) == sizeof hdr - 1;
-    }
-    if (ok) ok = out.write((const uint8_t*)row, (size_t)n) == (size_t)n;
-    out.close();
-    if (!ok || (uint32_t)(millis() - started) >= 500u) {
-        disableAfterIoFailure(ok ? "slow evidence write" : "evidence write");
-        return;
-    }
-    slot = {key, now, true};
+    if (enqueue(path, SdPending::EVIDENCE, row, (size_t)n))
+        slot = {key, now, true};
 }
 
 // Best-effort evidence from the bounded NimBLE mailbox. SD I/O never runs
@@ -945,7 +913,7 @@ void SdLog::logTargetEvidence(const Detection& d, bool watched, bool hunted) {
 // to limit flash churn and keep scanning/UI responsive.
 void SdLog::logWatchAdvertisement(const uint8_t mac[6], const uint8_t* bytes,
                                    uint8_t len, uint16_t originalLen, int8_t rssi) {
-    if (!_ready || _browsing || !mac || !bytes || len == 0 || len > 64) return;
+    if (!mac || !bytes || len == 0 || len > 64) return;
     const uint32_t now = millis();
     static struct { uint32_t hash, at; bool used; } recent[8] = {};
     uint32_t hash = 2166136261u;
@@ -973,26 +941,8 @@ void SdLog::logWatchAdvertisement(const uint8_t mac[6], const uint8_t* bytes,
                            timestamp, (int)rssi, (unsigned)originalLen, (unsigned)len, hex);
     if (n <= 0 || (size_t)n >= sizeof row) return;
 
-    const SemaphoreHandle_t mutex = static_cast<SemaphoreHandle_t>(_ioMutex);
-    if (mutex && xSemaphoreTake(mutex, 0) != pdTRUE) return;
-    struct Unlock { SemaphoreHandle_t mutex; ~Unlock() { if (mutex) xSemaphoreGive(mutex); } } unlock{mutex};
-    if (!_ready || _browsing) return;
-    const uint32_t started = millis();
-    const bool existed = SQW_CARD.exists(path);
-    File out = SQW_CARD.open(path, FILE_APPEND);
-    if (!out) { disableAfterIoFailure("watched BLE advert open"); return; }
-    bool ok = true;
-    if (!existed) {
-        static const char hdr[] = "timestamp,rssi,original_bytes,captured_bytes,ad_hex\n";
-        ok = out.write((const uint8_t*)hdr, sizeof hdr - 1) == sizeof hdr - 1;
-    }
-    if (ok) ok = out.write((const uint8_t*)row, (size_t)n) == (size_t)n;
-    out.close();
-    if (!ok || (uint32_t)(millis() - started) >= 500u) {
-        disableAfterIoFailure(ok ? "slow watched BLE advert write" : "watched BLE advert write");
-        return;
-    }
-    slot = {hash, now, true};
+    if (enqueue(path, SdPending::ADVERT, row, (size_t)n))
+        slot = {hash, now, true};
 }
 
 // Duress wipe only touches exact application-owned file patterns. It never
@@ -1017,7 +967,7 @@ void SdLog::wipe() {
     // A wipe means "forget it", including rows not yet committed to the card.
     // Never flush these first or a detection queued just before a duress wipe
     // would be written immediately before the files are deleted.
-    _pendingLen = 0;
+    discardPending();
     _lastFlush = millis();
 
     // Walk the root and remove every file this firmware writes. Names are
@@ -1054,32 +1004,19 @@ void SdLog::wipe() {
         for (int i = 0; i < n; i++) if (SQW_CARD.remove(victims[i])) removed++;
         if (!removed) break;
     }
-    _filename[0] = '\0';       // next buffered event rebuilds the daily path
 }
 
 void SdLog::tick() {
-    if (!_ready || _browsing) return;
-    const SemaphoreHandle_t m = static_cast<SemaphoreHandle_t>(_ioMutex);
-    if (m && xSemaphoreTake(m, 0) != pdTRUE) return;
-    struct Unlock { SemaphoreHandle_t m; ~Unlock() { if (m) xSemaphoreGive(m); } } unlock{m};
-    if (!_ready || _browsing) return;
+    // Safe serialized fallback on shared-bus boards and if task allocation fails.
+    // No concurrent display/card operations on those boards.
+    if (!_monitorTask) serviceWritesLocked();
+    static uint32_t reportAt = 0;
     const uint32_t now = millis();
-
-    // Commit sparse traffic within one second. Dense traffic usually reaches
-    // WRITE_BUFFER_FLUSH_AT first and flushes from logEvent().
-    if (_pendingLen && now - _lastFlush >= 1000) {
-        flushPendingLocked();
-    }
-
-    // Re-evaluate the daily filename once an hour, preserving the previous
-    // behavior. Buffered rows must be committed under the OLD filename before
-    // switching; if a card error prevents that, leave the check due so the
-    // next successful retry can rotate immediately afterward.
-    static uint32_t lastDayCheck = 0;
-    if (now - lastDayCheck >= 3600000) {
-        if (_pendingLen == 0 || (now - _lastFlush >= 1000 && flushPendingLocked())) {
-            lastDayCheck = now;
-            openDaily();
-        }
+    if (now - reportAt >= 60000u) {
+        reportAt = now;
+        Serial.printf("[sd] written=%lu dropped=%lu offline=%lu\n",
+            (unsigned long)__atomic_load_n(&_writtenLines, __ATOMIC_RELAXED),
+            (unsigned long)droppedLines(),
+            (unsigned long)__atomic_load_n(&_offlineLines, __ATOMIC_RELAXED));
     }
 }

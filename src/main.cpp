@@ -3903,10 +3903,14 @@ void setup() {
 #endif
     MeshTalk::begin();
 #endif
+#if defined(FREENOVE35_N) || defined(FREENOVE_S3)
 #if defined(FREENOVE35_N)
     freenoveBootProgress("Starting SDMMC worker...");
+#endif
     engine.sd().startMonitor(); // mount asynchronously after Mesh and radios
+#if defined(FREENOVE35_N)
     freenoveBootProgress("Starting shared application...");
+#endif
 #endif
 #if defined(CYD) && !defined(CYD32) && !defined(CYD35) && !defined(AWOK) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R)
     // Only create the optional 4 KB SD presence task when enough heap

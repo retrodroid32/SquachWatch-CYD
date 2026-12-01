@@ -12,7 +12,10 @@ assert "MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT" in s
 worker=s.split("void SdLog::monitorEntry(void* ctx) {",1)[1].split("#else",1)[0]
 assert "SD_MMC.end()" in worker and "self->begin()" in worker
 assert "SPI.begin(" not in worker and "SD.readRAW(" not in worker
-assert "SQW_CARD.open(_filename, FILE_APPEND)" in s
+assert "::open(path, O_WRONLY | O_APPEND | O_CREAT" in s
+assert "::write(fd, batch.data, batch.len)" in s
+assert "self->serviceWritesLocked();" in s
+assert "SD_MMC.setPins(38,40,39,41,48,47)" in s
 assert "SQW_CARD.open(folder)" in b and "SQW_CARD.remove(chosen)" in b
 assert m.index('freenoveBootProgress("Starting SDMMC worker...")') > m.index("MeshTalk::begin();")
 print("Freenove SDMMC pin, backend and worker guards PASS")

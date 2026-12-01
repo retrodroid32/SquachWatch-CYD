@@ -1,6 +1,6 @@
 #pragma once
 #include <SD.h>
-#if defined(FREENOVE35_N)
+#if defined(FREENOVE35_N) || defined(FREENOVE_S3)
 #include <SD_MMC.h>
 #define SQW_CARD SD_MMC
 #else

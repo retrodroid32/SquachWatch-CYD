@@ -6,6 +6,7 @@
 #pragma once
 #include <Arduino.h>
 #include "state.h"
+#include "sd_pending.h"
 
 class SdLog {
 public:
@@ -34,18 +35,21 @@ public:
     // and consumed on the loop task. No callbacks perform SD operations.
     void logWatchAdvertisement(const uint8_t mac[6], const uint8_t* bytes,
                                uint8_t len, uint16_t originalLen, int8_t rssi);
-    void tick();               // buffered flush / housekeeping (called from loop)
+    void tick();               // diagnostics; worker owns ordinary writes
+    uint32_t droppedLines() const { return __atomic_load_n(&_droppedLines, __ATOMIC_RELAXED); }
+    void noteDropped() { __atomic_fetch_add(&_droppedLines, 1u, __ATOMIC_RELAXED); }
     // Deletes every squachwatch log file on the card. For the security wipe --
     // the phrase and the ignore list live in NVS, but the detection history a
     // wipe must also erase is here. A no-op when no card is mounted.
     void wipe();
 private:
-    // One sector of fixed RAM is enough to batch several CSV rows without
-    // materially changing the memory profile of the radio/display-heavy builds.
-    // Flush before the buffer is completely full so one normal row can still
-    // arrive while an earlier batch is waiting for a retry.
-    static constexpr size_t WRITE_BUFFER_CAP = 512;
     static constexpr size_t WRITE_BUFFER_FLUSH_AT = 384;
+    SdPending::Queue _pending;
+    uint32_t _writtenLines = 0, _offlineLines = 0;
+    bool enqueue(const char* path, SdPending::Kind kind, const char* row, size_t len);
+    void discardPending();
+    bool writeBatch(const SdPending::Batch& batch);
+    void serviceWritesLocked();
 
     // Latched off on first write/open error; no repeated SPI retries.
     volatile bool _ready = false;
@@ -68,13 +72,7 @@ private:
     uint32_t _lastFlush = 0;
     uint32_t _flushFailures = 0;
     uint32_t _droppedLines = 0;
-    char     _filename[32] = {0};
-    char     _pending[WRITE_BUFFER_CAP] = {0};
-    uint16_t _pendingLen = 0;
-
-    void openDaily();
     bool remountRetained();   // same FAT/VFS context; reinitialize disk only
-    bool flushPending();
     bool flushPendingLocked();
     static void monitorEntry(void* ctx);
     void disableAfterIoFailure(const char* operation);

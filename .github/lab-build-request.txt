@@ -1,2 +1,2 @@
-R16.1.25-SAVED-FLEET-ROWS
-R16.1.24 plus PR #277: black-box rows saved as AXON before the v1.51.1 fleet-router correction now read back as UNKNOWN / low confidence when their MAC is in one of the eight retired router OUIs, so LOG, CLEAR pills and exports agree with live detection. Genuine AXON prefixes are untouched. PR Build #1262 passed on the PR head. LAB builds are not OTA-signed: USB / web flasher only. Request full matched LAB firmware.
+R16.1.26-SD-LOGGER
+R16.1.25 plus unified bounded SD queue, worker-side buffered POSIX append on independent-bus boards, local-day filename at enqueue, upstream row formatting and GPS columns on GPS builds, shared CSV sanitization, counted drops, native Freenove 2.8 SDMMC backend, preserved hot swap and browser. Shared SPI / no-worker fallback remains synchronous pending bus validation. Request matched LAB build.

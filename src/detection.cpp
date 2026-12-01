@@ -1121,7 +1121,7 @@ bool DetectionEngine::init() {
     }
 
     // 5. SD card (best-effort), now that the radios have what they need.
-#if !defined(FREENOVE35_N)
+#if !defined(FREENOVE35_N) && !defined(FREENOVE_S3)
     _sd.begin();
 #if !(defined(CYD) && !defined(CYD32) && !defined(CYD35) && !defined(AWOK) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R))
     _sd.startMonitor();  // other boards preserve original startup behavior
@@ -3499,6 +3499,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     Dex::note(d.type, d.rssi);
     const uint8_t next = (uint8_t)((_sdQHead + 1) % SD_Q_CAP);
     if (next != _sdQTail) { _sdQ[_sdQHead] = d; _sdQHead = next; }
+    else _sd.noteDropped();
     queueBlackBox(d, false);
 }
 
