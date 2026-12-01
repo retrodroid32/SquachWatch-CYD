@@ -13263,6 +13263,7 @@ void loop() {
                 const uint32_t nowMs = millis();
                 info.gpsShown = true;
                 info.gpsGood = Gnss::good(); info.gpsBad = Gnss::bad();
+                info.ubxGood = Gnss::ubxGood(); info.ubxBad = Gnss::ubxBad();
                 info.view = k.view; info.heard = k.heard; info.used = f.used;
                 info.accM = f.accM; info.lat7 = f.lat7; info.lon7 = f.lon7;
                 info.fixAgeMs = f.atMs ? nowMs - f.atMs : UINT32_MAX;

@@ -109,6 +109,7 @@ struct DiagnosticsInfo {
     // can be read with and without it.
     bool     gpsShown = false;
     uint32_t gpsGood = 0, gpsBad = 0;   // sentences parsed and rejected
+    uint32_t ubxGood = 0, ubxBad = 0;   // of those, UBX binary frames (fork extra)
     uint8_t  view = 0, heard = 0, used = 0;
     uint8_t  accM = 0;
     int32_t  lat7 = 0, lon7 = 0;

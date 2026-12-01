@@ -1,5 +1,6 @@
 // SquachWatch-CYD — GNSS sentence parser. See gnss.h.
 #include "gnss.h"
+#include "ubx.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -177,6 +178,17 @@ bool sentence(const char* s, uint32_t nowMs) {
 
 void feed(char c, uint32_t nowMs) {
     s_bytes++;
+    // UBX binary first (fork extra): a module set to UBX only sent nothing
+    // this parser could read, and the baud search kept hunting past it. A
+    // UBX frame starts 0xB5 0x62, which no NMEA byte is.
+    const uint32_t ubxOk = Ubx::good(), pvtAt = Ubx::fix().atMs;
+    if (Ubx::feed((uint8_t)c, nowMs)) {
+        if (Ubx::good() != ubxOk) s_lastGoodMs = nowMs ? nowMs : 1;
+        const Fix& u = Ubx::fix();
+        // A new UBX position replaces a phone's or a bench one, as a GGA does.
+        if (u.valid && u.atMs != pvtAt) { s_fix = u; s_phone = false; s_faked = false; }
+        return;
+    }
     if (c == '$') s_len = 0;
     if (c == '\n' || c == '\r') {
         if (s_len) {
@@ -208,14 +220,21 @@ const char* status(uint32_t nowMs, char* buf, size_t n) {
 }
 
 Sky sky() {
+    if (Ubx::hasSky()) return Ubx::sky();
     Sky k;
     for (uint8_t t = 0; t < T_N; t++) { k.view += s_viewDone[t]; k.heard += s_heardDone[t]; }
     return k;
 }
 
-uint32_t utcEpoch() { return s_rmcEpoch; }
-uint32_t good() { return s_good; }
-uint32_t bad()  { return s_bad; }
+uint32_t utcEpoch() { return Ubx::utcEpoch() ? Ubx::utcEpoch() : s_rmcEpoch; }
+// NMEA sentences and UBX frames together: everything that reads these asks
+// "is the module talking", whichever language it talks.
+uint32_t good() { return s_good + Ubx::good(); }
+uint32_t bad()  { return s_bad + Ubx::bad(); }
+uint32_t ubxGood() { return Ubx::good(); }
+uint32_t ubxBad()  { return Ubx::bad(); }
+uint32_t ubxPvt()  { return Ubx::pvt(); }
+uint32_t ubxSat()  { return Ubx::sat(); }
 uint32_t bytes() { return s_bytes; }
 uint32_t lastGoodMs() { return s_lastGoodMs; }
 const char* text(uint32_t* atMs) { if (atMs) *atMs = s_textMs; return s_text; }
@@ -238,6 +257,7 @@ void reset() {
     memset(s_heardDone, 0, sizeof s_heardDone);
     memset(s_heardNow, 0, sizeof s_heardNow);
     s_len = 0;
+    Ubx::reset();
 }
 
 uint32_t toEpoch(int y, int m, int d, int h, int mi, int s) {

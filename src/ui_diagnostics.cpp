@@ -127,6 +127,11 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
         else
             y = drawLine(t, y, Theme::CYAN, "GPS:", "%u in view, %u heard, %u used",
                          info.view, info.heard, info.used);
+        // Which language the module speaks, and how cleanly (fork extra).
+        if (info.gpsGood || info.gpsBad)
+            y = drawLine(t, y, Theme::CYAN, "GPS RX:", "NMEA %lu/%lu bad, UBX %lu/%lu bad",
+                         (unsigned long)(info.gpsGood - info.ubxGood), (unsigned long)(info.gpsBad - info.ubxBad),
+                         (unsigned long)info.ubxGood, (unsigned long)info.ubxBad);
         if (info.fixAgeMs == UINT32_MAX) {
             y = drawLine(t, y, Theme::CYAN, "FIX:", "none");
         } else {

@@ -58,10 +58,10 @@ device_info_test_SRCS        := $(SRC)/device_info.cpp $(SRC)/signatures.cpp
 security_test_SRCS           := $(SRC)/security.cpp $(SRC)/ignore_list.cpp
 # The rings, on the emulator's RAM flash. The two clock calls it makes are
 # stubbed in the test.
-blackbox_test_SRCS           := $(SRC)/blackbox.cpp $(SRC)/gnss.cpp $(SRC)/fork_layout.cpp
+blackbox_test_SRCS           := $(SRC)/blackbox.cpp $(SRC)/gnss.cpp $(SRC)/ubx.cpp $(SRC)/fork_layout.cpp
 blackbox_test_FLAGS          := -DBLACKBOX_TEST
 # One LOG row per device, over the same RAM flash.
-logindex_test_SRCS           := $(SRC)/blackbox.cpp $(SRC)/gnss.cpp $(SRC)/log_index.cpp $(SRC)/fork_layout.cpp
+logindex_test_SRCS           := $(SRC)/blackbox.cpp $(SRC)/gnss.cpp $(SRC)/ubx.cpp $(SRC)/log_index.cpp $(SRC)/fork_layout.cpp
 # The DEX's cards and the record, through the Preferences shim; the clock is stubbed.
 dex_test_SRCS                := $(SRC)/dex.cpp $(SIM)/detection_sim.cpp $(SRC)/remote_id.cpp $(SRC)/places.cpp
 # The neighbours table; the clock is stubbed.
@@ -102,12 +102,12 @@ hunt_history_test_SRCS       :=
 alert_rules_test_SRCS        :=
 spam_test_SRCS               :=
 # The GPS sentences, and the WiGLE file with the WiFi security it writes.
-gnss_test_SRCS               := $(SRC)/gnss.cpp
+gnss_test_SRCS               := $(SRC)/gnss.cpp $(SRC)/ubx.cpp
 # The SD log's row: the time, and the position columns a GPS build adds.
 sd_row_test_SRCS             := $(SRC)/sd_row.cpp
 wigle_test_SRCS              := $(SRC)/wardrive_fmt.cpp $(SRC)/wifi_auth.cpp
 # Wardrive capture and storage, on the emulator's RAM flash.
-wardrive_test_SRCS           := $(SRC)/wardrive.cpp $(SRC)/gnss.cpp
+wardrive_test_SRCS           := $(SRC)/wardrive.cpp $(SRC)/gnss.cpp $(SRC)/ubx.cpp
 # The CYD GPS builds' 256-entry repeat table; the file is empty without CYD_GPS.
 wardrive_seen_test_SRCS      := $(SRC)/wardrive_seen.cpp
 wardrive_seen_test_FLAGS     := -DCYD_GPS=1

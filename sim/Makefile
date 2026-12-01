@@ -60,6 +60,7 @@ CXXFLAGS := -std=c++17 -O1 -g -Wall -Wno-unused-parameter $(EXTRA_CXXFLAGS) \
 
 UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/gnss.cpp \
+            $(SRC)/ubx.cpp \
             $(SRC)/squachy.cpp \
             $(SRC)/squachmesh.cpp \
             $(SRC)/mesh.cpp \

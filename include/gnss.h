@@ -46,6 +46,12 @@ uint32_t utcEpoch();
 // Sentences parsed and rejected (bad checksum), since the last reset.
 uint32_t good();
 uint32_t bad();
+// UBX binary frames alone (fork extra; good()/bad() count them too): checksum
+// passed, failed, and the NAV-PVT and NAV-SAT messages among them.
+uint32_t ubxGood();
+uint32_t ubxBad();
+uint32_t ubxPvt();
+uint32_t ubxSat();
 // Raw bytes off the UART, and millis() of the newest good sentence (0: none).
 uint32_t bytes();
 uint32_t lastGoodMs();

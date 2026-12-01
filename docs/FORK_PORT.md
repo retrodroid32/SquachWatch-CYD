@@ -94,9 +94,9 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 ## GPS and status
 | Item | Status |
 |---|---|
-| CYD GNSS receiver | upstream (`CYD_GPS`); fork's UBX NAV-SAT decoding todo |
+| CYD GNSS receiver | upstream (`CYD_GPS`); fork's UBX decoding (NAV-PVT/SAT/STATUS/POSLLH/TIMEUTC) done |
 | GPS fix icon next to SD; Wi-Fi/SD/GPS icon toggles | Wi-Fi and SD icons and toggles done; GPS is upstream's own GPS label on CLEAR |
-| Diagnostics: GNSS page, scroll and paging | todo |
+| Diagnostics: GNSS page, scroll and paging | upstream (GPS lines, paging on small screens); NMEA/UBX counts added |
 | Status light: seven brightness levels | upstream |
 
 ## Detection
