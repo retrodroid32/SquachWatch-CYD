@@ -55,7 +55,14 @@ for prefix in ("003044", "00E01C", "00A0D5", "28A331", "50139D",
         assert "".join(f"{int(octet, 16):02X}" for octet in row) != prefix, "Retired fleet OUI returned: " + prefix
 assert '"FLEET ROUTER"' not in info and '"Cradlepoint"' not in sim
 assert 'det.vendor = label ? label : "Sonos";' in det
-print("PASS: v1.51.1 fleet-router removals and Sonos BLE label")
+# Rows saved as AXON before the removal read back as UNKNOWN (black box).
+_hdr=(root/"include/signatures.h").read_text(encoding="utf-8")
+_bb=(root/"src/blackbox.cpp").read_text(encoding="utf-8")
+for prefix in ("0x003044", "0x00E01C", "0x00A0D5", "0x28A331", "0x50139D",
+               "0x64CE6E", "0x84DB2F", "0xCC934A"):
+    assert prefix in _hdr, "retiredFleetOui is missing " + prefix
+assert "retiredFleetOui(mac)" in _bb and "fixed.type = (uint8_t)DetectionType::UNKNOWN" in _bb
+print("PASS: v1.51.1 fleet-router removals, saved-row reclassification and Sonos BLE label")
 
 uuid_table = sig.split("const UuidEntry kUuidTable[] = {", 1)[1].split("\n};", 1)[0]
 assert '{0xFEAA,' not in uuid_table, "Generic Eddystone UUID falsely classified"

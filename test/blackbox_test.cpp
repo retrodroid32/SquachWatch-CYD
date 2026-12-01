@@ -153,6 +153,42 @@ int main() {
         ck("and it writes over it cleanly", s.n == 1 && s.first == 7001);
     }
 
+    suite("Fleet routers saved as AXON read back as UNKNOWN (v1.51.1)");
+    {
+        BlackBox::markCleared();
+        auto at = [](DetectionType t, uint8_t a, uint8_t b, uint8_t c, uint8_t ch, uint8_t n) {
+            Detection d = det(n, t);
+            d.mac[0] = a; d.mac[1] = b; d.mac[2] = c;
+            d.channel = ch;
+            d.conf = Confidence::LOW_CONF;
+            d.vendor = "Cradlepoint";
+            BlackBox::noteDetection(d, false);
+        };
+        at(DetectionType::AXON,   0x00, 0x30, 0x44, 6, 1);   // Cradlepoint, WiFi
+        at(DetectionType::AXON,   0xCC, 0x93, 0x4A, 0, 2);   // AirLink, BLE
+        at(DetectionType::AXON,   0x00, 0x25, 0xDF, 6, 3);   // a genuine Axon block
+        at(DetectionType::CAMERA, 0x00, 0x30, 0x44, 6, 4);   // retired OUI, not AXON
+        auto check = [](const char* when) {
+            BlackBox::DetRecord got[4];
+            const uint16_t n = BlackBox::readDetections(0, 4, got);   // newest first
+            char label[96];
+            snprintf(label, sizeof label, "%s: four rows", when);
+            ck(label, n == 4);
+            snprintf(label, sizeof label, "%s: Cradlepoint AXON row is UNKNOWN at LOW", when);
+            ck(label, got[3].type == (uint8_t)DetectionType::UNKNOWN && got[3].conf == (uint8_t)Confidence::LOW_CONF &&
+                      strcmp(got[3].vendor, "Cradlepoint") == 0);
+            snprintf(label, sizeof label, "%s: AirLink BLE AXON row is UNKNOWN", when);
+            ck(label, got[2].type == (uint8_t)DetectionType::UNKNOWN && got[2].mac[0] == 0xCC);
+            snprintf(label, sizeof label, "%s: a genuine Axon row stays AXON", when);
+            ck(label, got[1].type == (uint8_t)DetectionType::AXON);
+            snprintf(label, sizeof label, "%s: a retired OUI under another type is left alone", when);
+            ck(label, got[0].type == (uint8_t)DetectionType::CAMERA);
+        };
+        check("read");
+        BlackBox::testReopen();
+        check("after a reopen");
+    }
+
     suite("The wipe erases everything");
     BlackBox::wipe();
     BlackBox::testReopen();
