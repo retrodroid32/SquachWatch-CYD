@@ -152,6 +152,7 @@ bool present(const uint8_t* payload, uint8_t len) {
 // then the messages themselves back to back.
 static const uint8_t IE_VENDOR = 221;
 static const uint8_t ASD_OUI[3] = { 0xFA, 0x0B, 0xBC };
+static const uint8_t PARROT_OUI[3] = { 0x90, 0x3A, 0xE6 };
 static const uint8_t MSG_PACK = 0xF;
 static const uint8_t PACK_MAX = 9;
 
@@ -163,7 +164,11 @@ bool mergeBeacon(const uint8_t* ies, uint16_t len, Info& out, uint32_t now) {
         const uint8_t* body = ies + i + 2;
         if ((uint32_t)i + 2u + ieLen > len) break;       // runs off the frame: stop
         // OUI (3), OUI type, counter, pack header, message size, count.
-        if (id == IE_VENDOR && ieLen >= 8 && memcmp(body, ASD_OUI, 3) == 0 && body[3] == ODID_APP_CODE) {
+        // Parrot's drones (fork extra) send the same pack under their own
+        // OUI, 90:3A:E6, without ASD-STAN's 0x0D type byte.
+        const bool asd    = memcmp(body, ASD_OUI, 3) == 0 && ieLen >= 4 && body[3] == ODID_APP_CODE;
+        const bool parrot = memcmp(body, PARROT_OUI, 3) == 0;
+        if (id == IE_VENDOR && ieLen >= 8 && (asd || parrot)) {
             const uint8_t* pack = body + 5;
             const uint8_t  room = (uint8_t)(ieLen - 5);
             if (((pack[0] >> 4) & 0x0F) != MSG_PACK || pack[1] != MSG_SIZE) return false;
@@ -184,7 +189,38 @@ bool merge(const uint8_t* payload, uint8_t len, Info& out, uint32_t now) {
     uint8_t size = 0;
     const uint8_t* d = findServiceData(payload, len, size);
     if (!d || size < 4 + MSG_SIZE) return false;
-    return mergeMessage(d + 4, out, now);
+    // Some transmitters (fork extra) put a Message Pack here instead of one
+    // message -- in a scan response or an extended advert there is room.
+    // Taken only when its header adds up: 25-byte messages, 1-9 of them,
+    // all inside what arrived.
+    const uint8_t* m = d + 4;
+    const uint8_t  room = (uint8_t)(size - 4);
+    if (((m[0] >> 4) & 0x0F) == MSG_PACK) {
+        if (room < 3 || m[1] != MSG_SIZE || m[2] == 0 || m[2] > 9) return false;
+        if (3u + (uint16_t)m[2] * MSG_SIZE > room) return false;
+        bool any = false;
+        for (uint8_t k = 0; k < m[2]; k++) any |= mergeMessage(m + 3 + k * MSG_SIZE, out, now);
+        return any;
+    }
+    return mergeMessage(m, out, now);
+}
+
+// Wi-Fi NAN (fork extra): a Public Action frame to the NAN cluster address,
+// Wi-Fi Alliance OUI type 0x13, carrying the OpenDroneID service's hash.
+// Only presence is read; the messages ride in attributes whose layout
+// varies, and the beacon form carries the same aircraft anyway.
+bool isWifiNanAction(const uint8_t* frame, uint16_t len) {
+    if (!frame || len < 36) return false;
+    if ((frame[0] & 0xFC) != 0xD0) return false;                     // Action
+    static const uint8_t kDest[6]      = { 0x51, 0x6F, 0x9A, 0x01, 0x00, 0x00 };
+    static const uint8_t kWfa[3]       = { 0x50, 0x6F, 0x9A };
+    static const uint8_t kServiceId[6] = { 0x88, 0x69, 0x19, 0x9D, 0x92, 0x09 };
+    if (memcmp(frame + 4, kDest, 6) != 0) return false;
+    const uint8_t* p = frame + 24;
+    if (p[0] != 0x04 || p[1] != 0x09 || memcmp(p + 2, kWfa, 3) != 0 || p[5] != 0x13) return false;
+    for (uint16_t i = 30; i + sizeof kServiceId <= len; ++i)
+        if (memcmp(frame + i, kServiceId, sizeof kServiceId) == 0) return true;
+    return false;
 }
 
 }  // namespace RemoteId

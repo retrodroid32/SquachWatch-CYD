@@ -26,6 +26,11 @@ struct MfgIdEntry { uint16_t mfgId;    const char* name; DetectionType type; };
 
 extern const OuiEntry    kOuiTable[];
 extern const uint16_t    kOuiCount;
+// A 28-bit (MA-M) prefix: three bytes and the high nibble of the fourth.
+struct OuiMamEntry { uint8_t b[3]; uint8_t nibble; const char* name; DetectionType type; Confidence conf; };
+extern const OuiMamEntry kOuiMamTable[];
+extern const uint16_t    kOuiMamCount;
+const OuiMamEntry* lookupOuiMam(const uint8_t* mac);
 extern const UuidEntry   kUuidTable[];
 extern const uint16_t    kUuidCount;
 extern const NameEntry   kBtClassicNames[];
@@ -70,7 +75,14 @@ bool isFmdnPayload(const uint8_t* payload, uint8_t len);
 // kUuidTable, or 0. Trackers mostly announce themselves this way rather
 // than in the UUID list.
 uint16_t serviceDataUuid(const uint8_t* payload, uint8_t len);
-DetectionType lookupSsid(const char* ssid);   // case-insensitive prefix
+DetectionType lookupSsid(const char* ssid);
+
+// Flock corroboration (fork extra). 00:03:7F is Qualcomm Atheros's default
+// prefix, found in Flock camera firmware: true only for that prefix. And
+// whether a frame is a probe request for any network (an empty SSID
+// element), which Flock cameras send over and over.
+bool isFlockFirmwareWifiPrefix(const uint8_t* mac);
+bool isWifiWildcardProbe(const uint8_t* frame, uint32_t len);   // case-insensitive prefix
 
 // Friendly vendor label for whichever kSsidPrefixes entry matched
 // (e.g. "Axon-Body2"), or nullptr if none did. Same matching rule as

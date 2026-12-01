@@ -103,15 +103,15 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Item | Status |
 |---|---|
 | v1.50 / v1.51 signatures, LISTENER, AirTag owner state, Find Hub | upstream |
-| Remote ID: eight-aircraft tracker | todo |
-| Remote ID: packed BLE, Parrot beacon, NAN, Wi-Fi beacon, bare-UUID rejection | todo (check upstream) |
-| Drone OUIs: FIMI, HOVERAir, Zipline, MA-M /28 prefixes | todo (check upstream) |
-| Flock: firmware prefix, wildcard-probe corroboration, exact serial SSID | todo (check upstream) |
-| Deauth: disassociation bursts | todo (check upstream) |
+| Remote ID: eight-aircraft tracker | done |
+| Remote ID: packed BLE, Parrot beacon, NAN, Wi-Fi beacon, bare-UUID rejection | done (Wi-Fi beacon and bare-UUID rejection were upstream; NAN is recognised, not decoded) |
+| Drone OUIs: FIMI, HOVERAir, Zipline, MA-M /28 prefixes | done (upstream's lower DJI/Parrot grades kept) |
+| Flock: firmware prefix, wildcard-probe corroboration, exact serial SSID | done (serial SSID was upstream; upstream's removal of Espressif-shared prefixes kept) |
+| Deauth: disassociation bursts | upstream |
 | Raw BLE scan: active name requests, 64 results | todo |
 | Raw scans: ignored / WATCH / HUNT marks, return to results after actions | todo |
 | Channel yield for the Wi-Fi sweep | todo |
-| Larger Wi-Fi receive mailbox | todo |
+| Larger Wi-Fi receive mailbox | done (16; 64 on S3) |
 
 ## Look and feel
 | Item | Status |

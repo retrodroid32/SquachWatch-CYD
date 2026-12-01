@@ -236,5 +236,33 @@ int main() {
         ck("a malformed advert is read safely", serviceDataUuid(bad, sizeof bad) == 0);
     }
 
+    suite("Flock corroboration (fork extra)");
+    {
+        uint8_t probe[40] = {0};
+        probe[0] = 0x40;                       // management, subtype 4: probe request
+        probe[24] = 0x00; probe[25] = 0x00;    // SSID element, empty: any network
+        probe[26] = 0x01; probe[27] = 0x02; probe[28] = 0x82; probe[29] = 0x84;   // rates
+        ck("an empty-SSID probe is a wildcard", isWifiWildcardProbe(probe, 30));
+        uint8_t named[40]; memcpy(named, probe, 40);
+        named[25] = 4; memcpy(named + 26, "home", 4);
+        ck("a probe for a named network is not", !isWifiWildcardProbe(named, 30));
+        uint8_t reordered[40] = {0};
+        reordered[0] = 0x40;
+        reordered[24] = 0x01; reordered[25] = 0x02; reordered[26] = 0x82; reordered[27] = 0x84;
+        reordered[28] = 0x00; reordered[29] = 0x00;
+        ck("the SSID element is found wherever it is", isWifiWildcardProbe(reordered, 30));
+        uint8_t beacon[40]; memcpy(beacon, probe, 40); beacon[0] = 0x80;
+        ck("a beacon is not a probe", !isWifiWildcardProbe(beacon, 30));
+        uint8_t cut[40]; memcpy(cut, probe, 40); cut[24] = 0x01; cut[25] = 30;
+        ck("an element running off the frame is refused", !isWifiWildcardProbe(cut, 30));
+        const uint8_t qca[6] = {0x00, 0x03, 0x7F, 0x50, 0x00, 0x01}, other[6] = {0x00, 0x03, 0x7E, 0, 0, 1};
+        ck("Qualcomm's default prefix", isFlockFirmwareWifiPrefix(qca) && !isFlockFirmwareWifiPrefix(other));
+        const uint8_t fimi[6] = {0x6C, 0xDF, 0xFB, 0xE1, 0, 0}, notFimi[6] = {0x6C, 0xDF, 0xFB, 0x31, 0, 0};
+        Confidence c = Confidence::LOW_CONF;
+        ck("a 28-bit drone prefix matches on its nibble", lookupOui(fimi, &c) == DetectionType::DRONE &&
+                                                          c == Confidence::HIGH_CONF);
+        ck("...and not on its neighbour's", lookupOui(notFimi, &c) != DetectionType::DRONE);
+    }
+
     return report();
 }

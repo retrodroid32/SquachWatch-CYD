@@ -267,6 +267,13 @@ const OuiEntry kOuiTable[] = {
     {{0xA0, 0x14, 0x3D}, "Parrot",       DetectionType::DRONE,      Confidence::MED_CONF},
     {{0x00, 0x12, 0x1C}, "Parrot",       DetectionType::DRONE,      Confidence::LOW_CONF},
     {{0x00, 0x26, 0x7E}, "Parrot",       DetectionType::DRONE,      Confidence::LOW_CONF},
+    // Fork extras: makers of commercial and delivery drones whose IEEE
+    // blocks are their own (MA-L).
+    {{0xB0, 0x30, 0xC8}, "Teal",         DetectionType::DRONE,      Confidence::HIGH_CONF},
+    {{0xEC, 0x71, 0x5E}, "Freefly",      DetectionType::DRONE,      Confidence::HIGH_CONF},
+    {{0x00, 0x1A, 0xF9}, "AeroViron",    DetectionType::DRONE,      Confidence::HIGH_CONF},
+    {{0x54, 0x7D, 0x40}, "PowerVis",     DetectionType::DRONE,      Confidence::HIGH_CONF},
+    {{0x74, 0xB8, 0x0F}, "Zipline",      DetectionType::DRONE,      Confidence::HIGH_CONF},
 
     // ---- Pentest hardware ------------------------------------------
     // No Flipper prefix here. Flipper Devices' own IEEE block, 0C:FA:22,
@@ -314,6 +321,29 @@ const OuiEntry kOuiTable[] = {
     {{0xF8,0x5C,0x24}, "Sonos",      DetectionType::LISTENER, Confidence::MED_CONF},
 };
 const uint16_t kOuiCount = sizeof(kOuiTable) / sizeof(kOuiTable[0]);
+
+// Drone makers whose IEEE block is an MA-M: 28 bits, the first three bytes
+// plus the high nibble of the fourth (fork extra). The nibble is not
+// optional -- the same three bytes belong to fifteen other registrants.
+const OuiMamEntry kOuiMamTable[] = {
+    {{0xEC, 0x5B, 0xCD}, 0xE, "Autel",      DetectionType::DRONE, Confidence::HIGH_CONF},
+    {{0x98, 0xAA, 0xFC}, 0x7, "Hubsan",     DetectionType::DRONE, Confidence::HIGH_CONF},
+    {{0xE0, 0xB6, 0xF5}, 0x8, "Yuneec",     DetectionType::DRONE, Confidence::HIGH_CONF},
+    {{0xAC, 0x86, 0xD1}, 0x7, "QuantumSys", DetectionType::DRONE, Confidence::HIGH_CONF},
+    {{0x34, 0xB5, 0xF3}, 0x2, "InspFlight", DetectionType::DRONE, Confidence::HIGH_CONF},
+    {{0x6C, 0xDF, 0xFB}, 0xE, "FIMI",       DetectionType::DRONE, Confidence::HIGH_CONF},
+    {{0xC8, 0x63, 0x14}, 0x4, "ZeroZero",   DetectionType::DRONE, Confidence::HIGH_CONF},   // HOVERAir
+};
+const uint16_t kOuiMamCount = sizeof(kOuiMamTable) / sizeof(kOuiMamTable[0]);
+
+const OuiMamEntry* lookupOuiMam(const uint8_t* mac) {
+    if (!mac) return nullptr;
+    for (uint16_t i = 0; i < kOuiMamCount; i++) {
+        const OuiMamEntry& e = kOuiMamTable[i];
+        if (mac[0] == e.b[0] && mac[1] == e.b[1] && mac[2] == e.b[2] && (mac[3] >> 4) == e.nibble) return &e;
+    }
+    return nullptr;
+}
 
 // 16-bit BLE service UUIDs. Note: SPP 0x1101 is the *16-bit* form of
 // 00001101-0000-1000-8000-00805F9B34FB. Caller extracts the 16-bit
@@ -524,6 +554,11 @@ bool isIBeacon(const uint8_t* mfg, uint8_t len) {
 
 DetectionType lookupOui(const uint8_t* mac, Confidence* conf) {
     if (!mac) return DetectionType::UNKNOWN;
+    // The 28-bit rows first: more specific than any 24-bit row they share bytes with.
+    if (const OuiMamEntry* m = lookupOuiMam(mac)) {
+        if (conf) *conf = m->conf;
+        return m->type;
+    }
     for (uint16_t i = 0; i < kOuiCount; i++) {
         if (mac[0] == kOuiTable[i].b[0] &&
             mac[1] == kOuiTable[i].b[1] &&
@@ -995,6 +1030,26 @@ bool pwnagotchiName(const uint8_t* frame, uint32_t len,
         }
         out[o] = '\0';
         return o > 0;
+    }
+    return false;
+}
+
+bool isFlockFirmwareWifiPrefix(const uint8_t* mac) {
+    return mac && mac[0] == 0x00 && mac[1] == 0x03 && mac[2] == 0x7F;
+}
+
+// The elements are walked rather than the SSID assumed first, so a malformed
+// or reordered frame cannot shift the test onto another field.
+bool isWifiWildcardProbe(const uint8_t* frame, uint32_t len) {
+    if (!frame || len < 26) return false;
+    if (((frame[0] & 0x0C) >> 2) != 0 || ((frame[0] & 0xF0) >> 4) != 4) return false;
+    uint32_t p = 24;
+    while (p + 2 <= len) {
+        const uint8_t id = frame[p], n = frame[p + 1];
+        p += 2;
+        if (p + n > len) return false;
+        if (id == 0x00) return n == 0;
+        p += n;
     }
     return false;
 }

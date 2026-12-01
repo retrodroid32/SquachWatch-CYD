@@ -785,10 +785,12 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         // Decode it before the entry is posted so the log row can be named
         // after the actual aircraft rather than after a service UUID.
         if (det.type == DetectionType::DRONE) {
-            g_engine->mergeRemoteId(mac, adv->getPayload().data(),
-                                    (uint8_t)adv->getPayload().size());
-            const RemoteId::Info& rid = g_engine->remoteId();
-            if (rid.haveBasic && rid.serial[0]) {
+            // A copy of THIS aircraft's record: another drone's Wi-Fi beacon
+            // can replace the engine's "latest" while this one is named.
+            RemoteId::Info rid;
+            if (g_engine->mergeRemoteId(mac, adv->getPayload().data(),
+                                        (uint8_t)adv->getPayload().size(), &rid) &&
+                rid.haveBasic && rid.serial[0]) {
                 strncpy(det.name, rid.serial, sizeof(det.name) - 1);
                 det.name[sizeof(det.name) - 1] = '\0';
             }
@@ -896,8 +898,17 @@ static void onWifiFrame(const uint8_t* frame, uint16_t sigLen, uint16_t avail, i
     const uint8_t subtype = (fc0 & 0xF0) >> 4;
     // Management frame probe request: type=0, subtype=4
     if (type == 0 && subtype == 4) {
-        // addr2 (transmitter) is at offset 10
-        g_engine->postWiFi(frame + 10, rssi, channel);
+        // addr2 (transmitter) is at offset 10. Whether it asked for any
+        // network at all (an empty SSID) rides along: Flock cameras were
+        // seen doing it over and over (Flock-You), and it is what lets a
+        // weak Flock prefix count (fork extra).
+        g_engine->postWiFi(frame + 10, rssi, channel, nullptr, false, false, false,
+                           isWifiWildcardProbe(frame, avail));
+    } else if (type == 0 && subtype == 5) {
+        // A probe response: addr1 is whoever asked. A sleeping camera can be
+        // silent through our look at the channel and still turn up here when
+        // an access point answers it. Second-hand, so no wildcard flag.
+        g_engine->postWiFi(frame + 4, rssi, channel);
     } else if (type == 2) {
         // Data frame: addr1 (DA) and addr2 (SA) both interesting
         g_engine->postWiFi(frame + 4,  rssi, channel);
@@ -945,14 +956,22 @@ static void onWifiFrame(const uint8_t* frame, uint16_t sigLen, uint16_t avail, i
         // A drone's WiFi Remote ID rides in its beacons as a vendor
         // element (issue #15): posted as a drone, named by its serial
         // when the pack carried its Basic ID.
+        // Checked on a scratch record first, so the ordinary beacon (nearly
+        // all of them) never touches the aircraft table or its lock; a drone
+        // is then merged into its own record there.
         RemoteId::Info rid;
         if (ieLen && RemoteId::mergeBeacon(ies, ieLen, rid, 0)) {
+            g_engine->mergeRemoteIdBeacon(frame + 10, ies, ieLen, &rid);
             g_engine->postWiFi(frame + 10, rssi, channel, rid.haveBasic ? rid.serial : "", false, false, true);
         } else if (pwnagotchiName(frame, (uint32_t)(avail < sigLen ? avail : sigLen), pwnName, sizeof(pwnName))) {
             g_engine->postWiFi(frame + 10, rssi, channel, pwnName, false, true);
         } else {
             g_engine->postWiFi(frame + 16, rssi, channel, ssid, enc);
         }
+    } else if (type == 0 && subtype == 13 && RemoteId::isWifiNanAction(frame, avail)) {
+        // A drone's Remote ID over Wi-Fi NAN (fork extra): addr2 is the
+        // aircraft's radio, posted as a drone like the beacon form.
+        g_engine->postWiFi(frame + 10, rssi, channel, "", false, false, true);
     } else if (type == 0 && (subtype == 12 || subtype == 10)) {
         // Deauthentication, and disassociation, which the same tools
         // send: addr2 (transmitter -- the attacker, or a spoofed AP
@@ -2025,7 +2044,7 @@ void DetectionEngine::clearLog() {
 
 void IRAM_ATTR DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel,
                                          const char* ssid, bool encrypted,
-                                         bool pwnagotchi, bool drone) {
+                                         bool pwnagotchi, bool drone, bool wildcardProbe) {
     if (!mac) return;
     // Group-addressed (broadcast/multicast) destinations can never be a
     // real device: bit 0 of byte 0 is the I/G bit, and every OUI in
@@ -2057,6 +2076,7 @@ void IRAM_ATTR DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_
     e.encrypted = encrypted;
     e.pwnagotchi = pwnagotchi;
     e.drone      = drone;
+    e.wildcardProbe = wildcardProbe;
     _wifiQHead = next;
 }
 
@@ -2180,18 +2200,7 @@ void DetectionEngine::processDeauthQ() {
     }
 }
 
-void DetectionEngine::mergeRemoteId(const uint8_t* mac, const uint8_t* payload,
-                                    uint8_t len) {
-    if (!mac || !payload) return;
-    // A different aircraft means the accumulated record is no longer about
-    // the same object, and half of one drone merged onto half of another
-    // would read as a plausible aircraft that does not exist.
-    if (memcmp(mac, _ridMac, 6) != 0) {
-        RemoteId::reset(_rid);
-        memcpy(_ridMac, mac, 6);
-    }
-    RemoteId::merge(payload, len, _rid, millis());
-}
+// mergeRemoteId: detection_rid.inl, shared with the emulator.
 
 void DetectionEngine::postBle(Detection d) {
     // Disabled types (Settings > DETECTION FILTER) are dropped here,
@@ -2794,6 +2803,16 @@ void DetectionEngine::processWiFiQ() {
             // mode, broadcasting from a WiFi module OUI we don't
             // otherwise know) if the OUI itself didn't match anything.
             t = lookupOui(e.mac, &conf);
+            // Flock (fork extra): Qualcomm's default prefix from the camera's
+            // firmware is any Qualcomm radio on its own, so it counts only
+            // with the camera's wildcard probe; and that probe lifts one of
+            // the weak community prefixes from LOW to MED.
+            if (t == DetectionType::FLOCK && isFlockFirmwareWifiPrefix(e.mac)) {
+                if (e.wildcardProbe) conf = Confidence::MED_CONF;
+                else                 t = DetectionType::UNKNOWN;
+            } else if (t == DetectionType::FLOCK && e.wildcardProbe && conf == Confidence::LOW_CONF) {
+                conf = Confidence::MED_CONF;
+            }
             if (t != DetectionType::UNKNOWN) evidence = EvidenceKind::WIFI_OUI;
             if (t == DetectionType::UNKNOWN && e.ssid[0]) {
                 t = lookupSsid(e.ssid);
@@ -2836,6 +2855,10 @@ void DetectionEngine::processWiFiQ() {
                 _log[slot].channel = e.channel;
                 noteRepeat(_log[slot], reactivating);
                 if (_log[slot].evidence == EvidenceKind::UNKNOWN) _log[slot].evidence = evidence;
+                // The wildcard probe can come after the first sighting: let it
+                // lift the row then too.
+                if (t == DetectionType::FLOCK && _log[slot].conf == Confidence::LOW_CONF && conf == Confidence::MED_CONF)
+                    _log[slot].conf = Confidence::MED_CONF;
                 Trail::noteSighting(_log[slot], e.rssi, millis());
                 if (reactivating) {
                     _log[slot].active = true;
@@ -2881,6 +2904,8 @@ void DetectionEngine::processWiFiQ() {
         } else if (matchedBySsid) {
             const char* name = ssidVendorName(e.ssid);
             if (name) d.vendor = name;
+        } else if (const OuiMamEntry* mam = lookupOuiMam(e.mac)) {
+            d.vendor = mam->name;
         } else {
             for (uint16_t k = 0; k < kOuiCount; k++) {
                 if (e.mac[0] == kOuiTable[k].b[0] &&

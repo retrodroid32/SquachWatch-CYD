@@ -6,7 +6,7 @@
 #endif
 #include "state.h"
 #include "sd_log.h"
-#include "remote_id.h"
+#include "rid_tracker.h"
 #include "spam_watch.h"
 #include "watch_targets.h"
 #include "hunt_targets.h"
@@ -300,7 +300,8 @@ public:
     // it came from is in the frame, and the frame is gone by then.
     void IRAM_ATTR postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel,
                             const char* ssid = nullptr, bool encrypted = false,
-                            bool pwnagotchi = false, bool drone = false);
+                            bool pwnagotchi = false, bool drone = false,
+                            bool wildcardProbe = false);
 
     // Called from the promiscuous WiFi Rx callback (IRAM_ATTR context)
     // when a deauthentication management frame is seen. A single
@@ -325,7 +326,18 @@ public:
     // turns three partial messages into one useful answer -- and one
     // record is the right number for a screen this size, where the
     // question is "what is that thing" rather than "catalogue the sky".
-    void mergeRemoteId(const uint8_t* mac, const uint8_t* payload, uint8_t len);
+    // Remote ID, one record per aircraft (rid_tracker.h, fork extra). Each
+    // merges the message into that aircraft's record and hands back a copy
+    // of it in `decoded`; false when there was no Remote ID in it.
+    bool mergeRemoteId(const uint8_t* mac, const uint8_t* payload, uint8_t len,
+                       RemoteId::Info* decoded = nullptr);
+    bool mergeRemoteIdBeacon(const uint8_t* mac, const uint8_t* ies, uint16_t len,
+                             RemoteId::Info* decoded = nullptr);
+    // This address's record, from whichever transport heard it last.
+    bool remoteIdFor(const uint8_t* mac, RemoteId::Info& out) const;
+    uint8_t remoteIdCount() const;                       // aircraft heard in the last 30 s
+    bool remoteIdAt(uint8_t idx, RemoteId::Tracker::Contact& out) const;
+    // The aircraft heard most recently (copies: the record moves under you).
     const RemoteId::Info& remoteId() const { return _rid; }
     const uint8_t*        remoteIdMac() const { return _ridMac; }
 
@@ -681,7 +693,13 @@ private:
     // sightings on disk (see uiLogRow). Sixty-four is still four screens of
     // rows before the first flash read, and it gave back nearly 8 KB.
     static const uint8_t  LOG_CAP       = 64;
-    static const uint8_t  WIFI_Q_CAP    = 8;
+    // Fork extra: a bigger mailbox. A busy channel's burst outran eight
+    // slots between two loop passes; the S3 boards have the RAM for more.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    static const uint8_t  WIFI_Q_CAP    = 64;
+#else
+    static const uint8_t  WIFI_Q_CAP    = 16;
+#endif
     static const uint32_t STALE_MS      = 60000;
     static const uint8_t  RAW_BLE_CAP   = 20;
 
@@ -700,6 +718,7 @@ private:
         bool    encrypted; // beacon Privacy bit; meaningless without an ssid
         bool    pwnagotchi;// ssid holds a pwnagotchi's name, not a network's
         bool    drone;     // a Remote ID beacon; ssid holds its serial, or nothing
+        bool    wildcardProbe; // a probe request for any network (empty SSID): Flock's habit
     };
 
     // WiFi mailbox (filled in IRAM, drained in loop)
@@ -830,7 +849,8 @@ private:
     void checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel = 0);
 
     // The most recently decoded Remote ID broadcast, and whose it is.
-    RemoteId::Info _rid;
+    RemoteId::Info    _rid;
+    RemoteId::Tracker _ridTracker;
     uint8_t        _ridMac[6] = {0, 0, 0, 0, 0, 0};
 
     // Detection log
@@ -910,3 +930,4 @@ private:
 };
 
 #include "detection_hunt.inl"
+#include "detection_rid.inl"

@@ -14,7 +14,8 @@
 // Range, and it cannot: the ESP32-WROOM in this board is BLE 4.2 and
 // Espressif document that it has no hardware support for Coded PHY or
 // extended advertising, which is where the second half of the drones are.
-// Nor the WiFi NAN form, which rides action frames, not beacons.
+// The WiFi NAN form, which rides action frames, is only recognised
+// (isWifiNanAction), not decoded.
 //
 // Source for every offset and constant below: opendroneid-core-c, the
 // reference implementation of the standard.
@@ -63,6 +64,10 @@ bool present(const uint8_t* payload, uint8_t len);
 // after the 12 fixed bytes). True when a Remote ID element was found, with
 // whatever it carried merged into `out`.
 bool mergeBeacon(const uint8_t* ies, uint16_t len, Info& out, uint32_t now);
+
+// A Wi-Fi NAN Remote ID frame (an Action frame to the NAN cluster address
+// carrying the OpenDroneID service hash). Presence only. Fork extra.
+bool isWifiNanAction(const uint8_t* frame, uint16_t len);
 
 void reset(Info& out);
 

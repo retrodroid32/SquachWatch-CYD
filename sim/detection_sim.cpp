@@ -141,7 +141,7 @@ void DetectionEngine::pushLog(const Detection& d) {
 // Radio-fed entry points: inert here, nothing calls them in the sim.
 // A Wi-Fi frame: nothing is classified here, but WATCH and HUNT hear it as on
 // the board, channel and all.
-void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool) {
+void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool, bool) {
     if (!mac) return;
     checkWatchWifi(mac, rssi);
     checkHuntWifi(mac, rssi, channel);
@@ -203,19 +203,8 @@ void DetectionEngine::postBle(Detection d) {
     pushLog(d);
 }
 
-// Not a stub. Everything else in this file is inert because it would need
-// a radio, but the Remote ID decoder is pure arithmetic over a byte
-// buffer -- so the emulator runs the REAL one, and the drone info panel it
-// renders is showing genuinely decoded values rather than a mock-up.
-void DetectionEngine::mergeRemoteId(const uint8_t* mac, const uint8_t* payload,
-                                    uint8_t len) {
-    if (!mac || !payload) return;
-    if (memcmp(mac, _ridMac, 6) != 0) {
-        RemoteId::reset(_rid);
-        memcpy(_ridMac, mac, 6);
-    }
-    RemoteId::merge(payload, len, _rid, millis());
-}
+// mergeRemoteId is not a stub: detection_rid.inl runs the REAL decoder here,
+// so the drone info panel shows genuinely decoded values.
 void DetectionEngine::postBtClassic(Detection d) { pushLog(d); }
 // A LoRaWAN operator (PR #138), on the LoRa builds: main.cpp posts it.
 void DetectionEngine::postLora(Detection d) { pushLog(d); }

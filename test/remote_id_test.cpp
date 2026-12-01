@@ -146,5 +146,45 @@ int main() {
     RemoteId::Info e2;
     ck("another vendor's element is not", !RemoteId::mergeBeacon(wps, 9, e2, 1));
 
+    suite("fork extras: Parrot beacons, packed BLE, NAN");
+    {
+        // The same pack under Parrot's OUI and no 0x0D type byte check.
+        uint8_t pies[96]; memcpy(pies, ies, n);
+        pies[6 + 2] = 0x90; pies[6 + 3] = 0x3A; pies[6 + 4] = 0xE6; pies[6 + 5] = 0x00;
+        pies[8 + 7] = 2;
+        RemoteId::Info p;
+        ck("Parrot's OUI is read too", RemoteId::mergeBeacon(pies, n, p, 1) && p.haveBasic && p.haveLoc);
+
+        // A Message Pack of Basic ID + Location in BLE service data.
+        uint8_t ble[80]; uint8_t k = 0;
+        ble[k++] = (uint8_t)(1 + 2 + 1 + 1 + 3 + 50); ble[k++] = 0x16; ble[k++] = 0xFA; ble[k++] = 0xFF;
+        ble[k++] = 0x0D; ble[k++] = 0x01;
+        ble[k++] = (uint8_t)(0xF << 4) | 0x2; ble[k++] = 25; ble[k++] = 2;
+        memset(ble + k, 0, 50);
+        ble[k] = (uint8_t)(0x0 << 4) | 0x2; ble[k + 1] = 0x12; memcpy(ble + k + 2, "PACKEDBLE-1", 11);
+        ble[k + 25] = (uint8_t)(0x1 << 4) | 0x2;
+        put32(ble + k + 25 + 5, (int32_t)(10.0 * 10000000.0)); put32(ble + k + 25 + 9, (int32_t)(20.0 * 10000000.0));
+        k += 50;
+        RemoteId::Info q;
+        ck("a packed BLE advert merges every message", RemoteId::merge(ble, k, q, 1) && q.haveBasic && q.haveLoc &&
+                                                       strcmp(q.serial, "PACKEDBLE-1") == 0);
+        RemoteId::Info q2;
+        ble[8] = 5;   // claims five messages, holds two
+        ck("a pack claiming more than it holds is refused", !RemoteId::merge(ble, k, q2, 1));
+
+        uint8_t nan[64] = {0};
+        nan[0] = 0xD0;
+        const uint8_t dest[6] = {0x51, 0x6F, 0x9A, 0x01, 0x00, 0x00};
+        memcpy(nan + 4, dest, 6);
+        nan[24] = 0x04; nan[25] = 0x09; nan[26] = 0x50; nan[27] = 0x6F; nan[28] = 0x9A; nan[29] = 0x13;
+        const uint8_t sid[6] = {0x88, 0x69, 0x19, 0x9D, 0x92, 0x09};
+        memcpy(nan + 40, sid, 6);
+        ck("a NAN Remote ID action frame is recognised", RemoteId::isWifiNanAction(nan, 64));
+        nan[45] = 0;
+        ck("without the service hash it is not", !RemoteId::isWifiNanAction(nan, 64));
+        nan[45] = 0x09; nan[0] = 0x80;
+        ck("a beacon is not an action frame", !RemoteId::isWifiNanAction(nan, 64));
+    }
+
     return report();
 }
