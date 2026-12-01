@@ -2095,9 +2095,9 @@
       }
       var epoch = Math.floor(Date.now() / 1000);
       // A blank line first: the first byte after an open can go missing.
-      // ZONE before TIME: the board's "[clock] set to" reply is in whatever
-      // zone it has at that moment, and on a fresh install that is UTC -- the
-      // page then showed the time hours off while the board itself was right.
+      // ZONE before TIME: the board prints "[clock] set to" in whatever zone
+      // it has at that moment, and on a fresh install that is UTC, so the
+      // page showed the time hours off while the board itself was right.
       var lines = '\nZONE ' + z.zone + '\nTIME ' + epoch + '\n';
       writer = port.writable.getWriter();
       await writer.write(new TextEncoder().encode(lines));
@@ -2111,16 +2111,27 @@
         var chunk = await Promise.race([reader.read(), new Promise(function (r) { setTimeout(function () { r({ done: false, value: null }); }, 300); })]);
         if (chunk.done) break;
         if (chunk.value) text += dec.decode(chunk.value, { stream: true });
-        if (text.indexOf('[zone]') >= 0 && text.indexOf('[clock]') >= 0) break;
+        // Wait for the TIME reply itself, not any [clock] line: mesh and
+        // Wi-Fi time sync print [clock] lines of their own.
+        if (text.indexOf('[zone]') >= 0 && /\[clock\] (set to|refused)/.test(text)) break;
       }
       await reader.cancel(); reader.releaseLock(); reader = null;
       await port.close(); port = null;
       var gotClock = /\[clock\] set to ([^\r\n]+)/.exec(text);
-      var gotZone  = /\[zone\] ([^\r\n]+)/.exec(text);
+      // The [zone] reply ends with the clock as it stood BEFORE the TIME
+      // line, so keep only the zone name and take the time from [clock].
+      var gotZone  = /\[zone\] ([^\r\n(]+?)\s*(?:\(|\r|\n|$)/.exec(text);
+      var zoneBad  = text.indexOf('[zone] unknown') >= 0;
+      var refused  = text.indexOf('[clock] refused') >= 0;
       var locked   = text.indexOf('[security] locked') >= 0;
       if (locked) {
         clockResult.className = 'identify-result err';
         clockResult.textContent = 'The board is locked. Unlock it on the screen, then try again.';
+      } else if (refused || zoneBad) {
+        clockResult.className = 'identify-result err';
+        clockResult.textContent = refused
+          ? 'The board refused the time. Check this computer’s clock, then try again.'
+          : 'The board doesn’t know the zone ' + z.zone + '. Pick yours under SYSTEM on the watch.';
       } else if (gotClock || gotZone) {
         clockResult.textContent = 'SET: ' + (gotZone ? gotZone[1] : z.zone) + (gotClock ? '  ·  clock ' + gotClock[1] : '') +
           (z.sure ? '' : '  (your zone, ' + z.from + ', is not in the list: pick one under SYSTEM)');

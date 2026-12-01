@@ -120,6 +120,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run host tests
         run: make -C test
+      - name: Web flasher SET TIME & ZONE order and reply parsing
+        run: python3 test/flasher_clock_test.py
 
       # The Waveshare C5 3.5" FT6336 read path: a short I2C packet must be
       # rejected, not zero-filled into a fabricated on-panel coordinate. Its
