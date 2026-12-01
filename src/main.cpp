@@ -522,7 +522,9 @@ static void drawCrashCard(TFT_eSPI& t) {
 #if defined(AWOK)
     #define TOUCH_ON_DISPLAY_BUS 1
 #endif
-#if defined(RLPHANTOM_R)
+#if defined(RLPHANTOM_R) || defined(CYD32)
+    // CYD32: the 3.2" resistive CYD (E32R32P) also has its XPT2046 on the
+    // display's bus (TOUCH_CS=33) and wants plain pressure-gated raw reads.
     #define TOUCH_RAW_SHARED_BUS 1
 #endif
 // Everything that is true of BOTH: no dedicated touch peripheral, so nothing
@@ -628,6 +630,11 @@ constexpr bool PANEL_NEEDS_INVERSION = true;
 // LilyGo's T-Deck setup turns inversion on for its ST7789. UNCONFIRMED by
 // eye until the board is looked at; INVERT in Settings flips it if wrong.
 constexpr bool PANEL_NEEDS_INVERSION = true;
+#elif defined(CYD32)
+// The 3.2" resistive CYD (E32R32P, ST7789P3 sold as "ST7798"): BGR colour
+// order and NO inversion. Confirmed on this fork's hardware since its
+// cyd32-st7798 build; the Sunton/Freenove 3.2" boards below differ.
+constexpr bool PANEL_NEEDS_INVERSION = false;
 #elif defined(CYD32C)
 // The same IPS ST7789 as the Freenove 3.2". UNCONFIRMED until looked at;
 // INVERT in Settings flips it if wrong.

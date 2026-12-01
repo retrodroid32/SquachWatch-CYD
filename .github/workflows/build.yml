@@ -110,6 +110,58 @@ jobs:
           name: firmware-freenove-s3-40mhz
           path: firmware-freenove-s3-40mhz-merged.bin
 
+  # The five boards this fork ships for: build, measure each against its own
+  # OTA slot, and package one image per board flashed at 0x0, so a trial can
+  # be put on hardware from the run's artifacts before it reaches the flasher.
+  target-boards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+      - name: Install PlatformIO and esptool
+        run: pip install --upgrade platformio esptool
+      - name: Build the target boards
+        run: |
+          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 tdeck-plus; do
+            pio run -e "$e"
+          done
+      - name: Flash room per board
+        run: python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 tdeck-plus
+      - name: Package merged images
+        if: always()
+        run: |
+          set -e
+          mkdir -p merged
+          BOOT_APP0="$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
+          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 tdeck-plus; do
+            d=".pio/build/$e"
+            [ -f "$d/firmware.bin" ] || continue
+            case "$e" in
+              cyd*)  chip=esp32;   boot=0x1000; size=4MB ;;
+              *)     chip=esp32s3; boot=0x0;    size=16MB ;;
+            esac
+            python -m esptool --chip "$chip" merge_bin -o "merged/$e-merged.bin" \
+              --flash_mode dio --flash_freq 40m --flash_size "$size" \
+              "$boot" "$d/bootloader.bin" 0x8000 "$d/partitions.bin" \
+              0xe000 "$BOOT_APP0" 0x10000 "$d/firmware.bin"
+          done
+          ls -l merged
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: target-boards-merged
+          path: merged/*.bin
+
   tests:
     # The decoders are pure arithmetic over byte buffers, so they run on a
     # desktop with no board and no display. Worth a job of their own: the
