@@ -425,7 +425,8 @@ namespace Theme {
     // BACK_ONLY: one [ BACK ] in the middle slot (hit-tests as ButtonId::LOG),
     // the rest of the strip cleared -- the category list's footer, where a
     // stray tap must never land on CLR.
-    enum class ButtonBarMode { MAIN, SCAN_PICKER, LOG, BACK_ONLY };
+    // BACK_CLR: a category list's BACK (middle, ButtonId::LOG) and CLR (right).
+    enum class ButtonBarMode { MAIN, SCAN_PICKER, LOG, BACK_ONLY, BACK_CLR };
     void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode = ButtonBarMode::MAIN);
     ButtonId hitTestButtonBar(int x, int y, int screenW, int screenH);
 

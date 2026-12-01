@@ -76,6 +76,14 @@ void          uiLogSetCategory(DetectionType column);
 DetectionType uiLogCategory();
 // What the category's title reads: "TRACKERS", "CAMERAS"...
 const char*   uiLogCategoryLabel(DetectionType column);
+// A category list holds every device of its column seen since power on,
+// live or gone quiet: the RAM ring's rows, then this boot's black box
+// records, one row per device (fork extra). Its CLR starts the column
+// afresh: what it had seen until then is hidden, and the CLEAR pill's
+// numbers restart from zero. RAM only -- a restart is a fresh list anyway.
+void     uiLogClearCategory(DetectionType column, const DetectionEngine& eng);
+uint32_t uiLogClearedAt(DetectionType type);     // millis() of the column's CLR; 0 = never
+uint16_t uiLogClearedBoot(DetectionType type);   // bootTypeCount() at that CLR
 // RING on the panel: shown for a tracker on the boards built with it (set
 // when the panel opens), and held down while a ring is under way.
 void uiLogSetConfirmRing(bool show);
