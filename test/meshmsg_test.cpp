@@ -663,5 +663,21 @@ int main() {
         ck("a slot out of range answers empty", MeshMsg::cannedAtTab(0, MeshMsg::CANNED_PER_TAB) == 0xFF);
     }
 
+    suite("Replay::forgetPeer (fork extra)");
+    {
+        MeshMsg::Replay r;
+        const uint8_t a[6] = {1, 1, 1, 1, 1, 1}, b[6] = {2, 2, 2, 2, 2, 2};
+        r.record(a, 500); r.record(b, 700);
+        ck("a low counter from a is a replay", !r.fresh(a, 10));
+        ck("forgetting a works", r.forgetPeer(a));
+        ck("a's low counter is fresh again", r.fresh(a, 10));
+        ck("b is still protected", !r.fresh(b, 10));
+        ck("forgetting someone unknown says so", !r.forgetPeer(a));
+        uint8_t buf[MeshMsg::Replay::BYTES];
+        const size_t n = r.save(buf);
+        MeshMsg::Replay back;
+        ck("survives save and load", back.load(buf, n) && back.fresh(a, 10) && !back.fresh(b, 10));
+    }
+
     return report();
 }

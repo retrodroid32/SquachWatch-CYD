@@ -951,6 +951,13 @@ void inviteDecline() { inviteCancel(); }
 
 Send inviteConfirm(uint32_t now) {
     if (s_invState != InviteState::CODE) return Send::FAILED;
+    // The same four digits on both boards: this is the peer it says it is.
+    // Its old replay mark goes (fork fix), so a board that was wiped since
+    // we last heard it is not shut out; every other member keeps theirs.
+    if (s_replay.forgetPeer(s_invPeerMac)) {
+        saveReplay();
+        Serial.println("[invite] cleared the matched peer's old replay mark");
+    }
     if (s_invInviter) {
         uint8_t blob[MeshMsg::INVITE_BLOB];
         if (MeshMsg::inviteKeyBlob(s_phrase, blob) == 0) { inviteFail("No phrase to send", now); return Send::FAILED; }

@@ -454,6 +454,11 @@ struct Replay {
     uint32_t stamp = 0;
     bool fresh(const uint8_t mac[6], uint32_t counter) const;
     void record(const uint8_t mac[6], uint32_t counter);
+    // Fork extra: after the four digits matched on both boards, forget THAT
+    // peer's high-water mark and only that one -- a board whose flash was
+    // erased starts its counter again below it, and every message it sent
+    // was being dropped as a replay. False when it had none.
+    bool forgetPeer(const uint8_t mac[6]);
     size_t save(uint8_t out[BYTES]) const;
     // Anything that is not exactly what save() writes loads as an empty table
     // and returns false: a table nobody wrote is not one to trust.

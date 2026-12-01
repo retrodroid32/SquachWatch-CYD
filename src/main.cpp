@@ -12490,7 +12490,10 @@ void loop() {
         }
         case AppState::SQUAD: {
             drawTwoBand([&](TFT_eSPI& t, bool advance) { uiSquadTick(t, now, engine, advance); });
-            if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
+            // Every fresh press, once (fork fix). A press inside the global
+            // debounce after some earlier tap used to be thrown away, and a
+            // press happens once -- holding ADD could never register it.
+            if (touchJustDown && tp.valid) {
                 lastTouch = now;
                 switch (uiSquadTouch(tp.x, tp.y, now)) {
                     case SquadHit::BACK:    if (uiSquadRosterMode()) enterMeshMenu(); else enterClear(); break;
@@ -12512,10 +12515,33 @@ void loop() {
                     case SquadHit::ADD: {
                         const uint8_t* mac = uiSquadSelectedMac();
                         if (!mac) break;
+                        // An invite is two-way: this board has to hear the
+                        // answer. With DETECT (receive) or MESSAGES off the
+                        // reply is dropped unread, and the invite just timed
+                        // out with no reason given (fork fix).
+                        if (!Settings::meshDetect()) {
+                            Theme::showToast("DETECT IS OFF", "Turn DETECT on on both boards", Theme::AMBER, 4500);
+                            break;
+                        }
+                        if (!Settings::messagesOn()) {
+                            Theme::showToast("MESSAGES ARE OFF", "Turn MESSAGES on on both boards", Theme::AMBER, 4500);
+                            break;
+                        }
                         const MeshTalk::Send r = MeshTalk::inviteStart(mac, uiSquadSelectedName(), now);
                         if (r == MeshTalk::Send::OK)            enterInvite();
-                        else if (r == MeshTalk::Send::NOT_READY) Theme::showToast("NO PHRASE TO SHARE", "Set one under SQUACHMESH first", Theme::AMBER);
-                        else if (r == MeshTalk::Send::TRANSMIT_OFF) Theme::showToast("CAN'T SEND", "Turn TRANSMIT on in SquachMesh", Theme::AMBER);
+                        // Fork fixes: a failed crypto self-test is not a missing
+                        // phrase; and a missing phrase or TRANSMIT off opens the
+                        // place to fix it instead of only saying so.
+                        else if (r == MeshTalk::Send::NOT_READY && !MeshTalk::selfTestOk())
+                            Theme::showToast("CRYPTO TEST FAILED", "Cannot share a squad phrase", Theme::AMBER);
+                        else if (r == MeshTalk::Send::NOT_READY) {
+                            Theme::showToast("NO PHRASE TO SHARE", "Set one, then ADD again", Theme::AMBER, 3000);
+                            enterMeshPhrase();
+                        }
+                        else if (r == MeshTalk::Send::TRANSMIT_OFF) {
+                            Theme::showToast("TRANSMIT IS OFF", "Turn it on, then ADD again", Theme::AMBER, 3000);
+                            enterMeshMenu();
+                        }
                         else                                     Theme::showToast("CAN'T START", "Try again in a moment", Theme::AMBER);
                         break;
                     }

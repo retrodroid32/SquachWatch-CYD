@@ -23,9 +23,9 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Saved fleet-router AXON rows read back as UNKNOWN (#277) | done |
 | Flasher ZONE before TIME, stale zone time, refusals reported | done |
 | Five-board CI build, flash room report, merged images | done |
-| Mesh: forget one peer's replay counter after a confirmed re-pair | todo |
-| Mesh: messages in primary adverts, advert start verified/retried, outfit and nickname broadcast at once | todo |
-| Mesh invite: first ADD tap, DETECT/MESSAGES prerequisites explained, crypto-vs-phrase failure | todo |
+| Mesh: forget one peer's replay counter after a confirmed re-pair | done (both sides of the invite) |
+| Mesh: messages in primary adverts, advert start verified/retried, outfit and nickname broadcast at once | upstream (merged from this fork) |
+| Mesh invite: first ADD tap, DETECT/MESSAGES prerequisites explained, crypto-vs-phrase failure | done |
 | NVS blob write failures handled (device policies) | done |
 | Bluetooth updates kept on the CYDs | todo |
 | Partition layout check against the fork's 0x1F0000 dual-OTA | todo |
