@@ -43,6 +43,14 @@
 #else
 #define SQW_PUSH_ROWS() FramePush::lastRows()
 #endif
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(ESP_PLATFORM)
+// The loop task's stack: Arduino's 8 KB is not enough once HUMAN SENSING's
+// VITALS runs its spectrum in loop() on top of the screen code. Freenove and
+// T-Deck reset about two minutes in (interrupt watchdog, PC in
+// _DoubleExceptionVector: a stack overflow). 16 KB on the S3s, which have the
+// RAM; the sensing stat line prints how much is never used.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+#endif
 #if defined(SENSE_CYD_APP)
 // HUMAN SENSING: WiFi motion sensing on the CYD's own radio (include/sense_cyd.h).
 #include "sense_store.h"

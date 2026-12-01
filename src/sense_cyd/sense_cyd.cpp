@@ -589,12 +589,13 @@ static void sendStat(uint32_t now) {
   if (seen < lastSeen) lastSeen = 0;   // the counts start again when the models reset
   if (acc < lastAcc) lastAcc = 0;
   if (ok < lastOk) lastOk = 0;
-  note("stat up %lu  csi_all %lu/s  csi_router %lu/s  ping_ok %lu/s  timeouts %lu  drop %lu  heap %lu min %lu big %lu",
+  note("stat up %lu  csi_all %lu/s  csi_router %lu/s  ping_ok %lu/s  timeouts %lu  drop %lu  heap %lu min %lu big %lu  stack %lu",
        (unsigned long)(now / 1000),
        (unsigned long)((seen - lastSeen) * 1000UL / dt), (unsigned long)((acc - lastAcc) * 1000UL / dt),
        (unsigned long)((ok - lastOk) * 1000UL / dt), (unsigned long)s_pingTimeout, (unsigned long)s_dropped,
        (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMinFreeHeap(),
-       (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+       (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+       (unsigned long)(uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t)));   // loop task bytes never used
   lastSeen = seen; lastAcc = acc; lastOk = ok; lastAt = now;
 }
 

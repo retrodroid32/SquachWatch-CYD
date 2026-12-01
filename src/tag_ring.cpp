@@ -1,6 +1,28 @@
 // SquachWatch-CYD — RING. See include/tag_ring.h.
 #include "tag_ring.h"
 
+#if SQW_RING
+#include <string.h>
+#include "detection.h"
+namespace TagRing {
+// What the tracker being rung is, and whether its own advert said its owner
+// was about, so the answer can say why it stayed quiet.
+static DetectionType s_tgtType  = DetectionType::UNKNOWN;
+static uint8_t       s_tgtOwner = OWNER_UNKNOWN;
+static void noteTarget(const DetectionEngine& eng, const uint8_t* mac) {
+    s_tgtType = DetectionType::UNKNOWN;
+    s_tgtOwner = OWNER_UNKNOWN;
+    for (uint8_t i = 0; i < eng.logCount(); i++) {
+        const Detection* d = eng.logAt(i);
+        if (!d || memcmp(d->mac, mac, 6) || !canRing(d->type)) continue;
+        s_tgtType = d->type;
+        s_tgtOwner = d->owner;
+        return;
+    }
+}
+}  // namespace TagRing
+#endif
+
 #if SQW_RING && defined(ESP_PLATFORM)
 #include <Arduino.h>
 #include <NimBLEDevice.h>
@@ -297,6 +319,7 @@ bool busy() { return s_busy; }
 bool start(DetectionEngine& eng, const uint8_t mac[6]) {
     if (s_busy || !NimBLEDevice::isInitialized()) return false;
     memcpy(s_mac, mac, 6);
+    noteTarget(eng, mac);
     bool conn = true;
     uint32_t age = 0;
     const int t = typeOf(mac, conn, age);
@@ -345,7 +368,8 @@ static uint32_t s_at   = 0;
 void noteSeen(const uint8_t*, uint8_t, bool) {}
 bool latest(uint8_t*) { return false; }
 bool busy() { return s_busy; }
-bool start(DetectionEngine&, const uint8_t*) {
+bool start(DetectionEngine& eng, const uint8_t* mac) {
+    noteTarget(eng, mac);
     if (s_busy) return false;
     s_busy = true;
     s_at   = millis();
@@ -368,6 +392,10 @@ bool takeFound(uint8_t*) { return false; }
 namespace TagRing {
 
 const char* title(Result r) {
+    if (r != Result::RANG && r != Result::NONE) {
+        if (s_tgtType == DetectionType::TILE) return "TILE: NO SOUND";
+        if (s_tgtOwner == OWNER_WITH) return "WITH ITS OWNER";
+    }
     switch (r) {
         case Result::RANG:      return "RINGING";
         case Result::NO_ANSWER: return "NO ANSWER";
@@ -378,9 +406,15 @@ const char* title(Result r) {
 }
 
 const char* detail(Result r) {
+    if (r != Result::RANG && r != Result::NONE) {
+        // Tiles ring only from the Tile app: no shared sound service.
+        if (s_tgtType == DetectionType::TILE) return "Only its own app rings it";
+        // Apple and Google trackers ring only away from their owner.
+        if (s_tgtOwner == OWNER_WITH) return "Rings only when away from them";
+    }
     switch (r) {
         case Result::RANG:      return "Listen for a beep";
-        case Result::NO_ANSWER: return "Near its owner, or gone";
+        case Result::NO_ANSWER: return "Out of range, or a new address";
         case Result::NO_SOUND:  return "Can't ring this one";
         case Result::REFUSED:   return "Near its owner?";
         default:                return "";
