@@ -84,5 +84,11 @@ int main() {
     t = tail(row);
     ck("the position stays in its own columns", t && strcmp(t, "-0.5000000,-0.1234567,12\n") == 0);
 
+    strcpy(c.name, "=a\n,b");
+    SdRow::line(row, sizeof row, c, 0, 1, nullptr, false, 0);
+    ck("control chars and formula prefix sanitized", strstr(row, ",_a..b\n") != nullptr);
+    char name[40];
+    ck("untrusted time file", SdRow::fileName(name, sizeof name, 0) && !strcmp(name, "/squachwatch-nodate.log"));
+    ck("daily filename", SdRow::fileName(name, sizeof name, 1) && !strcmp(name, "/squachwatch-19700102.log"));
     return report();
 }

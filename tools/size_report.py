@@ -4,7 +4,7 @@
     python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 ...
 
 Reads .pio/build/<env>/partitions.bin for the size of the app slot the image
-is written to (ota_0, or factory when there is none), so a board on a bigger
+is written to (the smallest OTA slot, or factory when there is none), so a board on a bigger
 table is measured against its own room. Prints a Markdown table (to the job
 summary when GITHUB_STEP_SUMMARY is set) and fails if any board has less
 than --reserve bytes left: an image that fills its slot cannot take the next
@@ -18,18 +18,21 @@ from pathlib import Path
 
 
 def app_slot(partitions: bytes) -> int:
+    ota = []
     factory = 0
     for i in range(0, len(partitions) - 31, 32):
         magic, ptype, sub, _off, size = struct.unpack_from("<HBBII", partitions, i)
         if magic != 0x50AA:
             break
-        if ptype == 0 and sub == 0x10:   # app, ota_0
-            return size
-        if ptype == 0 and sub == 0x00:   # app, factory
+        if ptype == 0 and 0x10 <= sub <= 0x1F:
+            ota.append(size)
+        if ptype == 0 and sub == 0x00:
             factory = size
-    if not factory:
-        raise ValueError("no app partition")
-    return factory
+    if ota:
+        return min(ota)
+    if factory:
+        return factory
+    raise ValueError("no app partition")
 
 
 def main() -> int:

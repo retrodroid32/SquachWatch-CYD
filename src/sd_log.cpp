@@ -19,6 +19,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <esp_heap_caps.h>
+static portMUX_TYPE sdQueueMux=portMUX_INITIALIZER_UNLOCKED;
 #include <stdio.h>
 // The Phantoms define CYD (they ARE a CYD) but still need this reference,
 // because their touch shares the display's bus and SdLog::begin() has to hand
@@ -72,7 +74,18 @@ extern TFT_eSPI tft;
 // 25 KB block -- more than is left once both radios are up (largest block
 // measured at 18 KB on the RL Phantom). This log has one file open at a time,
 // plus a directory handle while it prunes old days.
+#if defined(CONFIG_IDF_TARGET_ESP32) && defined(CYD) && !defined(CYD35) && !defined(AWOK) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R)
+static const uint8_t SD_MAX_FILES = 1;
+#else
 static const uint8_t SD_MAX_FILES = 2;
+#endif
+// For a shared SPI bus where FramePush's inter-task lock is a no-op,
+// keep both remount and append on the same loop task as display/touch.
+#if defined(AWOK) || defined(CYD35) || defined(CARDPUTER_ADV)
+static const bool LOOP_SD = true;
+#else
+static const bool LOOP_SD = false;
+#endif
 
 // This board's slot, if it has one. The T-Watch has none (GPIO19/20 are the
 // S3's USB pins); the CrowPanel's shares GPIO 4/5/6 with the I2S amplifier
@@ -229,89 +242,91 @@ bool SdLog::mount() {
         return false;
     }
     Serial.printf("[sd] card mounted: %llu MB\n", (unsigned long long)(CARD.cardSize() >> 20));
+    discardPending();
     _ready = true;
-    openDaily();
+    _lastFlush=millis();
     return true;
 }
 
-void SdLog::openDaily() {
-    if (!_ready) return;
-    // Named for the local date once the clock is trusted. A guessed clock
-    // gets the nodate file, because its date can be days behind.
-    _day = Clock::trusted() ? Clock::localDay() : 0;
-    SdRow::fileName(_filename, sizeof(_filename), _day);
-#if defined(NM_CYD_C5)
-    // Say what is already on the card for today. Mounting proves the card
-    // answers; it does not prove a single row ever reached it, and until this
-    // line existed the only way to tell the two apart was to pull the card.
-    // Board-gated for the same reason as the branch in logEvent() below.
-    FramePush::busLock();
-    File f = CARD.open(_filename, FILE_READ);
-    if (f) { Serial.printf("[sd] %s: %lu bytes already\n", _filename, (unsigned long)f.size()); f.close(); }
-    else   { Serial.printf("[sd] %s: new file\n", _filename); }
-    FramePush::busUnlock();
-#endif
+size_t SdLog::pendingBytes() {
+    portENTER_CRITICAL(&sdQueueMux);
+    const size_t n=_pending.used();
+    portEXIT_CRITICAL(&sdQueueMux);
+    return n;
 }
-
+void SdLog::discardPending() {
+    portENTER_CRITICAL(&sdQueueMux);
+    const uint32_t n=_pending.clear();
+    portEXIT_CRITICAL(&sdQueueMux);
+    noteDropped(n);
+}
+void SdLog::discardQueuedFile(const char* path) {
+    portENTER_CRITICAL(&sdQueueMux);
+    const uint32_t n=_pending.erase(path);
+    portEXIT_CRITICAL(&sdQueueMux);
+    noteDropped(n);
+}
 void SdLog::logEvent(const Detection& d) {
-    if (!_ready) return;
-    char line[SdRow::ROW_MAX];
+    if (!_slot) return;
+    if (!_ready) { noteDropped(); __atomic_fetch_add(&_offline,1u,__ATOMIC_RELAXED); return; }
+    char path[40], row[SdRow::ROW_MAX];
+    const bool trusted=Clock::trusted();
+    const uint32_t now=millis();
+    if (!SdRow::fileName(path,sizeof path,trusted ? Clock::localDay() : 0)) { noteDropped(); return; }
 #if defined(CYD_GPS)
-    SdRow::line(line, sizeof(line), d,
-                Clock::trusted() ? Clock::nowEpoch() : 0, millis(),
-                &Gnss::fix(), Gnss::faked(), millis());
+    const int n=SdRow::line(row,sizeof row,d,trusted ? Clock::nowEpoch() : 0,now,
+                            &Gnss::fix(),Gnss::faked(),now);
 #else
-    SdRow::line(line, sizeof(line), d,
-                Clock::trusted() ? Clock::nowEpoch() : 0, millis(),
-                nullptr, false, 0);
+    const int n=SdRow::line(row,sizeof row,d,trusted ? Clock::nowEpoch() : 0,now,nullptr,false,0);
 #endif
-    const size_t n = strlen(line);
-    // Into the buffer; written a batch at a time (fork extra). A buffer
-    // still full because the card is busy drops the row rather than wait.
-    if (_bufLen + n > BUF_CAP) { _dropped++; return; }
-    memcpy(_buf + _bufLen, line, n);
-    _bufLen = (uint16_t)(_bufLen + n);
-    if (_bufLen >= BUF_FLUSH_AT && lockTry(0)) { flushLocked(); unlock(); }
+    if (n<=0 || (size_t)n>=sizeof row || row[n-1]!='\n') { noteDropped(); return; }
+    portENTER_CRITICAL(&sdQueueMux);
+    const bool queued=_ready && _pending.push(path,SdPending::DAILY,row,(size_t)n);
+    portEXIT_CRITICAL(&sdQueueMux);
+    if (!queued) noteDropped();
 }
-
-// The buffer onto the card, under the lock. A failed, short or slow write
-// turns logging off (and the icon red) instead of being tried again on every
-// row: a card pulled mid-run stalled each attempt for the SPI timeout.
 bool SdLog::flushLocked() {
-    if (!_ready || !_bufLen || _browsing) return true;
-    if (_filename[0] == '\0') openDaily();
-    char path[48];
-    snprintf(path, sizeof path, "/sd%s", _filename);
-    _lastFlush = millis();
-    const uint32_t t0 = millis();
+    if (!_ready || _browsing) return true;
+    SdPending::Batch batch;
+    portENTER_CRITICAL(&sdQueueMux);
+    const bool have=_pending.take(batch);
+    portEXIT_CRITICAL(&sdQueueMux);
+    if (!have) return true;
+    char path[48]; snprintf(path,sizeof path,"/sd%s",batch.path);
+    const uint32_t t0=millis();
+    _lastFlush=t0;
     FramePush::busLock();
-    const int fd = ::open(path, O_WRONLY | O_APPEND | O_CREAT, 0644);
-    ssize_t w = 0;
-    if (fd >= 0) {
-        w = ::write(fd, _buf, _bufLen);
-        ::close(fd);
-    }
+    const int fd=::open(path,O_WRONLY|O_APPEND|O_CREAT,0644);
+    const ssize_t w=fd>=0 ? ::write(fd,batch.data,batch.len) : -1;
+    const int closed=fd>=0 ? ::close(fd) : -1;
     FramePush::busUnlock();
-    const SdIoPolicy::Verdict v = SdIoPolicy::evaluate(fd >= 0, _bufLen, w < 0 ? 0 : (size_t)w,
-                                                       (uint32_t)(millis() - t0));
-    _lastIo = millis();
-    if (v != SdIoPolicy::Verdict::OK) {
-        disable(v == SdIoPolicy::Verdict::OPEN_FAILED ? "SD OPEN FAILED"
-              : v == SdIoPolicy::Verdict::SHORT_WRITE ? "SD WRITE FAILED" : "SD TOO SLOW");
+    _lastIo=millis();
+    const auto v=SdIoPolicy::evaluate(fd>=0,batch.len,w<0?0:(size_t)w,_lastIo-t0);
+    if (closed || v!=SdIoPolicy::Verdict::OK) {
+        noteDropped(batch.rows);
+        disable("SD APPEND FAILED");
         return false;
     }
-    _bufLen = 0;
+    __atomic_fetch_add(&_written,(uint32_t)batch.rows,__ATOMIC_RELAXED);
     return true;
+}
+void SdLog::serviceWritesLocked() {
+    if (!_ready || _browsing) return;
+    const size_t n=pendingBytes();
+    const uint32_t elapsed=millis()-_lastFlush;
+    if (n && (elapsed>=1000u || (n>=BUF_FLUSH_AT && elapsed>=50u))) {
+        if (flushLocked() && _task) flushLocked();
+    }
 }
 
 void SdLog::disable(const char* why) {
     if (!_ready) return;
     _ready = false;
-    _bufLen = 0;
+    discardPending();
     _statusDetail = why;
     Theme::setSdStatus(Theme::SdStatus::ERROR);
     Serial.printf("[sd] %s: logging off until the card is back (%lu rows dropped so far)\n",
-                  why, (unsigned long)_dropped);
+                  why, (unsigned long)droppedLines());
 }
 
 bool SdLog::lockTry(uint32_t waitMs) {
@@ -323,49 +338,51 @@ void SdLog::unlock() {
 }
 
 void SdLog::wipe() {
-    if (!_ready) return;
-    _bufLen = 0;                // nothing buffered survives a wipe either
-    if (!lockTry(1000)) return;
+    if (!_ready || !lockTry(1000)) return;
+    discardPending();
     FramePush::busLock();
-    // Walk the root and remove every file this firmware writes. Names are
-    // /squachwatch-YYYYMMDD.log and /squachwatch-nodate.log; matching on the
-    // prefix takes every day's file, which is the whole point of a wipe.
-    File dir = CARD.open("/");
-    if (!dir) { FramePush::busUnlock(); unlock(); return; }
-    // Collect first, then remove: deleting while iterating openNextFile() is
-    // not something the FAT driver promises to survive.
-    char victims[16][32];
-    int  n = 0;
-    for (File f = dir.openNextFile(); f && n < 16; f = dir.openNextFile()) {
-        const char* nm = f.name();
-        // name() is with or without a leading slash depending on core version;
-        // match the basename either way.
-        const char* base = nm;
-        for (const char* p = nm; *p; p++) if (*p == '/') base = p + 1;
-        if (strncmp(base, "squachwatch-", 12) == 0) {
-            snprintf(victims[n], sizeof victims[n], "/%s", base);
-            n++;
+    for (;;) {
+        char victims[16][40]; int n=0;
+        File dir=CARD.open("/");
+        if (!dir) break;
+        for (File f=dir.openNextFile(); f && n<16; f=dir.openNextFile()) {
+            const char* nm=f.name();
+            const char* base=nm ? strrchr(nm,'/') : nullptr;
+            base=base ? base+1 : nm;
+            if (base && !f.isDirectory() && !strncmp(base,"squachwatch-",12) &&
+                strlen(base)<sizeof victims[0]-1)
+                snprintf(victims[n++],sizeof victims[0],"/%s",base);
+            f.close();
         }
-        f.close();
+        dir.close();
+        if (!n) break;
+        int removed=0;
+        for (int i=0;i<n;++i) if (CARD.remove(victims[i])) ++removed;
+        if (!removed) break;
+        vTaskDelay(1);
     }
-    dir.close();
-    for (int i = 0; i < n; i++) CARD.remove(victims[i]);
     FramePush::busUnlock();
     unlock();
-    _filename[0] = '\0';       // force a fresh openDaily() on the next event
 }
-
 void SdLog::tick() {
-    if (!_ready) return;
-    uint32_t now = millis();
-    if (now - _lastFlush > 2000) {
-        _lastFlush = now;
-        uint32_t day = Clock::trusted() ? Clock::localDay() : 0;
-        if (day != _day || _filename[0] == '\0') {
-            if (_bufLen && lockTry(0)) { flushLocked(); unlock(); }   // the old day's rows to the old day's file
-            openDaily();
+    if (!_slot) return;
+    static uint32_t reportAt=0;
+    const uint32_t now=millis();
+    if (!_task && lockTry(0)) {
+        if (_rescan && !_ready) {
+            _rescan=false; _remounting=true;
+            FramePush::busLock(); CARD.end(); const bool ok=mount(); FramePush::busUnlock();
+            ++_mountAttempts; _remounting=false;
+            if (ok) { _everMounted=true; _statusDetail="MOUNTED"; Theme::setSdStatus(Theme::SdStatus::READY); }
         }
-        if (_bufLen && lockTry(0)) { flushLocked(); unlock(); }
+        serviceWritesLocked(); unlock();
+    }
+    if (now-reportAt>=60000u) {
+        reportAt=now;
+        Serial.printf("[sd] written=%lu dropped=%lu offline=%lu\n",
+            (unsigned long)__atomic_load_n(&_written,__ATOMIC_RELAXED),
+            (unsigned long)droppedLines(),
+            (unsigned long)__atomic_load_n(&_offline,__ATOMIC_RELAXED));
     }
 }
 
@@ -377,7 +394,7 @@ void SdLog::tick() {
 // seconds for five minutes after it was pulled -- not forever, because a
 // failed mount allocates and frees the whole FAT context each time.
 void SdLog::startMonitor() {
-    if (_task || !_slot) return;
+    if (_task || !_slot || LOOP_SD || !_mutex) return;
     TaskHandle_t t = nullptr;
     if (xTaskCreatePinnedToCore(monitorEntry, "sd_mon", 4096, this, 1, &t, 0) == pdPASS) _task = t;
     else Serial.println("[sd] no room for the card monitor: a card swap needs a restart");
@@ -386,15 +403,18 @@ void SdLog::startMonitor() {
 void SdLog::monitorEntry(void* ctx) {
     SdLog* self = static_cast<SdLog*>(ctx);
     static const uint8_t AUTO_TRIES = 30;          // ten seconds apart: five minutes
-    uint32_t lastTry = 0;
+    uint32_t lastTry = 0, lastHealth = 0;
 #if !defined(FREENOVE_S3) && !defined(FREENOVE_S3_35) && !defined(MEOWKIT)
     static uint8_t sector[512];
 #endif
     for (;;) {
-        const bool woken = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2500)) > 0;
+        const bool woken = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50)) > 0;
         if (!self->lockTry(150)) continue;
+        self->serviceWritesLocked();
         const uint32_t now = millis();
-        if (self->_ready && !self->_browsing && !self->_bufLen && now - self->_lastIo > 2000) {
+        if (!woken && !self->_rescan && now-lastHealth<2500u) { self->unlock(); continue; }
+        lastHealth=now;
+        if (self->_ready && !self->_browsing && !self->pendingBytes() && now - self->_lastIo > 2000) {
             FramePush::busLock();
 #if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MEOWKIT)
             File root = CARD.open("/");
@@ -415,7 +435,6 @@ void SdLog::monitorEntry(void* ctx) {
                 if (!asked) self->_autoTries++;
                 self->_rescan = false;
                 self->_remounting = true;
-                self->_filename[0] = '\0';
                 FramePush::busLock();   // the panel may share the bus: no frame mid-mount
                 CARD.end();
                 const bool ok = self->mount();
@@ -441,8 +460,7 @@ void SdLog::monitorEntry(void* ctx) {
 
 // ---- SD FILES ---------------------------------------------------------------
 void SdLog::browseBegin() {
-    // Its rows on the card first, so the file shown is the whole file.
-    if (_bufLen && lockTry(200)) { flushLocked(); unlock(); }
+    // Never wait on storage or discard pending records on browser entry.
     _browsing = true;
 }
 void SdLog::browseEnd()    { _browsing = false; }
@@ -452,7 +470,7 @@ void SdLog::browseFault()  { disable("SD READ FAILED"); }
 bool SdLog::rescan() {
     _rescan = true;
     if (_task) xTaskNotifyGive((TaskHandle_t)_task);
-    return _task != nullptr;
+    return _slot;
 }
 
 // Every file and folder, depth first. Not atomic: a failure part way says
@@ -487,14 +505,14 @@ static bool eraseFolder(const char* folder, unsigned depth, uint32_t& files, uin
             if (!CARD.remove(path)) { snprintf(failure, failCap, "DELETE FILE FAILED"); return false; }
             ++files;
         }
+        vTaskDelay(1);
     }
 }
 
 bool SdLog::wipeAllFiles() {
     if (!lockTry(500)) { snprintf(_wipeError, sizeof _wipeError, "SD BUSY - TRY AGAIN"); return false; }
-    if (!_ready) { unlock(); snprintf(_wipeError, sizeof _wipeError, "NO CARD MOUNTED"); return false; }
-    _bufLen = 0;
-    _filename[0] = '\0';
+    if (!_ready || !_browsing) { unlock(); snprintf(_wipeError, sizeof _wipeError, "OPEN SD FILES FIRST"); return false; }
+    discardPending();
     uint32_t files = 0, dirs = 0;
     char failure[40] = {0};
     FramePush::busLock();

@@ -38,10 +38,12 @@ int degreesText(char* out, size_t n, int32_t v7, uint8_t decimals) {
 // a name never shifts the columns after it -- and control characters too, so
 // a network named with a line break in it cannot start a row of its own.
 static void safeCopy(char* out, size_t n, const char* in) {
+    if (!out || !n) return;
     size_t i = 0;
     for (; in && in[i] && i + 1 < n; i++)
-        out[i] = (in[i] == ',' || (unsigned char)in[i] < 0x20 || in[i] == 0x7F) ? '.' : in[i];
+        out[i] = (in[i] == ',' || in[i] == '"' || (unsigned char)in[i] < 0x20 || in[i] == 0x7F) ? '.' : in[i];
     out[i] = 0;
+    if (out[0] == '=' || out[0] == '+' || out[0] == '-' || out[0] == '@') out[0] = '_';
 }
 
 int line(char* out, size_t n, const Detection& d, uint32_t utcEpoch, uint32_t ms,

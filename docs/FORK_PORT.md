@@ -28,7 +28,7 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Mesh invite: first ADD tap, DETECT/MESSAGES prerequisites explained, crypto-vs-phrase failure | done |
 | NVS blob write failures handled (device policies) | done |
 | Bluetooth updates kept on the CYDs | todo |
-| Partition layout check against the fork's 0x1F0000 dual-OTA | todo |
+| Partition layout check against fork | smallest-slot reserve gate ported; migration still todo: upstream 0x3D0000 BlackBox (128 KiB) conflicts with fork app1 and 0x3E4000 event store (48 KiB); existing boards require backup/migration before USB reflash |
 
 ## Upgrading a board from a fork build
 | Item | Status |
@@ -89,7 +89,8 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Health icon | done |
 | File browser and viewer, two-confirm wipe-all | done |
 | Hot-swap: presence monitor, automatic remount, RESCAN | done (simpler than the fork: no CMD0 probe or kept FAT context; auto-remount for five minutes after a removal, then RESCAN) |
-| Stop after failed or slow appends; batched writes | done |
+| Stop after failed or slow appends; batched writes | R16.1.26 daily queue/worker ported; enqueue-time filename, counted drops, exact file deletion, multi-batch wipe; CI/hardware pending |
+| Additional fork SD evidence formats | todo |
 
 ## GPS and status
 | Item | Status |

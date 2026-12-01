@@ -21,13 +21,16 @@
 #pragma once
 #include <Arduino.h>
 #include "state.h"
+#include "sd_pending.h"
 
 class SdLog {
 public:
     bool begin();              // returns true if card mounted
     bool ready() const { return _ready; }
     void logEvent(const Detection& d);
-    void tick();               // flush / housekeeping (called from loop)
+    void tick();               // diagnostics and serialized fallback
+    void noteDropped(uint32_t n=1) { __atomic_fetch_add(&_dropped,n,__ATOMIC_RELAXED); }
+    uint32_t droppedLines() const { return __atomic_load_n(&_dropped,__ATOMIC_RELAXED); }
     // Deletes every squachwatch log file on the card. For the security wipe --
     // the phrase and the ignore list live in NVS, but the detection history a
     // wipe must also erase is here. A no-op when no card is mounted.
@@ -41,6 +44,7 @@ public:
     void browseEnd();
     bool browseLock();
     void browseUnlock();
+    void discardQueuedFile(const char* path);
     void browseFault();        // the browser's own read failed: the card is gone
     bool rescan();             // ask the monitor for a remount now
     bool wipeAllFiles();       // every file and folder; FAT itself stays. Twice-confirmed by the screen.
@@ -50,8 +54,12 @@ public:
     bool remounting() const { return _remounting; }
 
 private:
-    static constexpr size_t BUF_CAP      = 512;   // one sector of rows
-    static constexpr size_t BUF_FLUSH_AT = 384;   // room left for one more row while a write waits
+    static constexpr size_t BUF_FLUSH_AT = 384;
+    SdPending::Queue _pending;
+    uint32_t _written = 0, _offline = 0;
+    size_t pendingBytes();
+    void discardPending();
+    void serviceWritesLocked();
 
     volatile bool _ready = false;
     volatile bool _browsing = false;
@@ -67,13 +75,8 @@ private:
     uint32_t _lastFlush = 0;
     uint32_t _lastIo = 0;
     uint32_t _dropped = 0;
-    uint32_t _day = 0;           // the local day _filename is for; 0 is nodate
-    char     _filename[32] = {0};
-    char     _buf[BUF_CAP] = {0};
-    uint16_t _bufLen = 0;
     char     _wipeError[40] = {0};
 
-    void     openDaily();
     bool     mount();                // the board's own begin(), unchanged from upstream
     bool     lockTry(uint32_t waitMs);
     void     unlock();

@@ -3042,6 +3042,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     Dex::note(d.type, d.rssi);
     const uint8_t next = (uint8_t)((_sdQHead + 1) % SD_Q_CAP);
     if (next != _sdQTail) { _sdQ[_sdQHead] = d; _sdQHead = next; }
+    else _sd.noteDropped();
     queueBlackBox(d, false);
 }
 

@@ -271,7 +271,7 @@ bool tap(int x, int y, int w, int h) {
                 CardGuard guard(logger);
                 if (!guard.locked || !logger->ready()) error = true;
                 else if (!SQW_CARD.remove(chosen)) { error = true; logger->browseFault(); }
-                else { preview = false; offset = 0; }
+                else { logger->discardQueuedFile(chosen); preview = false; offset = 0; }
             }
             askDelete = false;
             list();
