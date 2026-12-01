@@ -26,7 +26,7 @@ assert "if (s_recoveryBands > 1 && frameBufferOk)" in main
 assert "frame.resizeInPlace(tft.width(), tft.height() / s_recoveryBands);" in main
 assert "SD DEFERRED - LOW RAM" in sd
 assert "sdHeap < 45000u || sdLargest < 28000u" in sd
-assert sd.index("SD DEFERRED - LOW RAM") < sd.index("if (!SD.begin(")
+assert sd.index("SD DEFERRED - LOW RAM") < sd.index("if (!SdCardBackend::mount(")
 assert "other boards preserve original startup behavior" in det
 assert "engine.sd().startMonitor();" in main
 assert main.index("MeshTalk::begin();") < main.index("engine.sd().startMonitor();")

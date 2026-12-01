@@ -11,9 +11,7 @@
 #include "sd_io_policy.h"
 #include <time.h>
 #include "sd_card_backend.h"
-#include <sd_diskio.h>
-#include <ff.h> // defines FatFs BYTE/DWORD/UINT used by diskio.h
-#include <diskio.h>
+#include "sd_recovery.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <freertos/FreeRTOS.h>
@@ -21,35 +19,9 @@
 #include <freertos/semphr.h>
 #include <esp_system.h>
 #include <esp_idf_version.h>
-#include <esp_vfs_fat.h>
-#include <esp_err.h>
 
 // Only bounded RAM copies under this lock; never perform card I/O here.
 static portMUX_TYPE sdQueueMux = portMUX_INITIALIZER_UNLOCKED;
-
-// The Phantoms define CYD (they ARE a CYD) but still need this reference,
-// because their touch shares the display's bus and SdLog::begin() has to hand
-// SD the display's own SPI instance -- see the comment on that branch below.
-#if !defined(CYD) || defined(RLPHANTOM) || defined(RLPHANTOM_R)
-#include <TFT_eSPI.h>
-#include <esp_heap_caps.h>
-// The single TFT_eSPI instance main.cpp already owns and has already
-// init()'d by the time SdLog::begin() runs (see the comment below for
-// why AWOK/cyd35 specifically need this reference).
-extern TFT_eSPI tft;
-#endif
-
-// CYD SD card CS — see docs/PINOUT.md. AWOK: CS=14 on the on-board
-// slot, sharing the DISPLAY'S VSPI bus (18/23/19). GPIO5 on this board
-// is TFT_RST — reusing the CYD's CS=5 would fight the display. cyd35
-// shares its display's VSPI bus too (14/13/12, not 18/19/23) but its
-// real SD-slot CS is unconfirmed -- 5 is a placeholder guess (SD has
-// failed to mount on every real unit tested so far regardless).
-#if defined(AWOK)
-    #define SD_CS_PIN 14
-#else
-    #define SD_CS_PIN 5
-#endif
 
 // A single open FILE is sufficient for all SD operations in this firmware.
 // Directory iterators use FatFs DIR (opendir/readdir), not VFS FIL slots.
@@ -98,76 +70,8 @@ bool SdLog::begin() {
         Serial.printf("[sdmmc] deferred internal=%lu largest=%lu\n",(unsigned long)internalFree,(unsigned long)internalLargest);
         return false;
     }
-    // Upstream v1.50 FNK0104N schematic mapping. Never format on failure.
-#if defined(FREENOVE35_N)
-    const bool pins4 = SD_MMC.setPins(5,4,6,7,2,3);
-#else
-    const bool pins4 = SD_MMC.setPins(38,40,39,41,48,47);
 #endif
-    bool mounted = pins4 && SD_MMC.begin("/sd",false,false,SDMMC_FREQ_DEFAULT,SD_MAX_FILES);
-    if (!mounted) {
-        SD_MMC.end();
-#if defined(FREENOVE35_N)
-        const bool pins1 = SD_MMC.setPins(5,4,6);
-#else
-        const bool pins1 = SD_MMC.setPins(38,40,39);
-#endif
-        mounted = pins1 && SD_MMC.begin("/sd",true,false,SDMMC_FREQ_DEFAULT,SD_MAX_FILES);
-        if (mounted) Serial.println("[sdmmc] mounted in 1-bit fallback");
-    } else Serial.println("[sdmmc] mounted in 4-bit mode");
-    if (!mounted) {
-        SD_MMC.end();
-#elif defined(CYD35)
-    // (The RL Phantom used to land here too, and its SD card never worked as
-    // a result: the card is on 18/19/23, and the display's SPI engine never
-    // clocked those pins. Its display now runs on HSPI -- see its user setup
-    // -- so it takes the original board's branch below with a bus of its own.)
-    // The RL Phantom landed here for the same reason cyd35 does, and it cost a
-    // tester an evening: its resistive touch chip sits on the DISPLAY's bus, so
-    // the extra pins this attaches corrupt MISO for every touch read afterwards.
-    // The symptom is precise and was reported exactly as described below --
-    // the 4-corner calibration works (it runs BEFORE engine.init() brings SD up)
-    // and touch is dead on the very next screen. Not a bad calibration blob: a
-    // corrupted bus underneath a perfectly good one.
-    //
-    // SD.begin(csPin) defaults its SPIClass& parameter to the Arduino
-    // *global* `SPI` object -- a separate, never-begun C++ instance
-    // from TFT_eSPI's own internal one, even though both ultimately
-    // target the same VSPI hardware. SDFS::begin() (ESP32 core's
-    // SD.cpp) unconditionally calls that object's own spi.begin() with
-    // NO arguments; for a never-begun SPIClass, SPIClass::begin() falls
-    // back to the compiled-in esp32dev board defaults -- SCK=18,
-    // MISO=19, MOSI=23 -- regardless of this board's real shared-bus
-    // pins (14/13/12 here). Root-caused on real cyd35 hardware: those
-    // extra pins get ADDITIONALLY attached to VSPI's signals via the
-    // GPIO matrix (spiAttachSCK() etc. are additive, not exclusive),
-    // corrupting MISO for every touch read afterward even though the
-    // display's write-only path looked completely fine.
-    //
-    // Passing TFT_eSPI's own already-init()'d SPI instance instead
-    // makes SDFS::begin()'s internal spi.begin() call a genuine no-op
-    // (SPIClass::begin() returns immediately if already begun -- see
-    // its own guard), so nothing extra ever gets attached to the bus.
-    //
-    // AWOK deliberately does NOT get this treatment despite sharing
-    // the same VSPI-bus shape: real hardware regression testing showed
-    // its touch stops responding once SD.begin() runs with the shared
-    // instance passed in (SD.begin() still attempts real transactions
-    // over that peripheral even though `begin()` itself becomes a
-    // no-op, and AWOK's touch chip is apparently more sensitive to
-    // that than cyd35's) -- so it keeps the plain no-args SD.begin()
-    // below, same as before this fix existed.
-    if (!SD.begin(SD_CS_PIN, tft.getSPIinstance(), 4000000, "/sd", SD_MAX_FILES)) {
-#elif defined(AWOK)
-    if (!SD.begin(SD_CS_PIN, SPI, 4000000, "/sd", SD_MAX_FILES)) {
-#else
-    // Original board only: a genuinely separate, dedicated SD bus (not
-    // shared with the display), so it does need its own explicit begin()
-    // -- SD.begin()'s internal default-pin fallback happens to match
-    // this board's real wiring too, but stay explicit for clarity.
-    SPI.begin(18, 19, 23, SD_CS_PIN);  // SCK, MISO, MOSI, CS
-    if (!SD.begin(SD_CS_PIN, SPI, 4000000, "/sd", SD_MAX_FILES)) {
-#endif
+    if (!SdCardBackend::mount(SD_MAX_FILES)) {
         // Said out loud either way: a board with no card, or a card on the
         // wrong pins, ran exactly like one that was logging, and the only
         // way to tell was to pull the card and look.
@@ -179,31 +83,13 @@ bool SdLog::begin() {
         return false;
     }
     Serial.printf("[sd] card mounted: %llu MB\n", (unsigned long long)(SQW_CARD.cardSize() >> 20));
-#if defined(CYD) && !defined(AWOK) && !defined(CYD35) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(TWATCH_S3)
-    // Capture the FATFS object SDFS already registered. Never create
-    // another one on card removal: repeated malloc/free of this FAT/VFS
-    // context was exhausting or fragmenting the small internal heap.
-    // f_getfree also ensures the selected drive is a mounted FAT SD card.
-    if (!_retainedFs) {
-        for (uint8_t pd = 0; pd < FF_VOLUMES; ++pd) {
-            if (sdcard_type(pd) == CARD_NONE) continue;
-            char drive[3] = {static_cast<char>('0' + pd), ':', 0};
-            FATFS* fs = nullptr;
-            DWORD freeClusters = 0;
-            const FRESULT fr = f_getfree(drive, &freeClusters, &fs);
-            if (fr == FR_OK && fs) {
-                _retainedPdrv = pd;
-                _retainedFs = fs;
-                _retainedDetached = false;
-                Serial.printf("[sd] retained FAT/VFS context on drive %u for hot swap\n", (unsigned)pd);
-                break;
-            }
-            Serial.printf("[sd] retained FAT probe drive %u result %d\n", (unsigned)pd, (int)fr);
+    if (!SdCardBackend::SHARED_BUS && !SQW_SDMMC_BACKEND && !_retainedFs) {
+        if (SdRecovery::capture(_retainedPdrv, _retainedFs)) {
+            _retainedDetached = false;
+            Serial.printf("[sd] retained FAT/VFS context on drive %u for hot swap\n",
+                          (unsigned)_retainedPdrv);
         }
-        if (!_retainedFs)
-            Serial.println("[sd] WARNING: no retained FAT context; legacy full remount only");
     }
-#endif
     discardPending(); // never replay rows belonging to an old card
     _ready = true;
     _everMounted = true;
@@ -224,42 +110,18 @@ bool SdLog::begin() {
 // /sd, or free the existing SDFS object. disk_initialize() then performs
 // the full new-card handshake, and f_mount() reuses the retained FATFS.
 bool SdLog::remountRetained() {
-#if defined(CYD) && !defined(AWOK) && !defined(CYD35) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(TWATCH_S3)
-    if (!_retainedFs || !_retainedDetached || _retainedPdrv >= FF_VOLUMES)
-        return false;
-    const uint8_t pd = _retainedPdrv;
-    const char drive[3] = {static_cast<char>('0' + pd), ':', 0};
-    const DSTATUS state = disk_initialize(pd);
-    Serial.printf("[sd] retained drive %u disk_initialize status=0x%02X\n",
-                  (unsigned)pd, (unsigned)state);
-    if (state & STA_NOINIT) {
-        _statusDetail = "SD REINSERT INIT FAILED";
-        return false;
-    }
-    const FRESULT fr = f_mount(static_cast<FATFS*>(_retainedFs), drive, 1);
-    Serial.printf("[sd] retained FAT mount result=%d, freeheap=%lu\n",
-                  (int)fr, (unsigned long)ESP.getFreeHeap());
-    if (fr != FR_OK) {
-        // A failed f_mount must leave the existing context detached.
-        // Nothing is freed and no volume data is modified.
-        sdcard_unmount(pd);
-        _statusDetail = fr == FR_NO_FILESYSTEM ? "SD FAT NOT RECOGNIZED"
-                     : fr == FR_NOT_READY ? "SD CARD NOT READY"
-                     : "SD RETAINED FAT FAIL";
-        return false;
-    }
-    _retainedDetached = false;
+    if (!_retainedFs || !_retainedDetached) return false;
+    const auto result=SdRecovery::remount(_retainedPdrv,_retainedFs);
+    _statusDetail=result.status;
+    if (!result.ok) return false;
+    _retainedDetached=false;
     discardPending();
-    _ready = true;
-    _everMounted = true;
-    _statusDetail = "SD READY (REUSED VFS)";
+    _ready=true;
+    _everMounted=true;
     Theme::setSdStatus(Theme::SdStatus::READY);
-    _lastFlush = millis();
+    _lastFlush=millis();
     Serial.println("[sd] hot reinsertion succeeded without VFS realloc");
     return true;
-#else
-    return false;
-#endif
 }
 
 void SdLog::disableAfterIoFailure(const char* operation) {
@@ -267,17 +129,12 @@ void SdLog::disableAfterIoFailure(const char* operation) {
     ++_flushFailures;
     Serial.printf("[sd] %s failed; disabling writes until remount\n", operation);
     _ready = false;
-#if defined(CYD) && !defined(AWOK) && !defined(CYD35) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(TWATCH_S3)
-    if (_retainedFs && !_retainedDetached && _retainedPdrv < FF_VOLUMES) {
-        // This path runs inside the SD worker or under the existing SD
-        // mutex after a completed file close. No other task may be
-        // using a file while FatFs is detached.
-        sdcard_unmount(_retainedPdrv);
-        _retainedDetached = true;
+    if (_retainedFs && !_retainedDetached) {
+        SdRecovery::detach(_retainedPdrv);
+        _retainedDetached=true;
         Serial.printf("[sd] hot-swap: kept VFS allocation for drive %u\n",
                       (unsigned)_retainedPdrv);
     }
-#endif
     _statusDetail = "CARD REMOVED / IO FAILED";
     Theme::setSdStatus(Theme::SdStatus::ERROR);
     discardPending();
@@ -289,112 +146,19 @@ void SdLog::browseFault() {
 
 
 
-// Send a real low-speed SD SPI CMD0 before attempting SDFS's full mount.
-// Merely sending 0xFF idle clocks (R7) cannot distinguish an empty socket,
-// a card that does not answer, and a card with an invalid FAT volume.
-// This is used ONLY in the background remount worker, under _ioMutex.
-// Return 0x01 for SD-idle ACK, or the actual response/0xFF for no ACK.
-#if defined(CYD) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(CYD35)
-static uint8_t sdRemountProbeCmd0() {
-    static const uint8_t cmd0[6] = {0x40, 0x00, 0x00, 0x00, 0x00, 0x95};
-    uint8_t reply = 0xFF;
-    SPI.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
-    digitalWrite(SD_CS_PIN, HIGH);
-    for (int i = 0; i < 16; ++i) SPI.transfer(0xFF); // >=128 idle clocks
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        digitalWrite(SD_CS_PIN, LOW);
-        SPI.transfer(0xFF);
-        for (uint8_t byte : cmd0) SPI.transfer(byte);
-        reply = 0xFF;
-        for (int i = 0; i < 12; ++i) {
-            const uint8_t b = SPI.transfer(0xFF);
-            if ((b & 0x80u) == 0) { reply = b; break; }
-        }
-        digitalWrite(SD_CS_PIN, HIGH);
-        SPI.transfer(0xFF);
-        if (reply == 0x01) break;
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-    SPI.endTransaction();
-    return reply;
-}
-#endif
-
-
-// R9 post-failure differential diagnosis, performed only when the ordinary
-// Arduino SDFS mount fails AFTER the physical CMD0 probe answered 0x01.
-// The Arduino core's SD.begin() returns the same false for failures in
-// card initialization, sector reads, FAT and VFS registration. The former
-// "CMD0 OK; FAT MOUNT FAIL" label falsely blamed FAT for all four.
-//
-// This probe registers exactly the CYD SD CS/SPI as a TEMPORARY diskio drive,
-// initializes it through the pinned Arduino-ESP32 SD driver's own dispatch,
-// reads sector zero, mounts that SAME raw drive read-only via FatFs, unmounts
-// it again, then unregisters the temporary drive. No writes or formatting.
-// SD SPI and FS operations are serialized by the worker's _ioMutex.
-// Returns a durable literal for rendering by the UI without a live buffer.
-static const char* sdDiagnosePostCmd0MountFailure(uint8_t* sector) {
-#if defined(CYD) && !defined(CYD35) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R)
-    const uint8_t pdrv = sdcard_init(SD_CS_PIN, &SPI, 4000000);
-    if (pdrv == 0xFF || pdrv >= FF_VOLUMES || pdrv > 9) {
-        Serial.printf("[sd diag] raw driver registration FAILED: pdrv=%u\n", (unsigned)pdrv);
-        return "RAW DRIVER REGISTER FAIL";
-    }
-    const DSTATUS status = disk_initialize(pdrv);
-    Serial.printf("[sd diag] physical disk_initialize(pdrv=%u) status=0x%02X\n",
-                  (unsigned)pdrv, (unsigned)status);
-    const char* stage = nullptr;
-    if (status & STA_NOINIT) {
-        stage = "SD FULL INIT FAILED";
-    } else if (disk_read(pdrv, sector, 0, 1) != RES_OK) {
-        stage = "SD SECTOR READ FAILED";
-        Serial.println("[sd diag] sector 0 read FAILED");
-    } else {
-        // Read-only FAT test: f_mount() may read metadata but does not
-        // format or alter the user card. Unregister it before leaving.
-        FATFS* fs = static_cast<FATFS*>(calloc(1, sizeof(FATFS)));
-        if (!fs) {
-            stage = "FAT TEST NO MEMORY";
-        } else {
-            const char drive[3] = {char('0' + pdrv), ':', '\0'};
-            const FRESULT fr = f_mount(fs, drive, 1);
-            Serial.printf("[sd diag] raw f_mount(%s) result=%d, MBR/boot signature=%02X%02X\n",
-                          drive, (int)fr, (unsigned)sector[511], (unsigned)sector[510]);
-            if (fr == FR_OK)
-                stage = "FAT OK; VFS MOUNT FAIL";
-            else if (fr == FR_NO_FILESYSTEM)
-                stage = "FAT NOT RECOGNIZED";
-            else if (fr == FR_DISK_ERR || fr == FR_NOT_READY)
-                stage = "FAT READ/READY ERROR";
-            else
-                stage = "FAT MOUNT ERROR";
-            // Avoid unregistering the diskio driver while the temporary
-            // FatFs instance is still registered. This never calls mkfs.
-            f_mount(nullptr, drive, 0);
-            free(fs);
-        }
-    }
-    sdcard_uninit(pdrv);
-    return stage ? stage : "MOUNT DIAG UNKNOWN";
-#else
-    (void)sector;
-    return "SD MOUNT FAILED";
-#endif
-}
-
 // Monitor once per few seconds in its own FreeRTOS task. No SD SPI
 // transaction occurs in title-bar painting or the main animation loop.
 // SD.readRAW() is the SDFS wrapper around a real 512-byte sector read:
 // unlike SD.cardType()/cardSize(), it is NOT a cached presence flag.
 void SdLog::monitorEntry(void* ctx) {
     SdLog* self = static_cast<SdLog*>(ctx);
-#if defined(FREENOVE35_N) || defined(FREENOVE_S3)
+#if SQW_SDMMC_BACKEND
     // Arduino 2.0.x SDMMC has no readRAW API. Check root directory access
     // and let actual append/browser errors detect removal as well.
     // Only this worker mounts/unmounts; no SPI probing or FAT VFS surgery.
     uint32_t healthAt = 0;
     for (;;) {
-        const uint32_t signalled=ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(100));
+        const uint32_t signalled=ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(50));
         if (!self) continue;
         const SemaphoreHandle_t m=static_cast<SemaphoreHandle_t>(self->_ioMutex);
         if (!m || xSemaphoreTake(m,pdMS_TO_TICKS(150))!=pdTRUE) continue;
@@ -437,7 +201,7 @@ void SdLog::monitorEntry(void* ctx) {
         if (!self) { vTaskDelay(pdMS_TO_TICKS(2500)); continue; }
         // RESCAN interrupts the regular 2.5 second delay. It does not
         // call synchronous FAT/SPI APIs on the touchscreen/UI thread.
-        const uint32_t signalled = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+        const uint32_t signalled = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
         if (!sector) continue;
         const SemaphoreHandle_t m = static_cast<SemaphoreHandle_t>(self->_ioMutex);
         if (!m || xSemaphoreTake(m, pdMS_TO_TICKS(150)) != pdTRUE) continue;
@@ -464,10 +228,8 @@ void SdLog::monitorEntry(void* ctx) {
         if (!self->_ready && !self->_everMounted &&
             !self->_requestRescan && !signalled) {
 #if defined(CYD) && !defined(AWOK) && !defined(CYD35) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(TWATCH_S3)
-            pinMode(SD_CS_PIN, OUTPUT);
-            digitalWrite(SD_CS_PIN, HIGH);
-            SPI.begin(18, 19, 23, SD_CS_PIN);
-            const uint8_t coldAck = sdRemountProbeCmd0();
+            SdCardBackend::prepareDedicatedBus(false);
+            const uint8_t coldAck = SdCardBackend::probeDedicated();
             if (coldAck != 0x01) {
                 // No card: do not call SD.end(), SD.begin(), or f_mount().
                 // Re-arm auto detect when the slot becomes empty again.
@@ -513,24 +275,9 @@ void SdLog::monitorEntry(void* ctx) {
                                       self->_retainedFs != nullptr;
                 if (!retained) SD.end();
 #if defined(CYD) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(CYD35)
-                // Do not forcibly unregister /sd from here. The Arduino
-                // SDFS owner must release its own FAT/VFS bookkeeping; a
-                // second unregister from this worker can invalidate a FATFS
-                // object still referenced by SDFS after an I/O failure.
-                // R10's unconditional external cleanup is rolled back until
-                // there is verified proof that a stale registration exists.
-                // This is a dedicated SPI bus on CYD 2.8/3.2, not the
-                // TFT/touch instance. Reset the bus after a disappeared card,
-                // as Arduino SDFS::end() only detaches the FAT volume.
-                SPI.end();
-                // A physically reinserted card needs its CS deasserted and
-                // >= 74 clocks before CMD0; allow the socket contacts to
-                // settle and issue the idle clocks on the dedicated SD bus.
-                pinMode(SD_CS_PIN, OUTPUT);
-                digitalWrite(SD_CS_PIN, HIGH);
-                vTaskDelay(pdMS_TO_TICKS(120));
-                SPI.begin(18, 19, 23, SD_CS_PIN);
-                const uint8_t ack = sdRemountProbeCmd0();
+                // Reinitialize the dedicated SD bus only, never display SPI.
+                SdCardBackend::prepareDedicatedBus(true);
+                const uint8_t ack = SdCardBackend::probeDedicated();
                 if (ack != 0x01) {
                     self->_remounting = false;
                     self->_statusDetail = ack == 0xFF ? "NO CMD0 RESPONSE" : "CMD0 REJECTED";
@@ -551,71 +298,11 @@ void SdLog::monitorEntry(void* ctx) {
                     ? self->remountRetained()
                     : self->begin();
                 if (!mounted && !retained) {
-                    // Raw FAT success only proves the card is readable. It
-                    // does NOT prove that the previous SD.begin failed at the
-                    // ESP-IDF VFS step. R3's alternate path was a false fix.
-                    const char* stage = sdDiagnosePostCmd0MountFailure(sector);
-                    self->_statusDetail = stage;
-                    Serial.printf("[sd diag] raw remount stage: %s\n", stage);
-
-                    if (strcmp(stage, "FAT OK; VFS MOUNT FAIL") == 0) {
-                        // R5 hardware proved two VFS FILE slots fail to
-                        // allocate while one succeeds. This R6 build uses
-                        // one slot for both SD.begin and this diagnostic.
-                        // A directory handle does not use a VFS FIL slot.
-                        // No f_mount, card writes, or formatting here.
-                        FATFS* probeFs = nullptr;
-                        const size_t largestBefore =
-                            heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-                        const esp_err_t reg = esp_vfs_fat_register(
-                            "/sd", "0:", SD_MAX_FILES, &probeFs);
-                        Serial.printf("[sd diag] VFS /sd probe files=%u, result=0x%x, FIL=%u B, heap=%lu, largest=%lu B\n",
-                                      (unsigned)SD_MAX_FILES, (unsigned)reg,
-                                      (unsigned)sizeof(FIL),
-                                      (unsigned long)ESP.getFreeHeap(),
-                                      (unsigned long)largestBefore);
-
-                        if (reg == ESP_ERR_INVALID_STATE) {
-                            // Re-check SD ownership before cleaning: a live
-                            // Arduino SDFS mount must never be invalidated.
-                            // SD.begin() failed and reset _pdrv to 0xFF;
-                            // CARD_NONE is a defensive second check.
-                            if (SD.cardType() != CARD_NONE) {
-                                self->_statusDetail = "VFS OWNED - NO CLEANUP";
-                                Serial.println("[sd diag] SD still owns media; refusing VFS cleanup");
-                            } else {
-                                const esp_err_t cleared = esp_vfs_fat_unregister_path("/sd");
-                                Serial.printf("[sd diag] stale /sd context cleanup=0x%x\n",
-                                              (unsigned)cleared);
-                                if (cleared == ESP_OK) {
-                                    // A confirmed orphaned /sd context was
-                                    // removed. Retry only the canonical /sd
-                                    // mount, never another namespace, and only
-                                    // once in this worker cycle.
-                                    mounted = self->begin();
-                                    self->_statusDetail = mounted
-                                        ? "SD READY (VFS REPAIRED)"
-                                        : "VFS CLEARED; MOUNT FAIL";
-                                    Serial.printf("[sd diag] canonical /sd retry %s\n",
-                                                  mounted ? "SUCCESS" : "FAILED");
-                                } else {
-                                    self->_statusDetail = "VFS CLEANUP FAILED";
-                                }
-                            }
-                        } else if (reg == ESP_OK) {
-                            // It was NOT an occupied /sd mountpoint. Remove
-                            // only the probe context we just allocated.
-                            const esp_err_t unreg = esp_vfs_fat_unregister_path("/sd");
-                            Serial.printf("[sd diag] VFS probe unregister=0x%x\n",
-                                          (unsigned)unreg);
-                            self->_statusDetail = unreg == ESP_OK
-                                ? "VFS PATH FREE; SD FAIL"
-                                : "VFS PROBE CLEANUP FAIL";
-                        } else if (reg == ESP_ERR_NO_MEM) {
-                            self->_statusDetail = "SD 1-FILE ALLOC FAILED";
-                        } else {
-                            self->_statusDetail = "VFS PROBE ERROR";
-                        }
+                    const auto repair=SdRecovery::diagnoseAndRepair(sector,SD_MAX_FILES);
+                    self->_statusDetail=repair.status;
+                    if (repair.ok) {
+                        mounted=self->begin();
+                        self->_statusDetail=mounted ? "SD READY (VFS REPAIRED)" : "VFS CLEARED; MOUNT FAIL";
                     }
                 }
                 self->_remounting = false;
@@ -626,11 +313,12 @@ void SdLog::monitorEntry(void* ctx) {
         }
         xSemaphoreGive(m);
     }
-#endif // FREENOVE35_N
+#endif // SQW_SDMMC_BACKEND
 }
 
 void SdLog::startMonitor() {
-#if (defined(CYD) && !defined(TWATCH_S3) && !defined(CYD35) && !defined(AWOK)) || defined(FREENOVE35_N) || defined(FREENOVE_S3)
+#if (defined(CYD) && !defined(TWATCH_S3)) || SQW_SDMMC_BACKEND
+    if (SdCardBackend::SHARED_BUS) return;
     if (_monitorTask) return;
     if (!_ioMutex) _ioMutex = xSemaphoreCreateMutex();
     if (!_ioMutex) { Serial.println("[sd] monitor unavailable: no mutex"); return; }
@@ -639,7 +327,7 @@ void SdLog::startMonitor() {
                                 &task, 0) == pdPASS)
         _monitorTask = task;
     else Serial.println("[sd] monitor task allocation failed");
-#if defined(FREENOVE35_N) || defined(FREENOVE_S3)
+#if SQW_SDMMC_BACKEND
     if (_monitorTask) xTaskNotifyGive(static_cast<TaskHandle_t>(_monitorTask));
 #endif
 #endif
@@ -665,9 +353,10 @@ void SdLog::browseUnlock() {
 bool SdLog::rescan() {
     // Do not manipulate SPI/FAT on the UI thread. The monitor wakes up
     // independently and makes the next remount attempt under its own lock.
+    if (!_monitorTask && !SdCardBackend::SHARED_BUS) return false;
     _requestRescan = true;
     if (_monitorTask) xTaskNotifyGive(static_cast<TaskHandle_t>(_monitorTask));
-    return _monitorTask != nullptr;
+    return true;
 }
 
 // File deletion deliberately replaces FAT formatting. It operates only on an
@@ -842,8 +531,13 @@ void SdLog::serviceWritesLocked() {
     const size_t pending = _pending.used();
     portEXIT_CRITICAL(&sdQueueMux);
     const uint32_t elapsed = millis() - _lastFlush;
-    if (pending && (elapsed >= 1000u || (pending >= WRITE_BUFFER_FLUSH_AT && elapsed >= 50u)))
-        flushPendingLocked();
+    if (pending && (elapsed >= 1000u || (pending >= WRITE_BUFFER_FLUSH_AT && elapsed >= 50u))) {
+        if (flushPendingLocked()) {
+            // One extra file batch only on the independent worker; shared
+            // buses retain the previous single-append UI budget.
+            if (_monitorTask) flushPendingLocked();
+        }
+    }
 }
 
 void SdLog::logEvent(const Detection& d) {
@@ -1009,7 +703,18 @@ void SdLog::wipe() {
 void SdLog::tick() {
     // Safe serialized fallback on shared-bus boards and if task allocation fails.
     // No concurrent display/card operations on those boards.
-    if (!_monitorTask) serviceWritesLocked();
+    if (!_monitorTask) {
+        // A manual RESCAN on shared SPI is serialized with display/touch,
+        // rather than allowing a concurrent monitor to change the bus pins.
+        if (SdCardBackend::SHARED_BUS && _requestRescan && !_ready) {
+            _requestRescan=false;
+            _remounting=true;
+            SdCardBackend::end();
+            begin();
+            _remounting=false;
+        }
+        serviceWritesLocked();
+    }
     static uint32_t reportAt = 0;
     const uint32_t now = millis();
     if (now - reportAt >= 60000u) {

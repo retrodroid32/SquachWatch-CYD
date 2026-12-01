@@ -103,6 +103,7 @@ struct WatchAdvRecord {
 };
 static WatchAdvRecord s_watchAdv[8] = {};
 static uint8_t s_watchAdvHead = 0, s_watchAdvTail = 0;
+static uint32_t s_watchAdvDropped = 0;
 static portMUX_TYPE s_watchAdvMutex = portMUX_INITIALIZER_UNLOCKED;
 
 static void enqueueWatchAdvert(const uint8_t mac[6],
@@ -119,7 +120,7 @@ static void enqueueWatchAdvert(const uint8_t mac[6],
     if (next != s_watchAdvTail) {
         s_watchAdv[s_watchAdvHead] = rec;
         s_watchAdvHead = next;
-    }
+    } else __atomic_fetch_add(&s_watchAdvDropped, 1u, __ATOMIC_RELAXED);
     portEXIT_CRITICAL(&s_watchAdvMutex);
 }
 static bool dequeueWatchAdvert(WatchAdvRecord& out) {
@@ -1736,6 +1737,7 @@ void DetectionEngine::loop() {
     }
     // Drain at most one record per loop; the queue drops excess traffic
     // rather than holding NimBLE or consuming unlimited RAM.
+    _sd.noteDropped(__atomic_exchange_n(&s_watchAdvDropped, 0u, __ATOMIC_RELAXED));
     WatchAdvRecord watched = {};
     if (dequeueWatchAdvert(watched))
         _sd.logWatchAdvertisement(watched.mac, watched.bytes,

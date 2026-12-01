@@ -37,7 +37,7 @@ public:
                                uint8_t len, uint16_t originalLen, int8_t rssi);
     void tick();               // diagnostics; worker owns ordinary writes
     uint32_t droppedLines() const { return __atomic_load_n(&_droppedLines, __ATOMIC_RELAXED); }
-    void noteDropped() { __atomic_fetch_add(&_droppedLines, 1u, __ATOMIC_RELAXED); }
+    void noteDropped(uint32_t n = 1) { __atomic_fetch_add(&_droppedLines, n, __ATOMIC_RELAXED); }
     // Deletes every squachwatch log file on the card. For the security wipe --
     // the phrase and the ignore list live in NVS, but the detection history a
     // wipe must also erase is here. A no-op when no card is mounted.
