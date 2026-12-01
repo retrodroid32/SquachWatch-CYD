@@ -3,6 +3,7 @@
 #include "clock.h"
 #include "gnss.h"
 #include "signatures.h"
+#include "fork_layout.h"
 #include <Arduino.h>
 #include <string.h>
 
@@ -434,13 +435,18 @@ void forEachDetection(bool (*fn)(const DetRecord&, void*), void* ctx) {
         uint8_t mac[6];
         for (int b = 0; b < 6; b++) mac[b] = reorder ? r.mac[5 - b] : r.mac[b];
         const bool retired = r.type == (uint8_t)DetectionType::AXON && retiredFleetOui(mac);
-        if (!reorder && !retired) return w.fn(r, w.ctx);
+        // A smart speaker the fork's own builds saved as type 18 (its
+        // LISTENER, upstream's LORAWAN): read back as LISTENER. Only on a
+        // board whose data came from a fork build (fork_layout.h).
+        const bool listener = r.type == ForkLayout::FORK_LISTENER && ForkLayout::listenerRemap();
+        if (!reorder && !retired && !listener) return w.fn(r, w.ctx);
         // A Bluetooth sighting kept before addresses were in printed order:
         // handed on the right way round, so the log, a WATCH set from it and
         // everything else see one order.
         DetRecord fixed = r;
         memcpy(fixed.mac, mac, 6);
         if (retired) { fixed.type = (uint8_t)DetectionType::UNKNOWN; fixed.conf = (uint8_t)Confidence::LOW_CONF; }
+        if (listener) fixed.type = (uint8_t)DetectionType::LISTENER;
         return w.fn(fixed, w.ctx);
     }, &w);
 }

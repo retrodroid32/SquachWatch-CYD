@@ -17,6 +17,7 @@
 // screen full of detections, but it is NOT exercising the real matching
 // logic that decides what counts as a detection in the first place.
 #include "detection.h"
+#include "settings.h"
 #include "trail.h"
 #include <cstring>
 #if defined(CYD_GPS)
@@ -118,6 +119,7 @@ void DetectionEngine::resetLifetime() {
 void DetectionEngine::pushLog(const Detection& d) {
     _log[_logHead] = d;
     Trail::noteSighting(_log[_logHead], d.rssi, millis());
+    _log[_logHead].repeats = 1;
     _latest = &_log[_logHead];
     _latestNew = true;   // the stand-in only ever pushes; nothing here reactivates
     _latestSeq = _latestSeq + 1;
@@ -133,7 +135,37 @@ void DetectionEngine::pushLog(const Detection& d) {
 // Radio-fed entry points: inert here, nothing calls them in the sim.
 void DetectionEngine::postWiFi(const uint8_t*, int8_t, uint8_t, const char*, bool, bool, bool) {}
 void DetectionEngine::postDeauth(const uint8_t*, int8_t, uint8_t, bool) {}
-void DetectionEngine::postBle(Detection d) { pushLog(d); }
+// The same address heard again merges into its row, as on the board: the
+// row is updated, counted for MIN REPEATS, and published again when it
+// comes back or reaches its count (so ALERT RULES can be tried here).
+void DetectionEngine::noteRepeat(Detection& row, bool reactivating) {
+    if (reactivating) { row.repeats = 1; return; }
+    const uint8_t before = row.repeats;
+    if (row.repeats < 255) row.repeats++;
+    const uint8_t need = Settings::alertMinRepeats(row.type);
+    if (need > 1 && before < need && row.repeats >= need) {
+        _latest = &row; _latestNew = false; _latestRepeatMs = millis(); _latestSeq = _latestSeq + 1;
+    }
+}
+void DetectionEngine::postBle(Detection d) {
+    if (!Settings::typeEnabled(d.type)) return;
+    for (uint8_t i = 0; i < _logCount; i++) {
+        const uint8_t slot = (uint8_t)((_logHead + LOG_CAP - 1 - i) % LOG_CAP);
+        Detection& row = _log[slot];
+        if (row.type != d.type || memcmp(row.mac, d.mac, 6) != 0) continue;
+        const bool reactivating = !row.active;
+        row.rssi = d.rssi;
+        row.lastSeen = millis();
+        noteRepeat(row, reactivating);
+        if (reactivating) {
+            row.active = true; row.restored = 0; row.hits++; row.firstSeen = millis();
+            _typeCounts[(uint8_t)d.type]++;
+            _latest = &row; _latestNew = false; _latestSeq = _latestSeq + 1;
+        }
+        return;
+    }
+    pushLog(d);
+}
 
 // Not a stub. Everything else in this file is inert because it would need
 // a radio, but the Remote ID decoder is pure arithmetic over a byte

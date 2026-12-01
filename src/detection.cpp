@@ -2126,6 +2126,8 @@ void DetectionEngine::processDeauthQ() {
                 row.lastSeen  = now;
                 row.firstSeen = now;
                 row.restored  = 0;
+                // One qualifying burst is one sighting, whatever its frame count.
+                noteRepeat(row, !row.active);
                 if (!row.active) {
                     row.active = true;
                     _typeCounts[(uint8_t)DetectionType::DEAUTH]++;
@@ -2208,6 +2210,7 @@ void DetectionEngine::postBle(Detection d) {
             }
             _log[slot].rssi = d.rssi;
             _log[slot].lastSeen = millis();
+            noteRepeat(_log[slot], reactivating);
             Trail::noteSighting(_log[slot], d.rssi, millis());
             Trail::noteOwner(_log[slot], d.owner, millis());
             Bingo::note(d.type);
@@ -2897,6 +2900,7 @@ void DetectionEngine::processWiFiQ() {
                 _log[slot].rssi = e.rssi;
                 _log[slot].lastSeen = millis();
                 _log[slot].channel = e.channel;
+                noteRepeat(_log[slot], reactivating);
                 Trail::noteSighting(_log[slot], e.rssi, millis());
                 if (reactivating) {
                     _log[slot].active = true;
@@ -2958,9 +2962,28 @@ void DetectionEngine::processWiFiQ() {
     }
 }
 
+// ALERT RULES' MIN REPEATS: a row that has just come back starts at one
+// sighting; any other sighting counts, and the one that reaches the type's
+// minimum publishes the row as though it had just arrived, so the alert path
+// looks at it again. (Arrivals already publish; they are held by the gate
+// in main.cpp until the count is reached.)
+void DetectionEngine::noteRepeat(Detection& row, bool reactivating) {
+    if (reactivating) { row.repeats = 1; return; }
+    const uint8_t before = row.repeats;
+    if (row.repeats < 255) row.repeats++;
+    const uint8_t need = Settings::alertMinRepeats(row.type);
+    if (need > 1 && before < need && row.repeats >= need) {
+        _latest = &row;
+        _latestNew = false;
+        _latestRepeatMs = millis();
+        _latestSeq = _latestSeq + 1;
+    }
+}
+
 void DetectionEngine::pushLog(const Detection& d) {
     LogLock lock;
     _log[_logHead] = d;
+    _log[_logHead].repeats = 1;
     _log[_logHead].prevRssi = d.rssi;                 // no trend on a first sight
     _log[_logHead].prevAt   = (uint8_t)(millis() >> 11);
     Trail::noteSighting(_log[_logHead], d.rssi, millis());

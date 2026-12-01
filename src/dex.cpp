@@ -124,6 +124,8 @@ const Entry ENTRY[ENTRIES] = {
 };
 
 Record   s_rec[ENTRIES];
+// fork_layout.cpp moves fork boards' records by this size and layout.
+static_assert(sizeof(Record) == 12 && offsetof(Record, bestRssi) == 8, "Dex::Record layout changed");
 bool     s_newBest[ENTRIES];
 bool     s_dirty   = false;
 uint32_t s_changed = 0;

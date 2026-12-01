@@ -575,6 +575,8 @@ namespace Settings {
     bool        alertWakeScreen(DetectionType t);
     Confidence  alertMinConfidence(DetectionType t);
     uint16_t    alertCooldownSec(DetectionType t);
+    uint8_t     alertMinRepeats(DetectionType t);   // sightings before a card: 1, 2, 3, 5
+    void        cycleAlertRepeats(DetectionType t);
     void        toggleAlertEnabled(DetectionType t);
     void        toggleAlertWake(DetectionType t);
     void        cycleAlertConfidence(DetectionType t);

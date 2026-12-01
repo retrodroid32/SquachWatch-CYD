@@ -30,6 +30,12 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Bluetooth updates kept on the CYDs | todo |
 | Partition layout check against the fork's 0x1F0000 dual-OTA | todo |
 
+## Upgrading a board from a fork build
+| Item | Status |
+|---|---|
+| Type numbers: fork LISTENER 18 -> 20 in type filter, alert rules, lifetime counts, DEX, bingo, regulars, device policies; black box rows read through | done |
+| Alert rules kept in the fork's own "alrules" layout | done |
+
 ## Boards
 | Item | Status |
 |---|---|
@@ -48,7 +54,7 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Item | Status |
 |---|---|
 | ALERT RULES: alert / log only, min confidence, cooldown, wake | done |
-| ALERT RULES: min repeats | todo |
+| ALERT RULES: min repeats | done |
 | Category lists from CLEAR's counter tiles | done |
 | CLR on LOG asks first | done |
 | Device policies: TRUSTED and ALWAYS ALERT per device | done |

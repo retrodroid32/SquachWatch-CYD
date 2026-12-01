@@ -8,10 +8,11 @@ using namespace AlertRules;
 int main() {
     suite("A stored rule that does not read is the default, never silence");
     {
-        const Rule ok = { F_ALERT, 1, 3 };
+        const Rule ok = { F_ALERT, 1, 2, 3 };
         const Rule r = sanitize(ok);
-        ck("a good rule reads back as it was", r.flags == F_ALERT && r.minConf == 1 && r.cooldownIx == 3);
-        const Rule junk[] = { { 0xFF, INHERIT, 0 }, { F_ALERT, 7, 0 }, { F_ALERT, INHERIT, COOLDOWN_N } };
+        ck("a good rule reads back as it was", r.flags == F_ALERT && r.minConf == 1 && r.minRepeats == 2 && r.cooldownIx == 3);
+        ck("an odd repeat count becomes 1, the rest kept", sanitize({ F_ALERT, 1, 4, 3 }).minRepeats == 1 && sanitize({ F_ALERT, 1, 4, 3 }).cooldownIx == 3);
+        const Rule junk[] = { { 0xFF, INHERIT, 1, 0 }, { F_ALERT, 7, 1, 0 }, { F_ALERT, INHERIT, 1, COOLDOWN_N } };
         bool allDefault = true;
         for (const Rule& j : junk) {
             const Rule s = sanitize(j);

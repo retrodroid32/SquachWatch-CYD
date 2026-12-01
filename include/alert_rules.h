@@ -22,14 +22,20 @@
 
 namespace AlertRules {
 
+// The fork's stored layout ("alrules", four bytes per type), so rules set on
+// a fork build carry over unchanged.
 struct Rule {
     uint8_t flags;       // bit0 ALERT on, bit1 WAKE SCREEN
     uint8_t minConf;     // INHERIT, or a Confidence value
+    uint8_t minRepeats;  // 1, 2, 3 or 5 sightings before a card
     uint8_t cooldownIx;  // index into COOLDOWN_SEC
 };
+static_assert(sizeof(Rule) == 4, "alrules stores four bytes per type");
 constexpr uint8_t F_ALERT = 0x01, F_WAKE = 0x02;
 constexpr uint8_t INHERIT = 0xFF;
-constexpr Rule DEFAULT_RULE = { F_ALERT | F_WAKE, INHERIT, 0 };
+constexpr Rule DEFAULT_RULE = { F_ALERT | F_WAKE, INHERIT, 1, 0 };
+inline bool validRepeats(uint8_t r) { return r == 1 || r == 2 || r == 3 || r == 5; }
+inline uint8_t nextRepeats(uint8_t r) { return r == 1 ? 2 : r == 2 ? 3 : r == 3 ? 5 : 1; }
 
 constexpr uint8_t  COOLDOWN_N = 5;
 constexpr uint16_t COOLDOWN_SEC[COOLDOWN_N] = { 0, 30, 60, 300, 900 };
@@ -40,6 +46,7 @@ inline Rule sanitize(Rule r) {
     if (r.flags & ~(F_ALERT | F_WAKE)) return DEFAULT_RULE;
     if (r.minConf != INHERIT && r.minConf > 2) return DEFAULT_RULE;
     if (r.cooldownIx >= COOLDOWN_N) return DEFAULT_RULE;
+    if (!validRepeats(r.minRepeats)) r.minRepeats = 1;
     return r;
 }
 

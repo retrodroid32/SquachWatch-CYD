@@ -414,6 +414,7 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include "ui_log.h"
 #include "ui_alertrules.h"
 #include "alert_rules.h"
+#include "fork_layout.h"
 #include "ui_rawscan.h"
 #include "ui_watchalert.h"
 #include "ui_settings.h"
@@ -3566,7 +3567,10 @@ static const Detection* freshCatch(uint32_t now) {
     const Detection* d = engine.latest();
     if (!d) { s_alertSeqSeen = seq; return nullptr; }
     // Stamped on a radio task a moment after `now` was read: the next pass.
-    const int32_t age = (int32_t)(now - d->firstSeen);
+    // A row published for reaching MIN REPEATS counts from that moment.
+    const uint32_t rep = engine.latestRepeatMs();
+    const uint32_t from = rep && (int32_t)(rep - d->firstSeen) > 0 ? rep : d->firstSeen;
+    const int32_t age = (int32_t)(now - from);
     if (age < 0) return nullptr;
     s_alertSeqSeen = seq;
     return age <= (int32_t)ALERT_FRESH_MS ? d : nullptr;
@@ -3602,6 +3606,9 @@ static bool alertMayInterrupt(const Detection& d) {
     const uint32_t now = millis();
     if (!exempt) {
         if (!Settings::alertEnabled(d.type)) return false;
+        // MIN REPEATS. A row made outside pushLog() (restored at boot) has
+        // no count yet: it reads as its first sighting.
+        if ((d.repeats ? d.repeats : 1) < Settings::alertMinRepeats(d.type)) return false;
         if (!s_alertCooldown.ready(d.mac, (uint8_t)d.type, Settings::alertCooldownSec(d.type), now)) return false;
     }
     if (!alertMayInterruptCore(d)) return false;
@@ -6748,6 +6755,9 @@ void setup() {
     // instead of flashing the defaults for a moment first. Moved ahead
     // of tft.setRotation() below so that call can already use the
     // saved rotation instead of always starting from the board default.
+    // A board coming from this fork's own builds keeps its data: the type
+    // numbers it saved are moved to upstream's numbering first, once.
+    ForkLayout::migrateIfNeeded();
     Settings::load();
     Clock::begin();   // after Settings: the zone is applied there, the history here
 #if defined(CYD_GPS)
@@ -12168,6 +12178,7 @@ void loop() {
                             break;
                         case AlertRuleHit::ENABLED:    Settings::toggleAlertEnabled(ty);   break;
                         case AlertRuleHit::CONFIDENCE: Settings::cycleAlertConfidence(ty); break;
+                        case AlertRuleHit::REPEATS:    Settings::cycleAlertRepeats(ty);    break;
                         case AlertRuleHit::COOLDOWN:   Settings::cycleAlertCooldown(ty);   break;
                         case AlertRuleHit::WAKE:       Settings::toggleAlertWake(ty);      break;
                         default: break;

@@ -148,7 +148,8 @@ static uint32_t    s_typeMask = 0;
 static uint8_t     s_sqSizeIx = 1;
 static uint8_t     s_brightness = 255;
 static Confidence  s_minConf    = Confidence::LOW_CONF;
-// ALERT RULES: one per type, by type number; NVS "arules", 3 bytes each.
+// ALERT RULES: one per type, by type number; NVS "alrules", 4 bytes each
+// (the fork's own layout, so its rules carry over).
 static AlertRules::Rule s_rules[(uint8_t)DetectionType::COUNT];
 static bool        s_boringMode = false;
 
@@ -692,10 +693,10 @@ void load() {
         // it has; the rest keep the default.
         for (auto& r : s_rules) r = AlertRules::DEFAULT_RULE;
         uint8_t raw[sizeof s_rules];
-        const size_t len = s_prefs.getBytesLength("arules");
-        if (len && len <= sizeof raw && len % 3 == 0 && s_prefs.getBytes("arules", raw, len) == len)
-            for (size_t i = 0; i < len / 3; i++)
-                s_rules[i] = AlertRules::sanitize({ raw[i * 3], raw[i * 3 + 1], raw[i * 3 + 2] });
+        const size_t len = s_prefs.getBytesLength("alrules");
+        if (len && len <= sizeof raw && len % 4 == 0 && s_prefs.getBytes("alrules", raw, len) == len)
+            for (size_t i = 0; i < len / 4; i++)
+                s_rules[i] = AlertRules::sanitize({ raw[i * 4], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3] });
     }
     s_boringMode = s_prefs.getBool("boring", false);
     // BLACK only exists while boring mode does. A board that saved it and
@@ -1226,11 +1227,7 @@ static AlertRules::Rule& ruleFor(DetectionType t) {
     return s_rules[i];
 }
 static void saveRules() {
-    uint8_t raw[sizeof s_rules];
-    for (size_t i = 0; i < (size_t)DetectionType::COUNT; i++) {
-        raw[i * 3] = s_rules[i].flags; raw[i * 3 + 1] = s_rules[i].minConf; raw[i * 3 + 2] = s_rules[i].cooldownIx;
-    }
-    s_prefs.putBytes("arules", raw, (size_t)DetectionType::COUNT * 3);
+    s_prefs.putBytes("alrules", s_rules, sizeof s_rules);
 }
 bool alertEnabled(DetectionType t)    { return ruleFor(t).flags & AlertRules::F_ALERT; }
 bool alertWakeScreen(DetectionType t) { return ruleFor(t).flags & AlertRules::F_WAKE; }
@@ -1239,6 +1236,12 @@ Confidence alertMinConfidence(DetectionType t) {
     return c == AlertRules::INHERIT ? s_minConf : (Confidence)c;
 }
 uint16_t alertCooldownSec(DetectionType t) { return AlertRules::COOLDOWN_SEC[ruleFor(t).cooldownIx]; }
+uint8_t  alertMinRepeats(DetectionType t)  { return ruleFor(t).minRepeats; }
+void cycleAlertRepeats(DetectionType t) {
+    uint8_t& r = ruleFor(t).minRepeats;
+    r = AlertRules::nextRepeats(r);
+    saveRules();
+}
 void toggleAlertEnabled(DetectionType t) { ruleFor(t).flags ^= AlertRules::F_ALERT; saveRules(); }
 void toggleAlertWake(DetectionType t)    { ruleFor(t).flags ^= AlertRules::F_WAKE;  saveRules(); }
 void cycleAlertConfidence(DetectionType t) {
@@ -1267,7 +1270,8 @@ const char* alertRuleCooldownLabel(DetectionType t) {
 const char* alertRuleSummary(DetectionType t) {
     const AlertRules::Rule& r = ruleFor(t);
     if (!(r.flags & AlertRules::F_ALERT)) return "LOG ONLY";
-    const bool plain = r.minConf == AlertRules::INHERIT && r.cooldownIx == 0 && (r.flags & AlertRules::F_WAKE);
+    const bool plain = r.minConf == AlertRules::INHERIT && r.cooldownIx == 0 && r.minRepeats == 1 &&
+                       (r.flags & AlertRules::F_WAKE);
     return plain ? "ALERT" : "ALERT *";
 }
 

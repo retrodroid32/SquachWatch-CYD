@@ -73,6 +73,10 @@ void uiAlertRulesTick(TFT_eSPI& t, uint32_t now) {
     const bool on = Settings::alertEnabled(g_selected);
     row(t, w, y, rowH, "ALERT", Theme::AMBER, on ? "ON" : "LOG ONLY", on ? Theme::WHITE : Theme::RED); y += rowH;
     row(t, w, y, rowH, "MIN CONF", Theme::CYAN, Settings::alertRuleConfidenceLabel(g_selected), Theme::WHITE); y += rowH;
+    char rep[12];
+    snprintf(rep, sizeof rep, Settings::alertMinRepeats(g_selected) == 1 ? "FIRST" : "%u SEEN",
+             (unsigned)Settings::alertMinRepeats(g_selected));
+    row(t, w, y, rowH, "MIN REPEATS", Theme::CYAN, rep, Theme::WHITE); y += rowH;
     row(t, w, y, rowH, "COOLDOWN", Theme::CYAN, Settings::alertRuleCooldownLabel(g_selected), Theme::WHITE); y += rowH;
     const bool wake = Settings::alertWakeScreen(g_selected);
     row(t, w, y, rowH, "WAKE SCREEN", Theme::GREEN, wake ? "ON" : "OFF", wake ? Theme::WHITE : Theme::RED); y += rowH;
@@ -104,8 +108,9 @@ AlertRuleHit uiAlertRulesHitTest(TFT_eSPI& t, int x, int y, int screenW, int scr
     switch (k) {
         case 0:  return AlertRuleHit::ENABLED;
         case 1:  return AlertRuleHit::CONFIDENCE;
-        case 2:  return AlertRuleHit::COOLDOWN;
-        case 3:  return AlertRuleHit::WAKE;
+        case 2:  return AlertRuleHit::REPEATS;
+        case 3:  return AlertRuleHit::COOLDOWN;
+        case 4:  return AlertRuleHit::WAKE;
         default: return AlertRuleHit::NONE;
     }
 }

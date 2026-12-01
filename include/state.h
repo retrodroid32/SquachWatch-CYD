@@ -151,6 +151,9 @@ struct Detection {
     // depending on which radio found the device.
     uint8_t        alerts;
     int8_t         quietBar;
+    // Sightings since it last came into range (1 on arrival, +1 per frame or
+    // advert, held at 255): what ALERT RULES' MIN REPEATS counts. Fork extra.
+    uint8_t        repeats;
     // When it last spent one. NOT lastSeen: by the time the gate runs, the
     // reactivation path has already moved lastSeen to now, so "how long has
     // it been gone" measured from it is always zero and the allowance would

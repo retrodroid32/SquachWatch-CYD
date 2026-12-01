@@ -256,6 +256,10 @@ public:
     // the last number they announced, so a catch is announced once, whenever
     // the loop gets to it -- not only if it got there within 200 ms.
     uint32_t latestSeq() const { return _latestSeq; }
+    // When a row reaching ALERT RULES' MIN REPEATS was published (0: never).
+    // Its firstSeen is the arrival, seconds earlier, so the alert path's
+    // freshness check measures from this instead for that row.
+    uint32_t latestRepeatMs() const { return _latestRepeatMs; }
     uint16_t countByType(DetectionType t) const { return _typeCounts[(uint8_t)t]; }
 
     // Lifetime total across reboots (persisted to NVS), unlike the
@@ -819,7 +823,8 @@ private:
     uint8_t    _logHead  = 0;            // next slot to write
     Detection* _latest   = nullptr;      // pointer into _log or null
     bool       _latestNew = false;       // _latest is a fresh row, not a reactivation
-    volatile uint32_t _latestSeq = 0;   // see latestSeq(); written on the radio tasks
+    volatile uint32_t _latestSeq = 0;
+    volatile uint32_t _latestRepeatMs = 0;   // see latestSeq(); written on the radio tasks
     DetectionType _lastAlertType = DetectionType::UNKNOWN;
 
     // Live counters (one per DetectionType)
@@ -874,6 +879,7 @@ private:
     uint32_t    _channelLastMs[14]   = {0};
 
     void pushLog(const Detection& d);
+    void noteRepeat(Detection& row, bool reactivating);   // MIN REPEATS
     void processWiFiQ();
     void processDeauthQ();
     void expireStale();
