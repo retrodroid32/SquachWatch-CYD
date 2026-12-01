@@ -1,3 +1,2 @@
-R16.1.24-V1511-DETECTION-PARITY
-R16.1.23 plus upstream v1.51.1 fleet router correction: remove eight misleading AXON OUIs, obsolete fleet router device card and simulator profile. Preserve all other signatures, existing Sonos BLE labels, and prior LAB changes. Native regression tests cover all retired prefixes and genuine AXON signatures. Request full matched LAB firmware.
-Updated the legacy v1.50 source guard to assert v1.51.1 retired prefixes stay absent. Rebuild and publish exact corrected commit.
+R16.1.25-SAVED-FLEET-ROWS
+R16.1.24 plus PR #277: black-box rows saved as AXON before the v1.51.1 fleet-router correction now read back as UNKNOWN / low confidence when their MAC is in one of the eight retired router OUIs, so LOG, CLEAR pills and exports agree with live detection. Genuine AXON prefixes are untouched. PR Build #1262 passed on the PR head. LAB builds are not OTA-signed: USB / web flasher only. Request full matched LAB firmware.
