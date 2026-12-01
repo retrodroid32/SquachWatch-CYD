@@ -56,6 +56,7 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 #include "sense_store.h"
 #include "ui_sensing_cyd.h"
 #include "sense_cyd.h"
+#include "heap_probe.h"
 // A board with no PSRAM (the 2.8" CYD) cannot run HUMAN SENSING with the
 // Bluetooth stack up: about 9 KB is left in one piece, the spectrum buffer
 // fails and the join is refused (issue #175, 2026-11-30). There, HUMAN
@@ -7074,7 +7075,7 @@ void setup() {
         s_frameB = (uint8_t*)heap_caps_malloc((size_t)frame.bufW() * (size_t)frame.bufH(), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (s_frameB) memcpy(s_frameB, frame.buf(), (size_t)frame.bufW() * (size_t)frame.bufH());
         const bool async = s_frameB && FramePush::asyncBegin(tft);
-        Serial.printf("[boot] second frame %s; push task %s\n", s_frameB ? "in PSRAM" : "NOT allocated", async ? "on" : "off");
+        Serial.printf("[boot] second frame %s at %p; push task %s\n", s_frameB ? "in PSRAM" : "NOT allocated", s_frameB, async ? "on" : "off");
     }
 #endif
     if (!frameOk) {
@@ -9213,7 +9214,14 @@ void loop() {
         touchJustDown = false;
         touchJustUp = false;
     }
+#if defined(SENSE_CYD_APP)
+    HeapProbe::on(senseCydRunning());
+    HeapProbe::at("loop top");
+#endif
     engine.loop();
+#if defined(SENSE_CYD_APP)
+    HeapProbe::at("after engine.loop");
+#endif
 #if SQW_WIGLE_UPLOAD
     {
         // AUTO UPLOAD goes by itself only on the main screen, a minute after
@@ -9320,8 +9328,11 @@ void loop() {
             engine.stopUpdateRadio();
             Serial.println("[sense] detector back on");
         }
+        HeapProbe::at("before senseCydTick");
         senseCydTick();
+        HeapProbe::at("after senseCydTick");
         SenseStore::tick(now);
+        HeapProbe::at("after SenseStore::tick");
     }
 #endif
 #if defined(CYD_GPS)
@@ -13388,7 +13399,9 @@ void loop() {
         }
 #if defined(SENSE_CYD_APP)
         case AppState::SENSING: {
-            drawTwoBand([&](TFT_eSPI& t, bool advance) { uiSensingTick(t, now, advance); });
+            HeapProbe::at("before sensing draw");
+            drawTwoBand([&](TFT_eSPI& t, bool advance) { uiSensingTick(t, now, advance); HeapProbe::at("sensing draw, before push"); });
+            HeapProbe::at("after sensing draw and push");
             // A tap acts on release, where the finger went down.
             static bool sGesture = false;
             static int  sDownX = 0, sDownY = 0, sLastX = 0, sLastY = 0;

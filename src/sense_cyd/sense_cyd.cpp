@@ -30,6 +30,7 @@
 #include "detection.h"   // g_sniffMuted
 #if SENSE_RICH
 #include "csi_vitals.h"
+#include "heap_probe.h"
 #include "sense_vitals.h"
 #endif
 #include "lwip/ip_addr.h"
@@ -680,6 +681,7 @@ static void tickBody(uint32_t now) {
     s_failStreak = 0;   // 30 s of readings: the next trouble starts the waits afresh
   }
   if (s_mode == SENSE_MODE_STA) pingTick(now);
+  HeapProbe::at("sense: after ping");
 
   while (s_rd != s_wr) {
     Sample& s = s_queue[s_rd];
@@ -698,14 +700,17 @@ static void tickBody(uint32_t now) {
     s_lastReadingAt = now;
     s_rd = (uint8_t)((s_rd + 1) % kQueueSize);
   }
+  HeapProbe::at("sense: after the queue");
 #if SENSE_RICH
   if (s_vit && s_mode == SENSE_MODE_STA) {
     float c1, c2; uint8_t n, q;
-    if (s_vit->tick(now, c1, c2, n, q)) Vitals::feed(c1, q);
+    const bool fed = s_vit->tick(now, c1, c2, n, q);
+    HeapProbe::at("sense: after CsiVitals::tick");
+    if (fed) { Vitals::feed(c1, q); HeapProbe::at("sense: after Vitals::feed"); }
   }
-  if (s_mode == SENSE_MODE_STA && now - s_lastRankMs >= kRankMs) { s_lastRankMs = now; rankExtra(now); }
+  if (s_mode == SENSE_MODE_STA && now - s_lastRankMs >= kRankMs) { s_lastRankMs = now; rankExtra(now); HeapProbe::at("sense: after rankExtra"); }
 #endif
-  if (s_mode == SENSE_MODE_STA) specTick(now);
+  if (s_mode == SENSE_MODE_STA) { specTick(now); HeapProbe::at("sense: after specTick"); }
 
   if (now - s_lastFusionMs >= 1000) {
     s_lastFusionMs = now;
@@ -713,6 +718,7 @@ static void tickBody(uint32_t now) {
 #if SENSE_RICH
     extraFuse(now);
 #endif
+    HeapProbe::at("sense: after fuse");
     static uint8_t statTick = 0;
     if (++statTick >= 10) { statTick = 0; sendStat(now); }
     if (s_state == SENSE_STATE_MOTION) { s_presence = true; s_lastMotionMs = now; }
@@ -765,6 +771,13 @@ void senseCydStart(const char* ssid, const char* pass) {
   s_lastLineMs = s_lastFusionMs = millis();
   s_mode = SENSE_MODE_OFF;
   resetModels();
+  HeapProbe::noteAlloc("sense queue", s_queue, (unsigned)(sizeof(Sample) * kQueueSize));
+  HeapProbe::noteAlloc("sense model", s_model, (unsigned)sizeof(CsiMotionModel));
+  HeapProbe::noteAlloc("sense spectrum", s_sp, (unsigned)sizeof(SpecState));
+#if SENSE_RICH
+  HeapProbe::noteAlloc("SCOPE sources", s_src, (unsigned)(sizeof(Src) * kSrcSlots));
+  for (uint8_t k = 0; k < kExtra; k++) HeapProbe::noteAlloc("SCOPE path model", s_x[k].m, (unsigned)sizeof(CsiMotionModel));
+#endif
   note("HUMAN SENSING on: heap %lu, largest block %lu", (unsigned long)ESP.getFreeHeap(),
        (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
   if (s_ssid[0]) startJoin();
@@ -835,10 +848,12 @@ void senseCydVitals(bool on) {
       delete s_vit; s_vit = nullptr; Vitals::end();
       return;
     }
+    HeapProbe::noteAlloc("VITALS CsiVitals", s_vit, (unsigned)sizeof(CsiVitals));
     note("VITALS on: chest signal from the router");
   } else if (!on && s_vit) {
     delete s_vit; s_vit = nullptr;
     Vitals::end();
+    HeapProbe::at("sense: VITALS off");
     note("VITALS off");
   }
 }

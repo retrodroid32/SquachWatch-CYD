@@ -1,5 +1,6 @@
 // SquachWatch-CYD -- HUMAN SENSING: the chest signal. See csi_vitals.h.
 #include "csi_vitals.h"
+#include "heap_probe.h"
 #if SENSE_RICH || defined(SENSE_MODEL_HOST)
 #include <math.h>
 #include <stdlib.h>
@@ -25,6 +26,8 @@ bool CsiVitals::begin() {
   if (!win_) win_ = (float*)bigAlloc(sizeof(float) * kWindow * kMaxTones);
   if (!cov_) cov_ = (float*)bigAlloc(sizeof(float) * kMaxTones * kMaxTones);
   reset();
+  HeapProbe::noteAlloc("CsiVitals window", win_, (unsigned)(sizeof(float) * kWindow * kMaxTones));
+  HeapProbe::noteAlloc("CsiVitals cov", cov_, (unsigned)(sizeof(float) * kMaxTones * kMaxTones));
   return win_ && cov_;
 }
 
