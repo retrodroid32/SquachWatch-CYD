@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Add this build's lab boards to a mirrored copy of the live flasher site.
+
+The LAB branch's release run (release-flasher.yml, job lab-branch) first
+mirrors the live Pages site byte for byte (tools/mirror_pages.py), then runs
+this. It only ever ADDS files whose names start with "lab-" or
+"manifest-lab-", and adds their manifests to the ?lab=1 picker in index.html.
+Every released file and the public picker stay exactly as they were live.
+
+Each lab board carries its own bootloader, partition table and otadata
+under lab- names, so a lab install never borrows a released board's files.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+from pathlib import Path
+
+# build env -> (lab id the picker lists, chip, name). The ids the fork's LAB
+# already used are kept, so the picker entries a tester knows still work.
+BOARDS = [
+    ("cyd",               "cyd",                "ESP32",    'CYD 2.8" (ST7789)'),
+    ("cyd-ili9341",       "cyd-ili9341",        "ESP32",    'CYD 2.8" (ILI9341)'),
+    ("cyd32-st7798",      "cyd32-st7798",       "ESP32",    'CYD 3.2" resistive (ST7798)'),
+    ("freenove-s3",       "freenove-s3",        "ESP32-S3", 'Freenove 2.8" (ESP32-S3)'),
+    ("freenove-s3-35-40", "freenove35-st77922", "ESP32-S3", 'Freenove 3.5" (40 MHz)'),
+    ("freenove-s3-35",    "freenove-s3-35",     "ESP32-S3", 'Freenove 3.5" (80 MHz)'),
+    ("tdeck-plus",        "tdeck-plus",         "ESP32-S3", "LilyGo T-Deck Plus"),
+]
+
+
+def add_to_picker(site: Path, ids: list[str]) -> None:
+    page = site / "index.html"
+    html = page.read_text(encoding="utf-8")
+    start = html.find("function addLabOptions()")
+    end = html.find("].forEach(function (path)", start)
+    if start < 0 or end < 0 or end - start > 3000:
+        raise SystemExit("LAB picker array not found in the live index.html; refusing to edit it")
+    for board in ids:
+        entry = "'./manifest-lab-" + board + ".json'"
+        if entry in html[start:end]:
+            continue
+        html = html[:end] + ", " + entry + html[end:]
+        end += len(", " + entry)
+    page.write_text(html, encoding="utf-8")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--site", required=True, type=Path)
+    ap.add_argument("--build", required=True, type=Path, help=".pio/build")
+    ap.add_argument("--otadata", required=True, type=Path, help="the framework's boot_app0.bin")
+    ap.add_argument("--label", required=True)
+    ap.add_argument("--version", required=True)
+    a = ap.parse_args()
+
+    for f in ("index.html", "boards.json", "versions.json", "update/index.html", "emulator/index.html"):
+        if not (a.site / f).is_file():
+            raise SystemExit(f"mirrored site is missing {f}; refusing to publish a partial site")
+
+    added = []
+    for env, lab_id, chip, name in BOARDS:
+        src = a.build / env
+        if not (src / "firmware.bin").is_file():
+            raise SystemExit(f"no build for {env}")
+        parts = []
+        for kind, offset, path in (
+            ("bootloader", 0x1000 if chip == "ESP32" else 0x0, src / "bootloader.bin"),
+            ("partitions", 0x8000, src / "partitions.bin"),
+            ("otadata",    0xE000, a.otadata),
+            ("firmware",   0x10000, src / "firmware.bin"),
+        ):
+            out = f"lab-{lab_id}-{kind}.bin"
+            shutil.copyfile(path, a.site / out)
+            parts.append({"path": out, "offset": offset})
+        manifest = {
+            "name": f"LAB {a.label} -- SquachWatch-CYD ({name})",
+            "version": a.version,
+            "funding_url": "https://talkingsasquach.com",
+            "new_install_prompt_erase": True,
+            "builds": [{"chipFamily": chip, "parts": parts}],
+        }
+        out = a.site / f"manifest-lab-{lab_id}.json"
+        out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        added.append(lab_id)
+    add_to_picker(a.site, added)
+    print("lab boards added:", ", ".join(added), "as", a.version)
+
+
+if __name__ == "__main__":
+    main()

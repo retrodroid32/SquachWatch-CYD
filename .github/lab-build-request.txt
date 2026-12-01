@@ -1,0 +1,2 @@
+V151-TRIAL-1
+Upstream v1.51.1 with the fork's features ported on top (PR #279, integrate/upstream-v1.51.1-20261130): ALERT RULES, device policies, snoozes, WATCH/HUNT lists, LOG EVENTS view, the category pill grid, Remote ID tracker, Flock probe rule, UBX GPS, SD FILES and the R16.1.26 SD logger. Not tested on hardware yet. CYD installs replace the fork's partition table with upstream's (settings kept, black box starts empty).

@@ -34,6 +34,16 @@ on:
       # it the run is rejected before it starts. The dispatch input below runs
       # from master and needs no such change, so it is the working path today.
       - "lab-*"
+    # Fork extra: a LAB build from a branch. Only a push that changes the
+    # request file starts one (job lab-branch below); master's
+    # publish-pages.yml then puts it on the flasher's ?lab=1 list, and only
+    # from the LAB branch's current head (tools/lab_publication_policy.py).
+    # Path filters do not apply to the tag pushes above.
+    branches:
+      - 'lab/**'
+      - 'integrate/**'
+    paths:
+      - '.github/lab-build-request.txt'
   workflow_dispatch:
     inputs:
       lab:
@@ -60,9 +70,73 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # ---- LAB build from a branch (fork extra) -----------------------------------
+  # Builds the boards this fork tests on, mirrors the LIVE flasher site byte
+  # for byte, adds this build beside it under lab- names, and hands the site
+  # to master's publish-pages.yml as the `pages-site` artifact. Never signs,
+  # never creates a Release, never deploys Pages itself.
+  lab-branch:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+      - name: Install PlatformIO and esptool
+        run: pip install --upgrade platformio esptool
+      - name: Lab name
+        id: ver
+        run: |
+          test -s .github/lab-build-request.txt || { echo "::error::empty .github/lab-build-request.txt"; exit 1; }
+          LABEL="$(head -n 1 .github/lab-build-request.txt | tr -cd 'A-Za-z0-9-' | cut -c1-40)"
+          [ -n "$LABEL" ] || LABEL="$(git rev-parse --short HEAD)"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "version=lab-$(printf '%s' "$LABEL" | tr 'A-Z' 'a-z')" >> "$GITHUB_OUTPUT"
+      - name: Build the lab boards
+        env:
+          SQW_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
+            pio run -e "$e"
+          done
+          python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus
+      - name: Live site plus this lab build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf _site
+          python3 tools/mirror_pages.py \
+            --base "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" \
+            --dest _site
+          python3 tools/lab_site.py --site _site --build .pio/build \
+            --otadata "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
+            --label "${{ steps.ver.outputs.label }}" --version "${{ steps.ver.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages-site
+          path: _site
+          include-hidden-files: true
+          retention-days: 7
+
   # And the run that comes second finds the Release already there and stops
   # cleanly, before the four-minute build, rather than after it with a red X.
   preflight:
+    # Not for a branch push: that is a LAB request (lab-branch). Skipping this
+    # skips the two jobs that need it, release Pages deploy included.
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.chk.outputs.skip }}
