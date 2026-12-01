@@ -59,8 +59,8 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | CLR on LOG asks first | done |
 | Device policies: TRUSTED and ALWAYS ALERT per device | done |
 | Timed snoozes with a SNOOZED DEVICES manager (UNSNOOZE per device) | done |
-| WATCH button on ordinary alert cards | todo |
-| WATCH roster: several targets, unread marker, long-press actions, return to roster | todo |
+| WATCH button on ordinary alert cards | upstream (now toggles one device on the list) |
+| WATCH roster: several targets, unread marker, long-press actions, return to roster | done |
 | HUNT roster: several ranked targets, stable taps while RSSI reorders | todo |
 | Alert queue | upstream (alert pile) |
 | Spam (tracker flood) | upstream; fork's DESK explanation todo |
@@ -116,7 +116,7 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Item | Status |
 |---|---|
 | Privacy mode | upstream; fork's extra masked places todo |
-| Measured name fitting (`ui_fit`) | todo |
+| Measured name fitting (`ui_fit`) | module done; remaining screens todo |
 | Pet throw streak (rolling minute), jail-ball, grab cancel fixes | todo (check upstream SHAGGY) |
 | Speech bubbles clear of status icons | todo |
 | Time zone row arrows both ways | todo (check upstream) |

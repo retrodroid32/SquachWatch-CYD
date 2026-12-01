@@ -18,6 +18,7 @@
 // logic that decides what counts as a detection in the first place.
 #include "detection.h"
 #include "settings.h"
+#include "ignore_list.h"
 #include "trail.h"
 #include <cstring>
 #if defined(CYD_GPS)
@@ -142,6 +143,13 @@ namespace Settings {
 __attribute__((weak)) uint8_t alertMinRepeats(DetectionType) { return 1; }
 __attribute__((weak)) bool    typeEnabled(DetectionType)     { return true; }
 }
+namespace IgnoreList {
+__attribute__((weak)) bool snoozed(const uint8_t*)     { return false; }
+__attribute__((weak)) bool alwaysAlert(const uint8_t*) { return false; }
+}
+static bool simWatchQuiet(const uint8_t* mac) {
+    return IgnoreList::snoozed(mac) && !IgnoreList::alwaysAlert(mac);
+}
 
 // The same address heard again merges into its row, as on the board: the
 // row is updated, counted for MIN REPEATS, and published again when it
@@ -156,6 +164,7 @@ void DetectionEngine::noteRepeat(Detection& row, bool reactivating) {
     }
 }
 void DetectionEngine::postBle(Detection d) {
+    checkWatchBle(d.mac, d.rssi);   // every advert, known type or not, as on the board
     if (!Settings::typeEnabled(d.type)) return;
     for (uint8_t i = 0; i < _logCount; i++) {
         const uint8_t slot = (uint8_t)((_logHead + LOG_CAP - 1 - i) % LOG_CAP);
@@ -241,35 +250,16 @@ void DetectionEngine::startUpdateRadio() {}
 void DetectionEngine::stopUpdateRadio() {}
 
 // ---- watch / hunt ----------------------------------------------------
-void DetectionEngine::watchBle(const uint8_t* mac, const char* name) {
-    _watchKind = WatchKind::BLE;
-    if (mac) memcpy(_watchMac, mac, 6);
-    snprintf(_watchLabel, sizeof(_watchLabel), "%s", name ? name : "");
-    _watchRssiCount = 0;
-}
-void DetectionEngine::watchWifi(const uint8_t* bssid, const char* ssid) {
-    _watchKind = WatchKind::WIFI;
-    if (bssid) memcpy(_watchMac, bssid, 6);
-    snprintf(_watchLabel, sizeof(_watchLabel), "%s", ssid ? ssid : "");
-    _watchRssiCount = 0;
-}
-void DetectionEngine::clearWatch() { _watchKind = WatchKind::NONE; _watchLabel[0] = 0; _watchRssiCount = 0; }
-int8_t DetectionEngine::watchRssiAt(uint8_t idx) const {
-    if (idx >= _watchRssiCount) return 0;
-    uint8_t slot = (uint8_t)((_watchRssiHead + WATCH_RSSI_CAP - _watchRssiCount + idx) % WATCH_RSSI_CAP);
-    return _watchRssiHist[slot];
-}
-bool DetectionEngine::watchHitPending() { bool f = _watchHitFlag; _watchHitFlag = false; return f; }
-// Records the signal when the address is the watched one, as the firmware
-// does, so the emulator's watch alert has a trend to draw.
+// The WATCH list is the board's own (watch_targets.h), snoozes included.
+uint8_t DetectionEngine::watchUnacknowledgedCount() const { return _watch.unacknowledged(simWatchQuiet); }
+bool DetectionEngine::watchHitPending() { return _watch.takeHit(simWatchQuiet); }
+// Heard through the same list the firmware uses, so the emulator's watch
+// alert has a trend to draw.
 void DetectionEngine::checkWatchBle(const uint8_t* mac, int8_t rssi) {
-    if (mac && isWatched(mac, true)) recordWatchRssi(rssi);
+    if (mac) _watch.hear(mac, TargetKind::BLE, rssi, millis(), simWatchQuiet);
 }
-void DetectionEngine::checkWatchWifi(const uint8_t*, int8_t) {}
-void DetectionEngine::recordWatchRssi(int8_t rssi) {
-    _watchRssiHist[_watchRssiHead] = rssi;
-    _watchRssiHead = (uint8_t)((_watchRssiHead + 1) % WATCH_RSSI_CAP);
-    if (_watchRssiCount < WATCH_RSSI_CAP) _watchRssiCount++;
+void DetectionEngine::checkWatchWifi(const uint8_t* mac, int8_t rssi) {
+    if (mac) _watch.hear(mac, TargetKind::WIFI, rssi, millis(), simWatchQuiet);
 }
 
 void DetectionEngine::huntBle(const uint8_t* mac, const char* name, uint8_t rawKind) {

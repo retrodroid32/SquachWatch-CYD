@@ -1,6 +1,7 @@
 // SquachWatch-CYD — watched-target alert screen implementation
 #include "ui_watchalert.h"
 #include "theme.h"
+#include "ui_fit.h"
 #include "privacy.h"
 #include "squachy.h"
 #include <Arduino.h>
@@ -297,11 +298,165 @@ void drawOperator(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int hin
 
 }  // namespace
 
-void uiWatchAlertInit(TFT_eSPI& t) {
+// WATCH TARGETS order and scroll: rebuilt every draw, read by the hit test.
+static uint8_t s_watchOrder[DetectionEngine::WATCH_TARGET_CAP] = {0};
+static uint8_t s_watchCount = 0;
+static uint8_t s_watchScroll = 0;
+
+void uiWatchAlertInit(TFT_eSPI& t, bool resetRosterScroll) {
     t.fillRect(0, 0, t.width(), t.height(), Theme::BLACK);
     s_lineStep = 0;
     s_lineFirst = true;
+    if (resetRosterScroll) s_watchScroll = 0;
 }
+
+// ---- WATCH TARGETS (from the fork) ------------------------------------------
+static void watchListGeom(TFT_eSPI& t, int w, int h, int& top, int& bottom, int& rowH, int& visible) {
+    Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
+    top = 24;
+    bottom = bar.y - 4;
+    t.setTextSize(2); const int nameH = t.fontHeight();
+    t.setTextSize(1); const int detailH = t.fontHeight();
+    rowH = nameH + detailH + 5;
+    visible = (bottom - top) / rowH;
+    if (visible < 1) visible = 1;
+}
+
+static int watchScore(const DetectionEngine::WatchTargetInfo& info, uint32_t now) {
+    if (!info.seen || now - info.lastSeenMs > 10000) return -200;
+    return (int)info.rssi;
+}
+
+static void buildWatchOrder(const DetectionEngine& eng, uint32_t now) {
+    s_watchCount = eng.watchTargetCount();
+    for (uint8_t i=0;i<s_watchCount;i++) s_watchOrder[i]=i;
+    for (uint8_t i=1;i<s_watchCount;i++) {
+        const uint8_t key=s_watchOrder[i];
+        DetectionEngine::WatchTargetInfo ki; eng.watchTargetInfo(key,ki);
+        const int ks=watchScore(ki,now);
+        uint8_t j=i;
+        while(j>0){
+            DetectionEngine::WatchTargetInfo pi; eng.watchTargetInfo(s_watchOrder[j-1],pi);
+            if(watchScore(pi,now)>=ks) break;
+            s_watchOrder[j]=s_watchOrder[j-1]; j--;
+        }
+        s_watchOrder[j]=key;
+    }
+}
+
+static void drawWatchTrend(TFT_eSPI& t,int x,int y,const DetectionEngine::WatchTargetInfo& info){
+    RssiTrend tr=info.trend;
+    if(tr==RssiTrend::UNKNOWN && info.samples>=2){
+        const int d=(int)info.rssi-(int)info.previousRssi;
+        if(d>=4) tr=RssiTrend::APPROACHING; else if(d<=-4) tr=RssiTrend::MOVING_AWAY;
+    }
+    if(tr==RssiTrend::APPROACHING) t.fillTriangle(x,y+7,x+8,y+7,x+4,y,Theme::GREEN);
+    else if(tr==RssiTrend::MOVING_AWAY) t.fillTriangle(x,y,x+8,y,x+4,y+7,Theme::RED);
+    else if(tr==RssiTrend::STEADY) t.drawFastHLine(x,y+4,8,Theme::CYAN);
+}
+
+static void drawWatchList(TFT_eSPI& t,uint32_t now,const DetectionEngine& eng){
+    const int w=t.width(),h=t.height();
+
+    // Same full-frame ownership rule as the HUNT roster. The title helper
+    // assumes its caller has already painted the background, and the old
+    // body-only clear left stale CLEAR/alert pixels in the uncovered bands.
+    t.fillRect(0,0,w,h,Theme::BG);
+    Theme::drawTitleBar(t,">> WATCH TARGETS <<");
+    int top,bottom,rowH,visible; watchListGeom(t,w,h,top,bottom,rowH,visible);
+    buildWatchOrder(eng,now);
+    const int maxScroll=s_watchCount>visible?s_watchCount-visible:0;
+    if(s_watchScroll>maxScroll)s_watchScroll=(uint8_t)maxScroll;
+
+    for(uint8_t row=0;row<(uint8_t)visible;row++){
+        const uint8_t pos=(uint8_t)(s_watchScroll+row); if(pos>=s_watchCount)break;
+        DetectionEngine::WatchTargetInfo info; if(!eng.watchTargetInfo(s_watchOrder[pos],info))continue;
+        const int y=top+row*rowH; const bool fresh=info.seen && now-info.lastSeenMs<=10000;
+        t.drawFastHLine(6,y+rowH-1,w-12,Theme::PURPLE);
+        char fitted[28]; t.setTextSize(2);
+        char pv[40];
+        UiFit::fitMid(fitted,sizeof fitted,Privacy::name(info.label, pv, sizeof pv),UiFit::chars(w-104,2));
+        t.setTextColor(Theme::WHITE,Theme::BG); t.setCursor(8,y+1); t.print(fitted);
+        char rbuf[16]; if(fresh)snprintf(rbuf,sizeof rbuf,"%d dBm",(int)info.rssi); else if(info.seen)snprintf(rbuf,sizeof rbuf,"OUT"); else snprintf(rbuf,sizeof rbuf,"WAIT");
+        const int rw=t.textWidth(rbuf); t.setTextColor(fresh?Theme::CYAN:Theme::AMBER,Theme::BG); t.setCursor(w-rw-24,y+1); t.print(rbuf);
+        if(fresh)drawWatchTrend(t,w-17,y+5,info);
+        t.setTextSize(1); t.setTextColor(Theme::VAPOR_PURPLE,Theme::BG); t.setCursor(8,y+18);
+        t.print(info.kind==DetectionEngine::WatchKind::BLE?"BLE":"WIFI");
+        if(info.seen){ const uint32_t age=(now-info.lastSeenMs)/1000; t.printf("   seen %lus ago",(unsigned long)age); }
+        else t.print("   waiting for signal");
+        // The pill dot can represent several devices. Identify each
+        // unacknowledged target without sacrificing its RSSI reading.
+        if (info.needsAcknowledgement) {
+            t.setTextColor(Theme::AMBER,Theme::BG);
+            t.setCursor(w-15,y+18);
+            t.print("!");
+        }
+    }
+    Theme::ButtonBarGeom bar=Theme::computeButtonBar(w,h);
+    const int bw=120,bx=(w-bw)/2; Theme::drawButton(t,bx,bar.y,bw,bar.h,"[ BACK ]",false);
+}
+
+bool uiWatchAlertListHitBack(int x,int y,int screenW,int screenH){
+    Theme::ButtonBarGeom bar=Theme::computeButtonBar(screenW,screenH);
+    const int bw=120,bx=(screenW-bw)/2;
+    return x>=bx&&x<=bx+bw&&y>=bar.y&&y<screenH;
+}
+
+bool uiWatchAlertListTargetAt(TFT_eSPI& t, int x, int y,
+                              const DetectionEngine& eng,
+                              DetectionEngine::WatchTargetInfo& target) {
+    int top, bottom, rowH, visible;
+    watchListGeom(t, t.width(), t.height(), top, bottom, rowH, visible);
+    if (x < 6 || x >= t.width() - 6 || y < top || y >= bottom) return false;
+    const int row = (y - top) / rowH;
+    if (row < 0 || row >= visible) return false;
+    // The index ordering comes from the most recently drawn frame. A copy
+    // of the selected MAC+radio kind is kept when the long press starts.
+    const int idx = (int)s_watchScroll + row;
+    if (idx >= s_watchCount) return false;
+    return eng.watchTargetInfo(s_watchOrder[idx], target);
+}
+
+static void watchMenuRect(int w, int h, int& x, int& y) {
+    x = (w - 214) / 2;
+    y = (h - 168) / 2;
+}
+void uiWatchAlertListActionMenu(TFT_eSPI& t, const char* name) {
+    const int w=t.width(), h=t.height();
+    int x,y; watchMenuRect(w,h,x,y);
+    t.fillRoundRect(x,y,214,168,5,Theme::BG);
+    t.drawRoundRect(x,y,214,168,5,Theme::CYAN);
+    t.setTextSize(1); t.setTextWrap(false);
+    t.setTextColor(Theme::CYAN,Theme::BG);
+    const char* title="WATCH DEVICE";
+    t.setCursor(x+(214-t.textWidth(title))/2,y+8); t.print(title);
+    char label[25];
+    snprintf(label,sizeof label,"%s",name?name:"");
+    while(label[0] && t.textWidth(label)>202) label[strlen(label)-1]=0;
+    t.setTextColor(Theme::WHITE,Theme::BG);
+    t.setCursor(x+(214-t.textWidth(label))/2,y+23); t.print(label);
+    Theme::drawButton(t,x+9,y+40,196,32,"OPEN ALERT",false);
+    Theme::drawButton(t,x+9,y+80,196,32,"REMOVE FROM WATCH",false);
+    Theme::drawButton(t,x+9,y+120,196,32,"CANCEL",false);
+}
+WatchListAction uiWatchAlertListActionHit(int tx,int ty,int w,int h) {
+    int x,y; watchMenuRect(w,h,x,y);
+    if (tx<x+9 || tx>=x+205) return WatchListAction::NONE;
+    if (ty>=y+40 && ty<y+72) return WatchListAction::OPEN_ALERT;
+    if (ty>=y+80 && ty<y+112) return WatchListAction::REMOVE;
+    if (ty>=y+120 && ty<y+152) return WatchListAction::CANCEL;
+    return WatchListAction::NONE;
+}
+
+void uiWatchAlertListScroll(int delta){
+    int n=(int)s_watchScroll+delta; if(n<0)n=0; if(n>=s_watchCount)n=s_watchCount?s_watchCount-1:0; s_watchScroll=(uint8_t)n;
+}
+
+void uiWatchListTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
+    drawWatchList(t, now, eng);
+}
+
+
 
 void uiWatchAlertTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool advance) {
     const int w = t.width(), h = t.height();

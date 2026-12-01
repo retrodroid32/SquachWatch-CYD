@@ -100,6 +100,7 @@ static const char* stateName(AppState s) {
         case AppState::DIARY: return "DIARY";
         case AppState::CRYPTID_GUIDE: return "CRYPTID_GUIDE";
         case AppState::ALERT_RULES:   return "ALERT_RULES";
+        case AppState::WATCH_LIST:    return "WATCH_LIST";
         case AppState::OUTFIT: return "OUTFIT";
         case AppState::RAWSCAN: return "RAWSCAN";
         case AppState::WATCH_ALERT: return "WATCH_ALERT";

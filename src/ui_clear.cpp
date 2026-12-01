@@ -2264,15 +2264,20 @@ static int16_t s_wpX = 0, s_wpY = 0, s_wpW = 0, s_wpH = 0;
 // spanR: the right end of the free span. -1 keeps the old fixed reserve for
 // the rotate button and the padlock; the watch passes the corner clock's
 // left edge instead, which already sits left of both.
-static void drawWatchPill(TFT_eSPI& t, int screenW, bool watching, bool hunting, int spanR = -1) {
+// watchN: how many devices are on the WATCH list (shown when more than one);
+// unread: how many of their cards went unacknowledged -- an amber dot.
+static void drawWatchPill(TFT_eSPI& t, int screenW, bool watching, bool hunting, int spanR = -1,
+                          uint8_t watchN = 0, uint8_t unread = 0) {
     // HUNT wins the label when both are set: it is the active, look-at-me mode.
     // The two are independent slots (see DetectionEngine), so both can be on.
-    const char* txt = hunting ? "HUNT" : "WATCH";
+    char watchTxt[10];
+    snprintf(watchTxt, sizeof watchTxt, watchN > 1 ? "WATCH %u" : "WATCH", (unsigned)watchN);
+    const char* txt = hunting ? "HUNT" : watchTxt;
     const uint16_t accent = hunting ? Theme::AMBER : Theme::CYAN;
     t.setTextSize(1);
     // 16 in a 20px bar: two rows of clearance top and bottom.
     const int bh = 16;
-    const int bw = 16 + t.textWidth(txt) + 7;
+    const int bw = 16 + t.textWidth(txt) + 7 + (unread ? 9 : 0);   // room for the unread dot
     // Left edge of the free span, past the gear. The right limit is the rotate
     // icon (28) plus the lock (26) -- reserve both whether or not either is
     // showing, so the pill cannot move when a PIN is set or rotation locked.
@@ -2290,6 +2295,7 @@ static void drawWatchPill(TFT_eSPI& t, int screenW, bool watching, bool hunting,
     t.setTextColor(accent, Theme::BG);
     t.setCursor(x + 16, y + (bh - 8) / 2);
     t.print(txt);
+    if (unread) t.fillCircle(x + bw - 8, y + bh / 2, 3, Theme::AMBER);   // a card went unacknowledged
     // A finger-sized target: the bar is only 20px tall, so grow downward.
     s_wpX = (int16_t)(x - 4); s_wpY = (int16_t)0;
     s_wpW = (int16_t)(bw + 8); s_wpH = (int16_t)(bh + 14);
@@ -5120,7 +5126,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
 #if defined(TWATCH_S3)
     const bool tilesLow = true;
 #else
-    const bool tilesLow = eng.watchKind() != DetectionEngine::WatchKind::NONE ||
+    const bool tilesLow = eng.watchTargetCount() > 0 ||
                           eng.huntKind()  != DetectionEngine::WatchKind::NONE
 #if SQUACH_LORA && defined(TDECK_PLUS)
                           || Settings::loraListen() != 0   // the LORA pill is up whenever the radio is on (2026-10-15)
@@ -5385,7 +5391,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // for why the first attempt at this was invisible. Drawn in every mode,
     // whenever either target is set.
     {
-        const bool watching = eng.watchKind() != DetectionEngine::WatchKind::NONE;
+        const bool watching = eng.watchTargetCount() > 0;
         const bool hunting  = eng.huntKind()  != DetectionEngine::WatchKind::NONE;
         // The flag goes inside the guard with the drawing it describes. Left
         // outside it, the pass that cannot reach the title bar would clear a
@@ -5394,7 +5400,9 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
             s_watchPillOn = false;
             // Right of the pill: the watch's corner clock, drawn earlier (see
             // drawCornerClock()); -1 elsewhere, the old fixed reserve.
-            if (watching || hunting) drawWatchPill(t, w, watching, hunting, s_cornerClockPillR);
+            if (watching || hunting)
+                drawWatchPill(t, w, watching, hunting, s_cornerClockPillR,
+                              eng.watchTargetCount(), eng.watchUnacknowledgedCount());
         }
     }
 

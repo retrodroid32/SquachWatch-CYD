@@ -1874,11 +1874,19 @@ void uiSettingsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
     // buildDisplayList() has no engine of its own and is called by the hit test
     // too, so the answer is cached here once a frame. Same pattern ui_clear.cpp
     // uses for the crowd's tap targets.
-    s_hasWatch = eng.watchKind() != DetectionEngine::WatchKind::NONE;
+    s_hasWatch = eng.watchTargetCount() > 0;
     s_hasHunt  = eng.huntKind()  != DetectionEngine::WatchKind::NONE;
     s_dexCaught = uiDexCaught(eng);
     char pv[40];
-    if (s_hasWatch) { strncpy(s_watchLabel, Privacy::name(eng.watchLabel(), pv, sizeof pv), sizeof(s_watchLabel) - 1); s_watchLabel[sizeof(s_watchLabel) - 1] = 0; }
+    if (s_hasWatch) {
+        // One watched device by name; more than one by count.
+        DetectionEngine::WatchTargetInfo first;
+        if (eng.watchTargetCount() == 1 && eng.watchTargetInfo(0, first))
+            strncpy(s_watchLabel, Privacy::name(first.label, pv, sizeof pv), sizeof(s_watchLabel) - 1);
+        else
+            snprintf(s_watchLabel, sizeof s_watchLabel, "%u DEVICES", (unsigned)eng.watchTargetCount());
+        s_watchLabel[sizeof(s_watchLabel) - 1] = 0;
+    }
     if (s_hasHunt)  { strncpy(s_huntLabel,  Privacy::name(eng.huntLabel(),  pv, sizeof pv), sizeof(s_huntLabel)  - 1); s_huntLabel[sizeof(s_huntLabel)  - 1] = 0; }
 
     int top, bodyBottom, rowH, headerH, tallH;

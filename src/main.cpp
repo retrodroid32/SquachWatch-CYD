@@ -415,6 +415,7 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include "ui_alertrules.h"
 #include "alert_rules.h"
 #include "fork_layout.h"
+#include "watch_alert_actions.h"
 #include "ui_rawscan.h"
 #include "ui_watchalert.h"
 #include "ui_settings.h"
@@ -4468,18 +4469,36 @@ static void feedInfoCard(const char* body, uint32_t now, bool fromAlert) {
     InfoCard::feed(c, now);
 }
 
-static void enterWatchAlert() {
+// The card can be opened by a hit or from WATCH TARGETS; only the latter
+// goes back there. The opening touch must lift before the card acts.
+static bool s_watchAlertFromRoster = false;
+static bool s_watchAlertArmed = false;
+static void enterWatchAlert(bool fromRoster = false) {
+    s_watchAlertFromRoster = fromRoster;
+    s_watchAlertArmed = false;
     state = AppState::WATCH_ALERT;
 #if defined(TWATCH_S3)
     twatchBuzz(Buzz::WATCH);
 #endif
-    Sound::play(Sound::Id::WATCH_HIT);   // the one sound that ignores the night
+    if (!fromRoster) Sound::play(Sound::Id::WATCH_HIT);   // the one sound that ignores the night
     watchAlertStart = millis();
     transitionStart = watchAlertStart;
-    uiWatchAlertInit(*canvas);
+    uiWatchAlertInit(*canvas, !fromRoster);
 #if defined(CYD35)
     clearSharedFrameBuffer();
 #endif
+}
+static void enterWatchList(bool preserveScroll = false) {
+    engine.deactivateWatch();
+    state = AppState::WATCH_LIST;
+    transitionStart = millis();
+    if (!preserveScroll) uiWatchAlertInit(*canvas);
+}
+static void leaveWatchAlert() {
+    const bool backToRoster = s_watchAlertFromRoster;
+    s_watchAlertFromRoster = false;
+    if (WatchAlertActions::returnPage(backToRoster) == WatchAlertActions::ReturnPage::ROSTER) enterWatchList(true);
+    else enterClear();
 }
 
 // The finger that opened the LOG (a counter tile, the LOG button) may still
@@ -5239,7 +5258,7 @@ static void performWipe(WipeBoot after) {
     MeshTalk::forget();
 #endif
     engine.clearLog();
-    engine.clearWatch();
+    engine.clearWatches();
     engine.clearHunt();
     if (after == WipeBoot::LOCKED) Security::lock();
     enterClear();
@@ -10550,9 +10569,11 @@ void loop() {
                 // watch and left the hunt running (2026-10-05).
                 lastTouch = now;
                 sqActive  = false;
-                if (engine.watchKind() == DetectionEngine::WatchKind::NONE &&
-                    engine.huntKind()  != DetectionEngine::WatchKind::NONE) enterHunt();
-                else                                                         enterWatchAlert();
+                // The pill opens WATCH TARGETS, every watched device; with
+                // nothing watched but a hunt running, HUNT MODE.
+                if (engine.watchTargetCount() == 0 &&
+                    engine.huntKind() != DetectionEngine::WatchKind::NONE) enterHunt();
+                else                                                     enterWatchList();
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
                        uiClearSquadHit(tp.x, tp.y)) {
                 // The squad badge, ahead of the scene gestures for the same
@@ -10919,14 +10940,16 @@ void loop() {
                 } else if (uiAlertHitWatch(tp.x, tp.y, tft.width(), tft.height())) {
                     // WATCH from the card, as LOG's panel does it, and a
                     // second tap takes it back. The card stays up.
-                    if (engine.isWatched(s_alertMac, s_alertIsBle)) {
-                        engine.clearWatch();
+                    // Only this device: the WATCH list holds up to eight.
+                    const DetectionEngine::WatchToggle wt = s_alertIsBle
+                        ? engine.toggleWatchBle(s_alertMac, s_alertLabel)
+                        : engine.toggleWatchWifi(s_alertMac, s_alertLabel);
+                    if (wt == DetectionEngine::WatchToggle::REMOVED)
                         Theme::showToast("UNWATCHED", "Not following it now", Theme::CYAN);
-                    } else {
-                        if (s_alertIsBle) engine.watchBle(s_alertMac, s_alertLabel);
-                        else              engine.watchWifi(s_alertMac, s_alertLabel);
+                    else if (wt == DetectionEngine::WatchToggle::FULL)
+                        Theme::showToast("WATCH LIST FULL", "Remove one in WATCH TARGETS", Theme::RED);
+                    else
                         Theme::showToast("WATCHING", "You hear when it is back", Theme::CYAN);
-                    }
                     uiAlertSetWatching(engine.isWatched(s_alertMac, s_alertIsBle));
                     alertStart = now;
                 } else if (uiAlertHitQueue(tp.x, tp.y, tft.width(), tft.height())) {
@@ -11020,24 +11043,125 @@ void loop() {
 #else
             uiWatchAlertTick(*canvas, now, engine, true);
 #endif
+            // A held touch from WATCH TARGETS' OPEN ALERT must not
+            // acknowledge the card it just opened.
+            if (!s_watchAlertArmed) {
+                if (!tp.valid) s_watchAlertArmed = true;
+                else break;
+            }
+            // A locked screen never removes or acknowledges a watch: the
+            // card leaves with its unread marker intact.
+            if (Security::locked()) {
+                if (touchJustDown || (now - watchAlertStart) > ALERT_AUTO_DISMISS_MS) {
+                    engine.deactivateWatch();
+                    leaveWatchAlert();
+                }
+                break;
+            }
             if (tp.valid && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
                 lastTouch = now;
-                // The button ends the watch; anywhere else just dismisses the
-                // alert and leaves it running. Both land back on CLEAR.
+                // REMOVE takes this device off the WATCH list; a tap
+                // anywhere else acknowledges the card and keeps watching.
                 const bool remove = uiWatchAlertHitRemove(*canvas, tp.x, tp.y);
                 if (remove) {
-                    engine.clearWatch();
+                    engine.clearWatch();   // only the device on this card
                     Theme::showToast("UNWATCHED", nullptr, Theme::CYAN);
+                } else {
+                    engine.acknowledgeWatch();
                 }
                 // Which of the two a tap was, and where it landed: a REMOVE
                 // that reads as a plain close leaves the watch running, and
                 // from the wrist the two look the same until it pops up again.
                 Serial.printf("[watch] tap at %d,%d: %s\n", (int)tp.x, (int)tp.y,
-                              remove ? "REMOVE, no longer watching" : "closed, still watching");
-                enterClear();
+                              remove ? "REMOVE, no longer watching" : "acknowledged, still watching");
+                leaveWatchAlert();
+            } else if ((now - watchAlertStart) > ALERT_AUTO_DISMISS_MS) {
+                // Unattended, it goes home after ten seconds and leaves its
+                // unread marker on the WATCH pill, so other alerts and the
+                // screen timeout still work.
+                engine.deactivateWatch();
+                leaveWatchAlert();
             }
-            // No timeout: the thing you asked to be told about is here, and
-            // the alert stays until you have seen it and tapped.
+            break;
+        }
+        case AppState::WATCH_LIST: {
+            // Long-press a row for OPEN ALERT / REMOVE / CANCEL. The row is
+            // kept by identity, not position: the order moves with RSSI.
+            static bool wlGesture = false, wlMoved = false, wlTargetValid = false, wlMenuOpen = false;
+            static int wlStartX = 0, wlStartY = 0, wlLastY = -1;
+            static uint32_t wlDownAt = 0, wlEntryAt = 0;
+            static DetectionEngine::WatchTargetInfo wlTarget = {};
+            if (wlEntryAt != transitionStart) {
+                wlMenuOpen = wlGesture = wlMoved = wlTargetValid = false;
+                wlEntryAt = transitionStart;
+            }
+            if (!wlMenuOpen && touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
+                uiWatchAlertListHitBack(tp.x, tp.y, tft.width(), tft.height())) {
+                lastTouch = now;
+                wlGesture = false;
+                enterClear();
+                break;
+            }
+            drawTwoBand([&](TFT_eSPI& t, bool) {
+                uiWatchListTick(t, now, engine);
+                if (wlMenuOpen) {
+                    char pv[40];
+                    uiWatchAlertListActionMenu(t, Privacy::name(wlTarget.label, pv, sizeof pv));
+                }
+            });
+            // The menu owns the whole screen while it is up. It opens on a
+            // release, so the hold that opened it cannot choose for you.
+            if (wlMenuOpen) {
+                if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
+                    lastTouch = now;
+                    const WatchListAction action = uiWatchAlertListActionHit(tp.x, tp.y, tft.width(), tft.height());
+                    if (action != WatchListAction::NONE) {
+                        wlMenuOpen = false;
+                        if (action == WatchListAction::REMOVE || action == WatchListAction::OPEN_ALERT) {
+                            // The row may have gone while the menu was up.
+                            int match = -1;
+                            for (uint8_t i = 0; i < engine.watchTargetCount(); i++) {
+                                DetectionEngine::WatchTargetInfo info;
+                                if (engine.watchTargetInfo(i, info) && info.kind == wlTarget.kind &&
+                                    memcmp(info.mac, wlTarget.mac, 6) == 0) { match = i; break; }
+                            }
+                            if (match >= 0) {
+                                if (action == WatchListAction::OPEN_ALERT) {
+                                    if (engine.activateWatchTarget((uint8_t)match)) enterWatchAlert(true);
+                                } else if (wlTarget.kind == DetectionEngine::WatchKind::BLE) {
+                                    engine.toggleWatchBle(wlTarget.mac, wlTarget.label);
+                                } else {
+                                    engine.toggleWatchWifi(wlTarget.mac, wlTarget.label);
+                                }
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            if (touchJustDown) {
+                wlGesture = true; wlMoved = false;
+                wlStartX = tp.x; wlStartY = tp.y; wlLastY = tp.y;
+                wlDownAt = now;
+                wlTargetValid = uiWatchAlertListTargetAt(*canvas, wlStartX, wlStartY, engine, wlTarget);
+            }
+            if (tp.valid && wlGesture) {
+                const int dy = tp.y - wlLastY;
+                if (abs(dy) > 10) { wlMoved = true; uiWatchAlertListScroll(dy > 0 ? -1 : 1); wlLastY = tp.y; }
+                if (abs(tp.x - wlStartX) > 22 || abs(tp.y - wlStartY) > 24) wlMoved = true;
+            }
+            if (touchJustUp && wlGesture) {
+                if (!wlMoved && uiWatchAlertListHitBack(wlStartX, wlStartY, tft.width(), tft.height())) {
+                    lastTouch = now;
+                    wlGesture = false;
+                    enterClear();
+                    break;
+                } else if (!wlMoved && wlTargetValid && now - wlDownAt >= 650) {
+                    wlMenuOpen = true;
+                    lastTouch = now;
+                }
+                wlGesture = false;
+            }
             break;
         }
         case AppState::LOG: {
@@ -11105,14 +11229,13 @@ void loop() {
                         s_confirmPending = false;
                         // Toggling like IGNORE beside it -- the only way to
                         // end a watch that isn't a reboot or the wipe.
-                        if (engine.isWatched(s_confirmMac, s_confirmIsBle)) {
-                            engine.clearWatch();
+                        const DetectionEngine::WatchToggle wt = s_confirmIsBle
+                            ? engine.toggleWatchBle(s_confirmMac, s_confirmLabel)
+                            : engine.toggleWatchWifi(s_confirmMac, s_confirmLabel);
+                        if (wt == DetectionEngine::WatchToggle::REMOVED)
                             Theme::showToast("UNWATCHED", nullptr, Theme::CYAN);
-                        } else if (s_confirmIsBle) {
-                            engine.watchBle(s_confirmMac, s_confirmLabel);
-                        } else {
-                            engine.watchWifi(s_confirmMac, s_confirmLabel);
-                        }
+                        else if (wt == DetectionEngine::WatchToggle::FULL)
+                            Theme::showToast("WATCH LIST FULL", "Remove one in WATCH TARGETS", Theme::RED);
                     } else if (ctap == LogConfirmTap::IGNORE) {
                         lastTouch = now;
                         s_confirmPending = false;
@@ -11518,9 +11641,10 @@ void loop() {
                         // Tapping a tracking row stops it. This and the pill on
                         // CLEAR are the only two ways to end a watch short of a
                         // reboot; before either existed there were none.
+                        // The WATCHING row opens WATCH TARGETS: there may be
+                        // several, and REMOVE there takes one at a time.
                         case SettingsRow::WATCH_TARGET:
-                            engine.clearWatch();
-                            Theme::showToast("WATCH STOPPED", nullptr, Theme::CYAN);
+                            enterWatchList();
                             break;
                         case SettingsRow::HUNT_TARGET:
                             engine.clearHunt();

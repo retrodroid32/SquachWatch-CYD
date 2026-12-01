@@ -56,6 +56,26 @@ enum class DetectionType : uint8_t {
     COUNT   = 21
 };
 
+// One classifier for every live signal-trend surface (fork extra): at least
+// three cadence-limited samples and a six-dB change end to end before any
+// movement is called, so APPROACHING / MOVING AWAY mean the same everywhere.
+enum class RssiTrend : uint8_t { UNKNOWN = 0, APPROACHING, STEADY, MOVING_AWAY };
+inline const char* rssiTrendName(RssiTrend t) {
+    switch (t) {
+        case RssiTrend::APPROACHING: return "APPROACHING";
+        case RssiTrend::STEADY:      return "STEADY";
+        case RssiTrend::MOVING_AWAY: return "MOVING AWAY";
+        default:                     return "LEARNING";
+    }
+}
+inline RssiTrend classifyRssiTrend(int oldest, int newest, uint8_t sampleCount) {
+    if (sampleCount < 3) return RssiTrend::UNKNOWN;
+    const int delta = newest - oldest;
+    if (delta >= 6) return RssiTrend::APPROACHING;
+    if (delta <= -6) return RssiTrend::MOVING_AWAY;
+    return RssiTrend::STEADY;
+}
+
 inline const char* detectionTypeName(DetectionType t) {
     switch (t) {
         case DetectionType::FLOCK:       return "FLOCK";
@@ -266,8 +286,9 @@ enum class AppState : uint8_t {
                            // radio, from Settings > HUMAN SENSING. See ui_sensing_cyd.h and sense_cyd.h.
     MY_ALERTS        = 42, // MY ALERTS, from Settings: the owner's own WiFi names. See ui_myalerts.h.
     CRYPTID_GUIDE    = 43, // CRYPTID FIELD GUIDE, from Settings: Mothman's page. See ui_cryptid_guide.h.
-    ALERT_RULES      = 44  // ALERT RULES (fork extra), from Settings: per-type alert, confidence,
+    ALERT_RULES      = 44, // ALERT RULES (fork extra), from Settings: per-type alert, confidence,
                            // cooldown and wake. See ui_alertrules.h.
+    WATCH_LIST       = 45  // WATCH TARGETS (fork extra): every watched device. See ui_watchalert.h.
 };
 
 enum class ButtonId : uint8_t {
