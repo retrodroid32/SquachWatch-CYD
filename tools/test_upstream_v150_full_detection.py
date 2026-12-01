@@ -14,7 +14,7 @@ expected = (
     "BlackVue", "70mai", "Thinkware", "Lytx", "Samsara", "Viofo",
     "Nextbase", "Rove", "Redtiger", "HDWifiCam", "LookCam", "TinyCam",
     "YCC365", "Sricam", "Yoosee", "Zosi", "Rokid", "Vuzix",
-    "Cradlepoint", "AirLink", "Sonos", "Google speaker",
+    "Sonos", "Google speaker",
     "Wyze", "SimpliSafe", "Skim-HC05",
 )
 for name in expected:
@@ -47,11 +47,21 @@ for family in ("Rokid", "Vuzix", "BlackVue", "Lytx", "Sonos", "HomePod"):
 # v1.50 broad hardware signatures must not re-add known false positives.
 oui_table = sig.split("const OuiEntry kOuiTable[] = {", 1)[1].split("\n};", 1)[0]
 assert '{{0x00, 0x03, 0x7F}' not in oui_table, "Generic QCA falsely classified as Flock"
+# v1.51.1 supersedes the v1.50 fleet-router classification (upstream #167).
+import re
+for prefix in ("003044", "00E01C", "00A0D5", "28A331", "50139D",
+               "64CE6E", "84DB2F", "CC934A"):
+    for row in re.findall(r'\{\{\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)\s*\}', sig):
+        assert "".join(f"{int(octet, 16):02X}" for octet in row) != prefix, "Retired fleet OUI returned: " + prefix
+assert '"FLEET ROUTER"' not in info and '"Cradlepoint"' not in sim
+assert 'det.vendor = label ? label : "Sonos";' in det
+print("PASS: v1.51.1 fleet-router removals and Sonos BLE label")
+
 uuid_table = sig.split("const UuidEntry kUuidTable[] = {", 1)[1].split("\n};", 1)[0]
 assert '{0xFEAA,' not in uuid_table, "Generic Eddystone UUID falsely classified"
 assert "R12: CYD32 SD-in cold boot recovery" in main
 assert "CYD32 DIRECT PANEL" in main
-print("PASS: v1.50 cameras, routers, smart speakers, enhanced tag payloads and R12 recovery")
+print("PASS: v1.50 cameras, smart speakers, enhanced tag payloads and R12 recovery")
 
 # UUID-list and short service-data frames must not classify as Remote ID.
 assert '{0xFFFA,' not in uuid_table
