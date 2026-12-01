@@ -188,6 +188,8 @@ bool uiSettingsTapPinnedOk(int x, int y, int screenW, int screenH);
 // just the screen dimensions) since row height now depends on actual
 // font metrics -- same reasoning as ui_rawscan.cpp's uiRawScanRowAt().
 SettingsRow uiSettingsHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH);
+// TIME ZONE: -1 for a tap on (or left of) its "<", +1 for its ">" and beyond.
+int8_t uiSettingsTimeZoneStepForTap(TFT_eSPI& t, int x, int screenW, int screenH);
 // The stepper rows (BRIGHT, VOLUME) carry a real - and + button each. For a
 // tap that uiSettingsHitTest put on one of those rows: -1 on the minus, +1
 // on the plus, 0 anywhere else on the row -- which does nothing, so a thumb

@@ -11684,8 +11684,9 @@ void loop() {
                         case SettingsRow::BACKGROUND_LOCK: Settings::toggleBackgroundLocked(); break;
                         case SettingsRow::UPDATE_CHECK:    Settings::toggleUpdateCheck();     break;
                         case SettingsRow::TIME_ZONE:
-                            // Left half back, right half forward -- see the row's label.
-                            Settings::stepTimeZone(gestureStartX < tft.width() / 2 ? -1 : 1);
+                            // "<" back, ">" forward: split between the arrows themselves.
+                            Settings::stepTimeZone(uiSettingsTimeZoneStepForTap(*canvas, gestureStartX,
+                                                                                tft.width(), tft.height()));
                             Settings::markTimeZoneChosen();
                             break;
                         case SettingsRow::INVERT:

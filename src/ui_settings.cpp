@@ -1257,6 +1257,23 @@ static void drawRow(TFT_eSPI& t, int w, int y, int hgt, const char* label,
     t.setTextFont(1);
 }
 
+// TIME ZONE's "ZONE <  >" is drawn left-aligned, so both arrows sit in the
+// left half of the row and the old half-screen split sent a tap on ">" back
+// a zone (fork fix). Split between the two arrows instead, measured in the
+// face drawRow() uses; anything right of that, the zone name included, is
+// forward.
+int8_t uiSettingsTimeZoneStepForTap(TFT_eSPI& t, int x, int screenW, int screenH) {
+    const char* label = "ZONE <  >";
+    const char* value = Settings::timeZoneName();
+    Theme::menuFontOn(t, screenH > screenW);
+    while (t.textWidth(label) + (value ? t.textWidth(value) + 8 : 0) > screenW - 8 - 18
+           && Theme::menuFontSmaller(t)) {}
+    const int split = 8 + t.textWidth("ZONE < ") + t.textWidth(" ") / 2;
+    t.setTextFont(1);
+    t.setTextSize(1);
+    return x < split ? -1 : 1;
+}
+
 // ---- the stepper rows ---------------------------------------------------------
 // BRIGHT and VOLUME: a percent between a real - and a real + button, at the
 // row's right-hand end where a value sits. BRIGHT used to be "BRIGHT -  +"

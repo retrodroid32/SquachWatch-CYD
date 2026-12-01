@@ -97,7 +97,7 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | CYD GNSS receiver | upstream (`CYD_GPS`); fork's UBX NAV-SAT decoding todo |
 | GPS fix icon next to SD; Wi-Fi/SD/GPS icon toggles | todo |
 | Diagnostics: GNSS page, scroll and paging | todo |
-| Status light: seven brightness levels | todo (check upstream) |
+| Status light: seven brightness levels | upstream |
 
 ## Detection
 | Item | Status |
@@ -118,7 +118,7 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 |---|---|
 | Privacy mode | upstream; fork's extra masked places todo |
 | Measured name fitting (`ui_fit`) | module done; remaining screens todo |
-| Pet throw streak (rolling minute), jail-ball, grab cancel fixes | todo (check upstream SHAGGY) |
-| Speech bubbles clear of status icons | todo |
-| Time zone row arrows both ways | todo (check upstream) |
+| Pet throw streak (rolling minute), jail-ball, grab cancel fixes | upstream (its own STRIPES/jail version) |
+| Speech bubbles clear of status icons | done (upstream moved Squachy's bubbles itself; the red message bubble fixed) |
+| Time zone row arrows both ways | done (upstream still had the bug) |
 | December, info card, terminal feed, costumes | upstream |
