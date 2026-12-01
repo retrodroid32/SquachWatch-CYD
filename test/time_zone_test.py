@@ -94,4 +94,14 @@ for iana, want in examples.items():
     got = browser_zone(iana)
     assert got == want, f"{iana}: expected {want}, got {got}"
 
-print("PASS: 39 zones, legacy IDs, west-to-east navigation, 14 browser IANA mappings")
+# SET TIME & ZONE: ZONE must go first, or the board's "[clock] set to" reply
+# is printed in the old zone (UTC on a fresh install) and the page shows a
+# time hours off. The page cuts the [zone] reply at "(", so no zone name may
+# contain one.
+flasher = (Path(__file__).resolve().parents[1] / "web-flasher" / "index.html").read_text(encoding="utf-8")
+send = re.search(r"var lines = '\\n(\w+) [^;]*?'\\n(\w+) ", flasher)
+assert send, "SET TIME & ZONE send line not found"
+assert send.groups() == ("ZONE", "TIME"), f"flasher sends {send.groups()}; ZONE must precede TIME"
+assert not any("(" in name for name, _ in zones), "a zone name contains '('"
+
+print("PASS: 39 zones, legacy IDs, west-to-east navigation, 14 browser IANA mappings, ZONE before TIME")
