@@ -36,7 +36,7 @@ static bool     s_pageOk   = false;
 
 // The page buffer is shared by both views: DEVICES fills it through the
 // index (one row per device), EVENTS straight from the black box.
-enum class PageKind : uint8_t { NONE = 0, DEVICES, EVENTS };
+enum class PageKind : uint8_t { NONE = 0, DEVICES, EVENTS, CATEGORY };
 static PageKind s_pageKind = PageKind::NONE;
 static LogView  g_view     = LogView::DEVICES;
 static uint16_t s_eventSig = 0;
@@ -85,33 +85,130 @@ static void ensureIndex(const DetectionEngine& eng) {
     invalidatePage();
 }
 
-// ---- the category list ---------------------------------------------------------
-// Only the ring in RAM (the last 64 devices), indexed afresh on each call:
-// 64 compares, no flash reads, no allocation. Live first so what is in range
-// now is at the top; within each half the ring's own newest-first order.
+// ---- the category list (fork extra) -------------------------------------------
+// Every device of the column seen since power on: the RAM ring's rows this
+// boot (live first, then gone quiet), then the black box's records from this
+// boot that are not in the ring, newest first, one row per device. The ring
+// part is indexed afresh on each call (64 compares); the black box part only
+// when the ring or the box changes, at most every 1.5 s, by one walk that
+// stops at the first record from an earlier boot.
 static DetectionType s_cat = DetectionType::UNKNOWN;
-static uint8_t s_catIdx[64];
-static uint8_t s_catN = 0, s_catLive = 0;
+static uint8_t  s_catIdx[64];
+static uint8_t  s_catRingN = 0, s_catLive = 0;
+static uint16_t* s_catBb = nullptr;            // newest-first positions, as at s_catBbKept
+static uint16_t s_catBbN = 0, s_catBbCap = 0, s_catBbKept = 0;
+static uint32_t s_catBbAt = 0, s_catBbSig = 0;
+static bool     s_catBbStale = true;
+static uint16_t s_catN = 0;
+
+// A column's CLR, per type: when, and the since-boot count then.
+static uint32_t s_clearedAt[(uint8_t)DetectionType::COUNT]   = {};
+static uint16_t s_clearedBoot[(uint8_t)DetectionType::COUNT] = {};
+uint32_t uiLogClearedAt(DetectionType t)   { return (uint8_t)t < (uint8_t)DetectionType::COUNT ? s_clearedAt[(uint8_t)t] : 0; }
+uint16_t uiLogClearedBoot(DetectionType t) { return (uint8_t)t < (uint8_t)DetectionType::COUNT ? s_clearedBoot[(uint8_t)t] : 0; }
+void uiLogClearCategory(DetectionType column, const DetectionEngine& eng) {
+    const uint32_t now = millis() ? millis() : 1;
+    for (uint8_t t = 1; t < (uint8_t)DetectionType::COUNT; t++) {
+        if (!uiClearColumnHolds(column, (DetectionType)t)) continue;
+        s_clearedAt[t]   = now;
+        s_clearedBoot[t] = eng.bootTypeCount((DetectionType)t);
+    }
+    s_catBbStale = true;
+    g_scroll = 0;
+}
+// Seen since the column's CLR, if it had one.
+static bool afterClear(const Detection& d) {
+    const uint32_t at = uiLogClearedAt(d.type);
+    return !at || (int32_t)(d.lastSeen - at) > 0;
+}
 
 static bool catLive(const Detection& d, uint32_t now) {
     return d.active && !d.restored && (int32_t)(now - d.lastSeen) <= 60000;
 }
+
+static void buildCategoryBb(const DetectionEngine& eng, const uint32_t* ringKeys, uint8_t ringN) {
+    s_catBbN = 0;
+    s_catBbKept = BlackBox::detectionsKept();
+    s_catBbAt = millis();
+    s_catBbStale = false;
+    if (!BlackBox::ready() || !s_catBbKept) return;
+    if (!s_catBb) {
+        // Room for a busy day; a CYD short of heap gets the ring alone.
+        for (uint16_t cap = 512; cap >= 64 && !s_catBb; cap /= 2) {
+            s_catBb = (uint16_t*)malloc(cap * sizeof(uint16_t));
+            if (s_catBb) s_catBbCap = cap;
+        }
+        if (!s_catBb) return;
+    }
+    uint32_t* seen = (uint32_t*)malloc(s_catBbCap * sizeof(uint32_t));
+    if (!seen) return;
+    const uint16_t boot = BlackBox::bootNumber();
+    static BlackBox::DetRecord chunk[8];
+    bool older = false;
+    for (uint16_t from = 0; from < s_catBbKept && !older && s_catBbN < s_catBbCap; ) {
+        const uint16_t got = BlackBox::readDetections(from, 8, chunk);
+        if (!got) break;
+        for (uint16_t k = 0; k < got && s_catBbN < s_catBbCap; k++) {
+            const BlackBox::DetRecord& r = chunk[k];
+            if (r.boot != boot) { older = true; break; }   // the rest are earlier boots
+            if (r.type >= (uint8_t)DetectionType::COUNT) continue;
+            const DetectionType ty = (DetectionType)r.type;
+            if (!uiClearColumnHolds(s_cat, ty)) continue;
+            const uint32_t at = uiLogClearedAt(ty);
+            if (at && (uint64_t)r.upSec * 1000u <= at) continue;   // before the column's CLR
+            const uint32_t key = LogIndex::key(r.mac, r.type);
+            bool dup = false;
+            for (uint8_t q = 0; q < ringN && !dup; q++) dup = ringKeys[q] == key;
+            for (uint16_t q = 0; q < s_catBbN && !dup; q++) dup = seen[q] == key;
+            if (dup) continue;
+            seen[s_catBbN] = key;
+            s_catBb[s_catBbN++] = (uint16_t)(from + k);
+        }
+        from = (uint16_t)(from + got);
+    }
+    free(seen);
+    (void)eng;
+}
+
 static void buildCategory(const DetectionEngine& eng) {
-    s_catN = s_catLive = 0;
+    s_catRingN = s_catLive = 0;
     const uint8_t n = eng.logCount() > 64 ? 64 : eng.logCount();
     const uint32_t now = millis();
+    uint32_t keys[64];
+    uint8_t keyN = 0;
     for (int pass = 0; pass < 2; pass++)
         for (uint8_t i = 0; i < n; i++) {
             const Detection* d = eng.logAt(i);
-            if (!d || !uiClearColumnHolds(s_cat, d->type)) continue;
+            if (!d || d->restored || !uiClearColumnHolds(s_cat, d->type) || !afterClear(*d)) continue;
             if (catLive(*d, now) != (pass == 0)) continue;
-            s_catIdx[s_catN++] = i;
+            s_catIdx[s_catRingN++] = i;
+            keys[keyN++] = LogIndex::key(d->mac, (uint8_t)d->type);
             if (pass == 0) s_catLive++;
         }
+    // The ring's membership: a new device pushes a row in at the newest end.
+    uint32_t sig = n;
+    for (uint8_t q = 0; q < keyN; q++) sig = sig * 31u + keys[q];
+    const uint16_t kept = BlackBox::detectionsKept();
+    if (kept < s_catBbKept) s_catBbStale = true;                  // a LOG CLR: positions mean nothing
+    if (s_catBbStale || ((sig != s_catBbSig || kept != s_catBbKept) && millis() - s_catBbAt >= 1500)) {
+        s_catBbSig = sig;
+        buildCategoryBb(eng, keys, keyN);
+        invalidatePage();
+    }
+    s_catN = (uint16_t)(s_catRingN + s_catBbN);
 }
+
+static void releaseCategory() {
+    free(s_catBb);
+    s_catBb = nullptr;
+    s_catBbN = s_catBbCap = 0;
+    s_catBbStale = true;
+}
+
 void uiLogSetCategory(DetectionType column) {
     s_cat = column;
     g_scroll = 0;
+    s_catBbStale = true;
 }
 DetectionType uiLogCategory() { return s_cat; }
 const char* uiLogCategoryLabel(DetectionType column) {
@@ -121,6 +218,32 @@ const char* uiLogCategoryLabel(DetectionType column) {
         case DetectionType::HACKER: return "HACKER KIT";
         default:                    return detectionTypeName(column);
     }
+}
+
+// One black box record as a LOG row. Built into one row of its own, because
+// everything downstream -- the drawing, the long press, the confirm panel --
+// speaks Detection.
+static const Detection* rowFromRecord(const BlackBox::DetRecord& r) {
+    static Detection row;
+    memset(&row, 0, sizeof row);
+    memcpy(row.mac, r.mac, 6);
+    row.rssi      = r.rssi;
+    row.channel   = r.channel;
+    row.type      = r.type < (uint8_t)DetectionType::COUNT ? (DetectionType)r.type
+                                                           : DetectionType::UNKNOWN;
+    row.conf      = r.conf <= (uint8_t)Confidence::HIGH_CONF ? (Confidence)r.conf
+                                                             : Confidence::LOW_CONF;
+    row.restored  = 1;
+    row.firstSeen = r.epoch;        // a wall-clock second, not a millis() stamp
+    row.hits      = r.hits ? r.hits : 1;
+    row.prevRssi  = r.rssi;
+    memcpy(row.name, r.name, sizeof row.name);
+    row.name[sizeof row.name - 1] = '\0';
+    // The vendor is a pointer into the signature tables everywhere else, and
+    // the text read back from flash has nowhere to live -- so the row keeps
+    // the name it was given and leaves the vendor empty, which vendorText()
+    // already handles.
+    return &row;
 }
 
 uint16_t uiLogRowCount(const DetectionEngine& eng) {
@@ -134,8 +257,27 @@ const Detection* uiLogRow(const DetectionEngine& eng, int idx) {
     if (s_cat != DetectionType::UNKNOWN) {
         // Built by the uiLogRowCount() that every caller makes first; the
         // ring index is checked again in case it shrank in between.
-        if (idx >= s_catN || s_catIdx[idx] >= eng.logCount()) return nullptr;
-        return eng.logAt(s_catIdx[idx]);
+        if (idx < s_catRingN) {
+            if (s_catIdx[idx] >= eng.logCount()) return nullptr;
+            return eng.logAt(s_catIdx[idx]);
+        }
+        const uint16_t want = (uint16_t)(idx - s_catRingN);
+        if (want >= s_catBbN) return nullptr;
+        // Records added since the walk all landed at the newest end.
+        const uint16_t shift = (uint16_t)(BlackBox::detectionsKept() - s_catBbKept);
+        if (!s_pageOk || s_pageKind != PageKind::CATEGORY ||
+            want < s_pageFrom || want >= (uint16_t)(s_pageFrom + s_pageGot)) {
+            uint16_t at[PAGE];
+            uint8_t n = 0;
+            for (uint16_t r = want; r < s_catBbN && n < PAGE; r++) at[n++] = (uint16_t)(s_catBb[r] + shift);
+            s_pageFrom = want;
+            s_pageGot  = (uint8_t)BlackBox::readDetectionsAt(at, n, s_page);
+            s_pageOk   = s_pageGot > 0;
+            s_pageKind = s_pageOk ? PageKind::CATEGORY : PageKind::NONE;
+            if (!s_pageOk) return nullptr;
+        }
+        if (want >= (uint16_t)(s_pageFrom + s_pageGot)) return nullptr;
+        return rowFromRecord(s_page[want - s_pageFrom]);
     }
     if (idx < (int)eng.logCount()) return eng.logAt((uint8_t)idx);
 
@@ -159,30 +301,7 @@ const Detection* uiLogRow(const DetectionEngine& eng, int idx) {
         if (!s_pageOk) return nullptr;
     }
     if (want >= (uint16_t)(s_pageFrom + s_pageGot)) return nullptr;
-    const BlackBox::DetRecord& r = s_page[want - s_pageFrom];
-
-    // Built into one row of its own, because everything downstream -- the
-    // drawing, the long press, the confirm panel -- speaks Detection.
-    static Detection row;
-    memset(&row, 0, sizeof row);
-    memcpy(row.mac, r.mac, 6);
-    row.rssi      = r.rssi;
-    row.channel   = r.channel;
-    row.type      = r.type < (uint8_t)DetectionType::COUNT ? (DetectionType)r.type
-                                                           : DetectionType::UNKNOWN;
-    row.conf      = r.conf <= (uint8_t)Confidence::HIGH_CONF ? (Confidence)r.conf
-                                                             : Confidence::LOW_CONF;
-    row.restored  = 1;
-    row.firstSeen = r.epoch;        // a wall-clock second, not a millis() stamp
-    row.hits      = r.hits ? r.hits : 1;
-    row.prevRssi  = r.rssi;
-    memcpy(row.name, r.name, sizeof row.name);
-    row.name[sizeof row.name - 1] = '\0';
-    // The vendor is a pointer into the signature tables everywhere else, and
-    // the text read back from flash has nowhere to live -- so the row keeps
-    // the name it was given and leaves the vendor empty, which vendorText()
-    // already handles.
-    return &row;
+    return rowFromRecord(s_page[want - s_pageFrom]);
 }
 
 // ---- EVENTS: the black box's records as they are, newest first --------------
@@ -260,6 +379,7 @@ static void drawRowSparkline(TFT_eSPI& t, const Detection& d, int x, int y, int 
 
 void uiLogLeave() {
     s_cat = DetectionType::UNKNOWN;
+    releaseCategory();
     // The index's position list (up to 4 KB) is only for this screen; it
     // used to stay allocated from the first LOG visit until a restart.
     if (LogIndex::filtering()) LogIndex::release();
@@ -560,7 +680,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         t.setCursor((w - tw) / 2, 4);
         t.print(line);
     }
-    const Theme::ButtonBarMode footer = s_cat != DetectionType::UNKNOWN ? Theme::ButtonBarMode::BACK_ONLY
+    const Theme::ButtonBarMode footer = s_cat != DetectionType::UNKNOWN ? Theme::ButtonBarMode::BACK_CLR
                                                                         : Theme::ButtonBarMode::LOG;
 
     const bool events = g_view == LogView::EVENTS && tabsShown();

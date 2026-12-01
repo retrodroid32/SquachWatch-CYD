@@ -976,6 +976,12 @@ void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode) {
         drawButton(t, g.x[1], g.y, g.w[1], g.h, "[ BACK ]", highlighted == ButtonId::LOG);
         return;
     }
+    if (mode == ButtonBarMode::BACK_CLR) {
+        t.fillRect(0, g.y - 4, t.width(), t.height() - (g.y - 4), BG);
+        drawButton(t, g.x[1], g.y, g.w[1], g.h, "[ BACK ]", highlighted == ButtonId::LOG);
+        drawButton(t, g.x[2], g.y, g.w[2], g.h, "[ CLR ]",  highlighted == ButtonId::CLR);
+        return;
+    }
     if (mode == ButtonBarMode::SCAN_PICKER) {
         drawButton(t, g.x[0], g.y, g.w[0], g.h, "[ BLE ]",  highlighted == ButtonId::SCAN);
         drawButton(t, g.x[1], g.y, g.w[1], g.h, "[ WIFI ]", highlighted == ButtonId::LOG);

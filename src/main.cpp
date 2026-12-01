@@ -43,6 +43,14 @@
 #else
 #define SQW_PUSH_ROWS() FramePush::lastRows()
 #endif
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(ESP_PLATFORM)
+// The loop task's stack: Arduino's 8 KB is not enough once HUMAN SENSING's
+// VITALS runs its spectrum in loop() on top of the screen code. Freenove and
+// T-Deck reset about two minutes in (interrupt watchdog, PC in
+// _DoubleExceptionVector: a stack overflow). 16 KB on the S3s, which have the
+// RAM; the sensing stat line prints how much is never used.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+#endif
 #if defined(SENSE_CYD_APP)
 // HUMAN SENSING: WiFi motion sensing on the CYD's own radio (include/sense_cyd.h).
 #include "sense_store.h"
@@ -11368,9 +11376,20 @@ void loop() {
                     // the first tap asks and a second within 3 s erases.
                     static uint32_t clrArmedAt = 0;
                     if (uiLogCategory() != DetectionType::UNKNOWN) {
-                        // The category list: BACK is its only button, and a
-                        // short tap on a row opens that device's card.
+                        // The category list: BACK, CLR (asks first, like the
+                        // LOG's), and a short tap on a row opens that device's card.
+                        static uint32_t catClrArmedAt = 0;
                         if (b == ButtonId::LOG) enterClear();
+                        else if (b == ButtonId::CLR) {
+                            if (catClrArmedAt && now - catClrArmedAt <= 3000) {
+                                catClrArmedAt = 0;
+                                uiLogClearCategory(uiLogCategory(), engine);
+                                Theme::showToast("LIST CLEARED", "Starting fresh", Theme::GREEN, 2000);
+                            } else {
+                                catClrArmedAt = now;
+                                Theme::showToast("CLEAR THIS LIST?", "CLR again to clear", Theme::RED, 3000);
+                            }
+                        }
                         else if (b == ButtonId::NONE) {
                             const int row = uiLogRowAt(*canvas, gestureStartX, gestureStartY, tft.width(), tft.height());
                             const Detection* d = row >= 0 ? uiLogRow(engine, row) : nullptr;

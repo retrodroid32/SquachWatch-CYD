@@ -1,5 +1,6 @@
 // SquachWatch-CYD — clear (idle) screen implementation
 #include "ui_clear.h"
+#include "ui_log.h"     // a category CLR restarts its pill (fork extra)
 #if SQUACH_LORA && defined(TDECK_PLUS)
 #include "ui_lorachat.h"   // the LORA n NEW pill: the tiles drop under it while it is up
 #endif
@@ -3294,38 +3295,35 @@ bool uiClearColumnHolds(DetectionType column, DetectionType d) {
 static uint16_t counterBoot(const DetectionEngine& eng, DetectionType column) {
     uint32_t n = 0;
     for (uint8_t d = 1; d < (uint8_t)DetectionType::COUNT; d++)
-        if (uiClearColumnHolds(column, (DetectionType)d)) n += eng.bootTypeCount((DetectionType)d);
+        if (uiClearColumnHolds(column, (DetectionType)d)) {
+            const uint16_t all = eng.bootTypeCount((DetectionType)d), base = uiLogClearedBoot((DetectionType)d);
+            n += all > base ? all - base : 0;   // since its category CLR, if any
+        }
     return n > 0xFFFF ? 0xFFFF : (uint16_t)n;
 }
 
-static uint16_t counterCount(const DetectionEngine& eng, DetectionType t) {
-    uint16_t n = eng.countByType(t);
-    if (t == DetectionType::AIRTAG && beaconFolded()) n += eng.countByType(DetectionType::IBEACON);
-    if (t == DetectionType::AIRTAG) {
-        n += eng.countByType(DetectionType::GOOGLE_TAG)
-           + eng.countByType(DetectionType::TILE)
-           + eng.countByType(DetectionType::SAMSUNG_TAG);
-    }
-    // A Ring doorbell is a camera, and on a row this tight that is the
-    // level the column needs to work at. It keeps its own type, colour,
-    // icon and name everywhere else -- the LOG still says RING -- and the
-    // column it gives up is what makes room for beacons below.
-    if (t == DetectionType::CAMERA) {
-        n += eng.countByType(DetectionType::RING);
-        // A smart speaker is a microphone in the room, which is the question
-        // the CAM column answers in a hotel: what in here is recording?
-        n += eng.countByType(DetectionType::LISTENER);
-    }
-    // EVILTWIN folds into HACKER the same way, and for a better reason than
-    // saving a column: a rogue AP is not a category of hardware, it is a
-    // thing pentest hardware DOES. A Pineapple running PineAP karma is an
-    // evil twin -- the same box, seen by its behaviour instead of by its
-    // signature. Counting them apart would split one device across two
-    // columns and read as two problems.
-    if (t == DetectionType::HACKER) {
-        n += eng.countByType(DetectionType::EVILTWIN);
+// Live devices of one type: the engine's own count, or -- once its category
+// list's CLR has been used -- only those heard since (fork extra).
+static uint16_t liveOf(const DetectionEngine& eng, DetectionType d) {
+    const uint32_t at = uiLogClearedAt(d);
+    if (!at) return eng.countByType(d);
+    uint16_t n = 0;
+    for (uint8_t i = 0; i < eng.logCount(); i++) {
+        const Detection* r = eng.logAt(i);
+        if (r && r->type == d && r->active && !r->restored && (int32_t)(r->lastSeen - at) > 0) n++;
     }
     return n;
+}
+
+// A column's live count, its folded types included (uiClearColumnHolds): a
+// Ring doorbell and a smart speaker count as CAM, Tile/SmartTag/Find Hub tags
+// (and beacons, when folded) as TRACKER, an evil twin as HACK -- one device
+// is never split across two columns.
+static uint16_t counterCount(const DetectionEngine& eng, DetectionType t) {
+    uint32_t n = 0;
+    for (uint8_t d = 1; d < (uint8_t)DetectionType::COUNT; d++)
+        if (uiClearColumnHolds(t, (DetectionType)d)) n += liveOf(eng, (DetectionType)d);
+    return n > 0xFFFF ? 0xFFFF : (uint16_t)n;
 }
 
 // A counter tile drawn as a Windows XP taskbar button: a rounded box with a
