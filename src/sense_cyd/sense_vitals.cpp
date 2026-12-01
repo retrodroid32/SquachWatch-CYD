@@ -3,6 +3,7 @@
 #include "sense_vitals.h"
 #if SENSE_RICH
 #include "sense_store.h"
+#include "heap_probe.h"
 #include <Arduino.h>
 #include <math.h>
 #include <string.h>
@@ -86,7 +87,14 @@ bool ready() {
     s_mot = (uint8_t*)bigAlloc(HN); s_wf = (uint8_t(*)[BINS])bigAlloc((size_t)ROWS * BINS);
     s_re = (float*)bigAlloc(sizeof(float) * NFFT); s_im = (float*)bigAlloc(sizeof(float) * NFFT); s_mag = (float*)bigAlloc(sizeof(float) * NFFT / 2);
     s_scr = (float*)bigAlloc(sizeof(float) * 1200);
-    if (s_d && s_br && s_hb && s_mot && s_wf && s_re && s_im && s_mag && s_scr) return true;
+    if (s_d && s_br && s_hb && s_mot && s_wf && s_re && s_im && s_mag && s_scr) {
+        HeapProbe::noteAlloc("vitals d", s_d, sizeof(float) * HN); HeapProbe::noteAlloc("vitals br", s_br, sizeof(float) * HN);
+        HeapProbe::noteAlloc("vitals hb", s_hb, sizeof(float) * HN); HeapProbe::noteAlloc("vitals mot", s_mot, HN);
+        HeapProbe::noteAlloc("vitals waterfall", s_wf, (unsigned)ROWS * BINS); HeapProbe::noteAlloc("vitals fft re", s_re, sizeof(float) * NFFT);
+        HeapProbe::noteAlloc("vitals fft im", s_im, sizeof(float) * NFFT); HeapProbe::noteAlloc("vitals mag", s_mag, sizeof(float) * NFFT / 2);
+        HeapProbe::noteAlloc("vitals scratch", s_scr, sizeof(float) * 1200);
+        return true;
+    }
     end();
     return false;
 }
@@ -331,7 +339,7 @@ void update(uint32_t now) {
     // flickered on the bench, 2026-11-17).
     s_m.live = s_frameAt && (int32_t)(now - s_frameAt) < 1500;
     s_m.rate = SenseStore::fresh(now) ? SenseStore::last().rate : 0;
-    if (s_any) { s_any = false; metricsStep(); }
+    if (s_any) { s_any = false; metricsStep(); HeapProbe::at("vitals: after metricsStep"); }
     // One console line every 10 s while VITALS is up, for a bench log.
     static uint32_t statAt = 0;
     if (s_d && now - statAt >= 10000) {
