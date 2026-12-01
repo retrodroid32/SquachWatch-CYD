@@ -313,5 +313,32 @@ int main() {
     ck("Sonos model may lack a microphone, confidence stays medium",
        conf == Confidence::MED_CONF);
 
+    suite("v1.51.1 fleet routers are not body cameras");
+    const uint8_t fleet[][3] = {
+        {0x00,0x30,0x44}, {0x00,0xE0,0x1C},
+        {0x00,0xA0,0xD5}, {0x28,0xA3,0x31}, {0x50,0x13,0x9D},
+        {0x64,0xCE,0x6E}, {0x84,0xDB,0x2F}, {0xCC,0x93,0x4A}
+    };
+    for (const auto& oui : fleet) {
+        for (uint8_t nibble = 0; nibble < 16; ++nibble) {
+            char label[96];
+            snprintf(label, sizeof(label), "fleet %02X:%02X:%02X/%X is unknown",
+                     oui[0], oui[1], oui[2], nibble);
+            ck(label, lookup4(oui[0], oui[1], oui[2], uint8_t(nibble << 4),
+                              &conf) == DetectionType::UNKNOWN);
+        }
+    }
+    ck("genuine Axon OUI stays HIGH",
+       lookup(0x00, 0x25, 0xDF, &conf) == DetectionType::AXON &&
+       conf == Confidence::HIGH_CONF);
+    ck("WatchGuard stays AXON", lookup(0x00, 0x1D, 0x96, &conf) == DetectionType::AXON);
+    ck("Digital Ally stays AXON", lookup(0x00, 0x23, 0xBD, &conf) == DetectionType::AXON);
+    ck("AB2 pairing stays AXON", lookupSsid("AB2-1234") == DetectionType::AXON);
+    ck("AB3 pairing stays AXON", lookupSsid("AB3-1234") == DetectionType::AXON);
+    ck("AB4 pairing stays AXON", lookupSsid("AB4-1234") == DetectionType::AXON);
+    ck("ordinary fleet SSID is unknown", lookupSsid("Cradlepoint") == DetectionType::UNKNOWN);
+    ck("ordinary AirLink SSID is unknown", lookupSsid("AirLink") == DetectionType::UNKNOWN);
+    ck("Sonos BLE service stays LISTENER", lookupUuid(0xFE07) == DetectionType::LISTENER);
+
     return report();
 }

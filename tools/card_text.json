@@ -311,13 +311,6 @@
     },
     {
       "type": "AXON",
-      "title": "FLEET ROUTER",
-      "head": "A vehicle's WiFi router.",
-      "why": "A RUGGED FLEET ROUTER",
-      "tip": "Patrol cars use them, and so do buses and trucks."
-    },
-    {
-      "type": "AXON",
       "title": "AXON SIGNAL",
       "head": "A body-cam trigger sensor.",
       "why": "AXON SIGNAL BLUETOOTH",

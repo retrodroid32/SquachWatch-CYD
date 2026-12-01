@@ -61,7 +61,6 @@ static const CardPage CARD_PAGES[] = {
     { "AXON NETWORK", "Police field equipment.", "AN AXON- NETWORK NAME", "A camera, a charging dock or a car system is nearby." },
     { "AXON TASER", "An Axon body cam or TASER.", "REGISTERED TO AXON", "Police gear is nearby." },
     { "AXON BODYCAM", "Maybe an Axon body camera.", "LISTED BY OTHER DETECTORS", "A lead, not proof." },
-    { "FLEET ROUTER", "A vehicle's WiFi router.", "A RUGGED FLEET ROUTER", "Patrol cars use them, and so do buses and trucks." },
     { "AXON SIGNAL", "A body-cam trigger sensor.", "AXON SIGNAL BLUETOOTH", "It tells nearby body cams to start recording." },
     { "AXON BODY CAM", "An Axon body camera.", "ITS BWCDEVICE TAG", "If a camera is recording here, it is this." },
     { "BODYWORN", "A body-cam start button.", "ITS BLUETOOTH NAME", "An officer's camera is nearby." },

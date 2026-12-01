@@ -1,2 +1,2 @@
-R16.1.23-UPSTREAM-INFO-CARD
-R16.1.22 plus PR #276: MORE INFO is now the one-time primer, then upstream's info card on every board (banner + SURE/LIKELY/MAYBE pill, headline, WHY from this sighting's evidence, paged description, TIP, SEEN/PLACES/FIRST/FOLLOWING tiles; dashes where trail history is compiled out). The old EVIDENCE and TRAIL panels are removed. Classic 4 MB boards use per-type card lines; Freenove 3.2 now builds with real LTO (classic_lto_link.py), 83,536 B free. PR Build #1256 passed. LAB builds are not OTA-signed: USB / web flasher only. Request full matched LAB firmware.
+R16.1.24-V1511-DETECTION-PARITY
+R16.1.23 plus upstream v1.51.1 fleet router correction: remove eight misleading AXON OUIs, obsolete fleet router device card and simulator profile. Preserve all other signatures, existing Sonos BLE labels, and prior LAB changes. Native regression tests cover all retired prefixes and genuine AXON signatures. Request full matched LAB firmware.

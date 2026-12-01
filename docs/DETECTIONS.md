@@ -108,6 +108,13 @@ Taser International) and `E4:05:40` (modern Axon) OUIs.
 the camera in pairing mode). **Medium** for the OUI match (depends
 on the camera being powered on and transmitting).
 
+**v1.51.1 correction (2026-11-30):** Cradlepoint (00:30:44,
+00:E0:1C) and Sierra Wireless AirLink (00:A0:D5, 28:A3:31, 50:13:9D,
+64:CE:6E, 84:DB:2F, CC:93:4A) router OUIs are no longer AXON
+signatures. These general-purpose fleet routers are not evidence of a
+body camera. The upstream change is commit 56aa7e1d5633d3018c06c759429c16180a498c37.
+Existing genuine Axon, WatchGuard and Digital Ally signatures remain.
+
 ---
 
 ## Camera glasses — `META` (shown as `GLASS`) — **Medium confidence**

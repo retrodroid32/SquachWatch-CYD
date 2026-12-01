@@ -109,7 +109,6 @@ inline const SimDetectionProfile kSimProfiles[] = {
     { DetectionType::AXON,        {0x02,0xBA,0x02}, "BodyWorn",     "", -70, false, "BodyWorn device" },
     { DetectionType::FLOCK,       {0x02,0xF1,0x23}, "Flock-Cam",     "", -68, true, "Flock Camera SSID" },
     // Upstream v1.50 families, reproducible simulator selectors for MORE INFO.
-    { DetectionType::AXON,        {0x00,0x30,0x44}, "Cradlepoint",   "", -72, true,  "Fleet router" },
     { DetectionType::AXON,        {0x00,0x1D,0x96}, "WatchGuard",    "", -71, true,  "WatchGuard camera" },
     { DetectionType::AXON,        {0x00,0x23,0xBD}, "DigitalAlly",   "", -71, true,  "Digital Ally camera" },
     { DetectionType::CAMERA,      {0xD4,0x2D,0xC5}, "i-PRO",         "", -66, true,  "i-PRO camera" },

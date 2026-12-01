@@ -117,8 +117,6 @@ const Device kDevices[] = {
     { DetectionType::META, "SPECTACLES", "Snap", nullptr,
       "Snap Spectacles: camera glasses from Snapchat's maker that record clips from the wearer's point of view." },
     // v1.50 families
-    { DetectionType::AXON, "FLEET ROUTER", "Cradlepoint|AirLink", nullptr,
-      "A rugged in-vehicle router, the kind that gives a patrol car its own WiFi and links its cameras and laptop to the station. Buses, ambulances and utility trucks carry the same boxes, so it is a hint, graded low." },
     { DetectionType::AXON, "WATCHGUARD", "WatchGuard", nullptr,
       "A radio on WatchGuard Video's block: Motorola's police body cameras and in-car video. Not the firewall company of the same name." },
     { DetectionType::AXON, "DIGITAL ALLY", "DigitalAlly", nullptr,
