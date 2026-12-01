@@ -35,10 +35,19 @@ const uint32_t BASE    = 0x710000;   // the gap after app1; see partitions_ota_8
 const uint32_t BASE    = 0xC20000;   // the free space after coredump; see partitions_ota_16mb.csv (the Tab5 takes the same table)
 #else
 const uint32_t BASE    = 0x3D0000;   // the gap after app1; see partitions_ota.csv
+// A board flashed with this fork's own table (app0 0x1F0000, app1 at
+// 0x200000) has app1 over 0x3D0000, and kept its black box in the 48 KB
+// after it instead -- same records, same header. Used when the usual spot
+// is taken, so such a board keeps its box, and its history (fork extra).
+#define BB_FORK_FALLBACK 1
+const uint32_t FORK_BASE    = 0x3E4000;
+const uint8_t  FORK_SECTORS = 12;
 #endif
 const uint32_t SECTOR  = 4096;
-const uint8_t  SECTORS = 32;
+const uint8_t  SECTORS = 32;                  // the most there can be; see s_size
 const uint32_t SIZE    = SECTORS * SECTOR;
+uint32_t s_base = BASE;                       // where it is on this board, and how big
+uint32_t s_size = SIZE;
 const uint16_t REC     = 64;
 const uint16_t PER     = SECTOR / REC - 1;   // slot 0 is the header: 63 records
 const uint32_t MAGIC   = 0x58425153u;        // "SQBX"
@@ -54,26 +63,26 @@ const uint8_t KIND_BATT  = 4;   // watch only; see BattRecord
 // On the board, the chip. In the emulator, 128 KB of RAM that starts erased.
 #if BB_ON_DEVICE
 bool flashRead(uint32_t off, uint8_t* out, uint32_t n) {
-    return esp_flash_read(esp_flash_default_chip, out, BASE + off, n) == ESP_OK;
+    return esp_flash_read(esp_flash_default_chip, out, s_base + off, n) == ESP_OK;
 }
 bool flashWrite(uint32_t off, const uint8_t* in, uint32_t n) {
-    return esp_flash_write(esp_flash_default_chip, in, BASE + off, n) == ESP_OK;
+    return esp_flash_write(esp_flash_default_chip, in, s_base + off, n) == ESP_OK;
 }
 bool flashErase(uint32_t off, uint32_t n) {
-    return esp_flash_erase_region(esp_flash_default_chip, BASE + off, n) == ESP_OK;
+    return esp_flash_erase_region(esp_flash_default_chip, s_base + off, n) == ESP_OK;
 }
 // Ours only while nothing in the partition table claims any of it and the
 // chip reaches past it. A table that grows the app slots into this space
 // turns the black box off rather than letting it write over firmware.
-bool regionFree() {
+bool regionFreeAt(uint32_t base, uint32_t size) {
     uint32_t chip = 0;
-    if (esp_flash_get_size(esp_flash_default_chip, &chip) != ESP_OK || chip < BASE + SIZE) return false;
+    if (esp_flash_get_size(esp_flash_default_chip, &chip) != ESP_OK || chip < base + size) return false;
     bool clear = true;
     esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, nullptr);
     for (; it; it = esp_partition_next(it)) {
         const esp_partition_t* p = esp_partition_get(it);
         if (p->flash_chip != esp_flash_default_chip) continue;
-        if (p->address < BASE + SIZE && p->address + p->size > BASE) {
+        if (p->address < base + size && p->address + p->size > base) {
             Serial.printf("[blackbox] off: partition %s covers 0x%06lx\n", p->label, (unsigned long)p->address);
             clear = false;
         }
@@ -81,6 +90,7 @@ bool regionFree() {
     esp_partition_iterator_release(it);
     return clear;
 }
+bool regionFree() { return regionFreeAt(s_base, s_size); }
 #else
 uint8_t* s_sim = nullptr;
 uint8_t* simFlash() {
@@ -260,9 +270,26 @@ const char* reasonName(uint8_t r) {
     }
 }
 
+// Settles where the box lives on this board (see FORK_BASE).
+bool place() {
+#if BB_ON_DEVICE && defined(BB_FORK_FALLBACK)
+    if (regionFreeAt(BASE, SIZE)) { s_base = BASE; s_size = SIZE; s_dets.count = 30; return true; }
+    if (regionFreeAt(FORK_BASE, (uint32_t)FORK_SECTORS * SECTOR)) {
+        s_base = FORK_BASE;
+        s_size = (uint32_t)FORK_SECTORS * SECTOR;
+        s_dets.count = FORK_SECTORS - 2;
+        Serial.println("[blackbox] fork partition table: using its 48 KB store at 0x3E4000");
+        return true;
+    }
+    return false;
+#else
+    return regionFree();
+#endif
+}
+
 bool begin() {
     if (s_ready) return true;
-    if (!regionFree()) return false;
+    if (!place()) return false;
     s_boots.scan();
     s_dets.scan();
 #if defined(TWATCH_S3)
@@ -484,8 +511,8 @@ void forEachBoot(bool (*fn)(const BootRecord&, void*), void* ctx) {
 }
 
 void wipe() {
-    if (!regionFree()) return;
-    flashErase(0, SIZE);
+    if (!place()) return;
+    flashErase(0, s_size);
     if (!s_ready) return;
     s_boots.scan();
     s_dets.scan();

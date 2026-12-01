@@ -4,6 +4,9 @@
 // an SD card. It lives in the 128 KB the partition table leaves unassigned
 // between app1 and the core dump (0x3D0000-0x3F0000): no table change, so no
 // board needs a USB reinstall to have it. See partitions_ota.csv.
+// A board still on this fork's own table (app1 at 0x200000, over that
+// space) keeps the box in the fork's 48 KB at 0x3E4000-0x3F0000 instead:
+// the same records, so its history carries over (blackbox.cpp, place()).
 //
 // Two rings of 4 KB sectors, each sector a header and 63 records of 64 bytes:
 //   sectors 0-1   boots: one record a boot, with the crash details when the

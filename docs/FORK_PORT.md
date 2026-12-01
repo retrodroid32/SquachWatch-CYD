@@ -28,7 +28,7 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Mesh invite: first ADD tap, DETECT/MESSAGES prerequisites explained, crypto-vs-phrase failure | done |
 | NVS blob write failures handled (device policies) | done |
 | Bluetooth updates kept on the CYDs | todo |
-| Partition layout check against fork | smallest-slot reserve gate ported; migration still todo: upstream 0x3D0000 BlackBox (128 KiB) conflicts with fork app1 and 0x3E4000 event store (48 KiB); existing boards require backup/migration before USB reflash |
+| Partition layout check against fork | done: smallest-slot gate (their port); the black box uses upstream's 128 KB at 0x3D0000 when free, otherwise the fork table's 48 KB at 0x3E4000 (same records, history kept). Upstream already refused to write where a partition sits. A USB reinstall with upstream's partitions.bin moves the box to 0x3D0000 and starts it empty |
 
 ## Upgrading a board from a fork build
 | Item | Status |
