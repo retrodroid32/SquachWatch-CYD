@@ -5,7 +5,7 @@
 #include "theme.h"
 class SdLog;
 namespace SdBrowser {
-void begin(SdLog&) {}
+bool begin(SdLog&) { return false; }
 void end() {}
 bool reloadMountedCard() { return false; } // emulator has no physical card
 void draw(TFT_eSPI& t, int physicalW, int physicalH) {

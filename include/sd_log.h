@@ -19,6 +19,7 @@ public:
     void browseFault();
     bool browseLock();        // nonblocking: never wait for an SD timeout on UI task
     void browseUnlock();
+    void discardQueuedFile(const char* path); // successful explicit file deletion, browser lock held
     bool rescan();            // request async remount from SD monitor
     bool wipeAllFiles();      // recursive file deletion; keeps FAT intact, double-confirmed
     const char* wipeError() const { return _wipeError; }

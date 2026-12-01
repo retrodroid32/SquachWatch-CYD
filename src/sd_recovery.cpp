@@ -119,6 +119,7 @@ static const char* diagnose(uint8_t* sector) {
 
 
 Result diagnoseAndRepair(uint8_t* sector, uint8_t maxFiles) {
+#if SQW_RETAIN_FAT
     if (SdCardBackend::SHARED_BUS || SQW_SDMMC_BACKEND || !sector)
         return {false,"SD MOUNT FAILED"};
     const char* stage=diagnose(sector);
@@ -136,5 +137,9 @@ Result diagnoseAndRepair(uint8_t* sector, uint8_t maxFiles) {
         return {false,unreg==ESP_OK ? "VFS PATH FREE; SD FAIL" : "VFS PROBE CLEANUP FAIL"};
     }
     return {false,reg==ESP_ERR_NO_MEM ? "SD 1-FILE ALLOC FAILED" : "VFS PROBE ERROR"};
+#else
+    (void)sector; (void)maxFiles;
+    return {false,"SD MOUNT FAILED"};
+#endif
 }
 } // namespace SdRecovery

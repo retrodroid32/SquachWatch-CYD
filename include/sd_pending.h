@@ -42,6 +42,25 @@ public:
         memmove(_data, _data + consumed, _used - consumed);
         _used -= consumed; _rows -= b.rows; return true;
     }
+    // Deleting a file must not resurrect its pre-delete buffered records.
+    // Keep FIFO ordering and every record destined for a different file.
+    uint16_t erase(const char* path) {
+        if (!path) return 0;
+        size_t in = 0, out = 0;
+        uint16_t removed = 0;
+        while (in < _used) {
+            Header h; memcpy(&h, _data + in, sizeof h);
+            const size_t bytes = sizeof h + h.len;
+            if (!strcmp(path, h.path)) ++removed;
+            else {
+                if (in != out) memmove(_data + out, _data + in, bytes);
+                out += bytes;
+            }
+            in += bytes;
+        }
+        _used = out; _rows -= removed;
+        return removed;
+    }
     uint16_t clear() { uint16_t n = _rows; _rows = _used = 0; return n; }
 };
 }

@@ -1838,7 +1838,7 @@ static void enterSdFiles() {
     s_sdFilesLastReady = engine.sd().ready();
     state = AppState::SD_FILES;
     transitionStart = millis();
-    SdBrowser::begin(engine.sd());
+    s_sdFilesNeedsReload = !SdBrowser::begin(engine.sd());
 }
 
 static void enterDiagnostics() {

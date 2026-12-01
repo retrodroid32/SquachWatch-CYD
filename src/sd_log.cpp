@@ -202,7 +202,6 @@ void SdLog::monitorEntry(void* ctx) {
         // RESCAN interrupts the regular 2.5 second delay. It does not
         // call synchronous FAT/SPI APIs on the touchscreen/UI thread.
         const uint32_t signalled = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
-        if (!sector) continue;
         const SemaphoreHandle_t m = static_cast<SemaphoreHandle_t>(self->_ioMutex);
         if (!m || xSemaphoreTake(m, pdMS_TO_TICKS(150)) != pdTRUE) continue;
         self->serviceWritesLocked();
@@ -211,6 +210,10 @@ void SdLog::monitorEntry(void* ctx) {
             xSemaphoreGive(m); continue;
         }
         healthAt = healthNow;
+        // A failed presence-buffer allocation must not disable queued writes.
+        // Retry only on the health cadence, not every 50 ms.
+        if (!sector) sector = static_cast<uint8_t*>(malloc(512));
+        if (!sector) { xSemaphoreGive(m); continue; }
         // A file browser can be open while a card is removed/reinserted.
         // Skip raw reads while browsing, but ALWAYS allow an offline remount.
         // The browser borrows the same mutex only around individual I/O.
@@ -345,6 +348,12 @@ void SdLog::browseEnd() {
 bool SdLog::browseLock() {
     const SemaphoreHandle_t m = static_cast<SemaphoreHandle_t>(_ioMutex);
     return !m || xSemaphoreTake(m, 0) == pdTRUE;
+}
+void SdLog::discardQueuedFile(const char* path) {
+    portENTER_CRITICAL(&sdQueueMux);
+    const uint32_t n = _pending.erase(path);
+    portEXIT_CRITICAL(&sdQueueMux);
+    noteDropped(n);
 }
 void SdLog::browseUnlock() {
     const SemaphoreHandle_t m = static_cast<SemaphoreHandle_t>(_ioMutex);
@@ -703,6 +712,19 @@ void SdLog::wipe() {
 void SdLog::tick() {
     // Safe serialized fallback on shared-bus boards and if task allocation fails.
     // No concurrent display/card operations on those boards.
+#if (defined(CYD) && !defined(TWATCH_S3)) || SQW_SDMMC_BACKEND
+    // On the classic boot path the optional worker may be deferred to protect
+    // mesh memory. Retry when the same measured reserve becomes available.
+    static uint32_t workerRetryAt = 0;
+    const uint32_t workerNow = millis();
+    if (!_monitorTask && !SdCardBackend::SHARED_BUS &&
+        workerNow - workerRetryAt >= 10000u) {
+        workerRetryAt = workerNow;
+        if (ESP.getFreeHeap() >= 24000u &&
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= 12000u)
+            startMonitor();
+    }
+#endif
     if (!_monitorTask) {
         // A manual RESCAN on shared SPI is serialized with display/touch,
         // rather than allowing a concurrent monitor to change the bus pins.

@@ -4,7 +4,7 @@
 #include <TFT_eSPI.h>
 class SdLog;
 namespace SdBrowser {
-    void begin(SdLog& sd);
+    bool begin(SdLog& sd);
     void end();
     bool reloadMountedCard(); // clear stale directory/preview and reload root
     // Physical geometry is optional: short CYD28 framebuffer stripes must use

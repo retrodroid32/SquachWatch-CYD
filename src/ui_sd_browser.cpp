@@ -128,13 +128,13 @@ void line(TFT_eSPI& t, int x, int y, const char* s, uint16_t color) {
 bool bottom(int y, int h) { return y >= h - 33; }
 } // namespace
 
-void begin(SdLog& sd) {
+bool begin(SdLog& sd) {
     logger = &sd; sd.browseBegin();
     strcpy(folder, "/");
     offset = 0; preview = askDelete = false; previewShift = 0;
     wipeStage = wipeResult = 0;
     chosen[0] = 0; error = false;
-    list();
+    return list();
 }
 void end() { if (logger) logger->browseEnd(); logger = nullptr; }
 bool reloadMountedCard() {
@@ -281,7 +281,7 @@ bool tap(int x, int y, int w, int h) {
                 CardGuard guard(logger);
                 if (!guard.locked || !logger->ready()) error = true;
                 else if (!SQW_CARD.remove(chosen)) { error = true; logger->browseFault(); }
-                else { preview = false; offset = 0; }
+                else { logger->discardQueuedFile(chosen); preview = false; offset = 0; }
             }
             askDelete = false;
             list();
