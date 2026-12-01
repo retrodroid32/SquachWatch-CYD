@@ -488,13 +488,24 @@ int main() {
         ck("after it, none is", !t.fresh(me, 10) && !t.fresh(me, 11) && !t.fresh(me, 12));
         ck("and the next message is", t.fresh(me, 13));
 
-        // Five senders into four slots: the one heard from longest ago goes.
-        uint8_t m[5][6];
-        for (int i = 0; i < 5; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x10 + i); }
+        // N+1 senders into N slots: the one heard from longest ago goes.
+        constexpr int K = Replay::N + 1;
+        uint8_t m[K][6];
+        for (int i = 0; i < K; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x10 + i); }
         Replay q;
-        for (int i = 0; i < 5; i++) q.record(m[i], 100);
-        ck("the four most recent are remembered", !q.fresh(m[4], 100) && !q.fresh(m[1], 100));
+        for (int i = 0; i < K; i++) q.record(m[i], 100);
+        ck("the N most recent are remembered", !q.fresh(m[K - 1], 100) && !q.fresh(m[1], 100));
         ck("the oldest was dropped, so it is fresh again", q.fresh(m[0], 100));
+
+        // The round-robin replay N=4 allowed: frames recorded from five
+        // squad members, replayed in turn, each pushed the oldest out. With
+        // a slot per roster member, a full squad's worth of senders stays.
+        Replay rr;
+        for (int i = 0; i < 16; i++) rr.record(m[i], 500);
+        bool any = false;
+        for (int round = 0; round < 3; round++)
+            for (int i = 0; i < 16; i++) { if (rr.fresh(m[i], 500)) any = true; rr.record(m[i], 500); }
+        ck("sixteen senders replayed in turn never come back fresh", !any && Replay::N >= 16);
     }
 
     suite("The counter never repeats, even across a crash");
@@ -592,17 +603,29 @@ int main() {
         ck("and the next message from each is fresh", after.fresh(me, 41) && after.fresh(you, 8));
 
         // Which sender goes next must survive the reboot too.
-        uint8_t m[5][6];
-        for (int i = 0; i < 5; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x20 + i); }
+        constexpr int K = Replay::N + 1;
+        uint8_t m[K][6];
+        for (int i = 0; i < K; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x20 + i); }
         Replay q;
-        for (int i = 0; i < 4; i++) q.record(m[i], 100 + i);
+        for (int i = 0; i < Replay::N; i++) q.record(m[i], 100 + i);
         q.record(m[0], 200);                    // heard again: m[1] is now the oldest
         q.save(b);
         Replay q2;
         q2.load(b, sizeof b);
-        q2.record(m[4], 300);                   // a fifth sender takes a slot
+        q2.record(m[K - 1], 300);               // one more sender takes a slot
         ck("after loading, the one heard from longest ago is the one dropped",
-           q2.fresh(m[1], 101) && !q2.fresh(m[0], 200) && !q2.fresh(m[2], 102) && !q2.fresh(m[3], 103));
+           q2.fresh(m[1], 101) && !q2.fresh(m[0], 200) && !q2.fresh(m[2], 102) && !q2.fresh(m[Replay::N - 1], 100 + Replay::N - 1));
+
+        // A board upgraded from the four-sender table keeps what it had.
+        uint8_t old[Replay::LEGACY_BYTES] = { 2 };
+        memcpy(old + 1, me, 6);  old[7]  = 40; old[8]  = old[9]  = old[10] = 0;
+        memcpy(old + 11, you, 6); old[17] = 7;  old[18] = old[19] = old[20] = 0;
+        Replay up;
+        const bool upOk = up.load(old, sizeof old);
+        ck("the old four-sender record still loads", upOk);
+        ck("and its high-water marks still hold", !up.fresh(me, 40) && up.fresh(me, 41) && !up.fresh(you, 7));
+        old[0] = Replay::LEGACY_N + 1;
+        ck("an old record claiming more than four senders does not", !up.load(old, sizeof old));
 
         Replay bad;
         ck("a record of the wrong size loads as empty", !bad.load(b, sizeof b - 1) && bad.fresh(m[0], 0));

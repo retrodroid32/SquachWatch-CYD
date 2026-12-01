@@ -213,6 +213,26 @@ static bool verNewer(const char* a, const char* b) {   // a newer than b
     return false;
 }
 
+// The one place that decides whether an image's version may go in; finish()
+// and the console's OTA TEST both ask it, so the bench answer is the real one.
+// (The test hook used to repeat the rule by hand and had drifted: it said an
+// image with no marker was "accepted" while finish() refused it.)
+//
+// MISSING     no marker: a release older than the marker itself
+// UNREADABLE  a marker that starts like a version but does not read as one
+//             ("1beta", "v1.2"). It compared as "not newer" and went in. On a
+//             board running a real release that is a version nobody can
+//             check, so it is refused. A bench build, whose own version does
+//             not read either, keeps accepting it: it has nothing to compare.
+// OLDER       a real step backwards
+enum class Ver : uint8_t { OK, OLDER, UNREADABLE, MISSING };
+static Ver versionVerdict(bool found, const char* img) {
+    if (!found) return Ver::MISSING;
+    unsigned run[3], v[3];
+    if (verParts(runningVersion(), run) && !verParts(img, v)) return Ver::UNREADABLE;
+    return verNewer(runningVersion(), img) ? Ver::OLDER : Ver::OK;
+}
+
 void noteAvailable(const char* version, const char* who) {
     if (!verNewer(version, runningVersion())) return;
     if (s_avail[0] && !verNewer(version, s_avail)) return;   // already know one as new
@@ -468,14 +488,19 @@ Fail finish() {
     // been fixed. The signature says the file is ours; this says it is not a
     // step backwards. An equal version is allowed, because reinstalling the
     // version you are on is a repair, not an attack.
-    if (s_verFound) {
-        if (verNewer(runningVersion(), s_imgVer)) {
-            Serial.printf("[ota] refused %s: older than %s\n", s_imgVer, runningVersion());
-            abort();
-            return Fail::TOO_OLD;
-        }
-        Serial.printf("[ota] the image says it is %s\n", s_imgVer);
-    } else {
+    switch (versionVerdict(s_verFound, s_imgVer)) {
+    case Ver::OK:
+        Serial.printf("[ota] the image says it is %s\n", s_verFound ? s_imgVer : "(none)");
+        break;
+    case Ver::OLDER:
+        Serial.printf("[ota] refused %s: older than %s\n", s_imgVer, runningVersion());
+        abort();
+        return Fail::TOO_OLD;
+    case Ver::UNREADABLE:
+        Serial.printf("[ota] refused \"%s\": not a version this board can compare with %s\n", s_imgVer, runningVersion());
+        abort();
+        return Fail::TOO_OLD;
+    case Ver::MISSING:
         // No marker that reads: a release from before the marker worked
         // (v1.19.0 and older), so older than anything that runs this code.
         // Taken as one, it was the gap in the rule above -- somebody on the
@@ -565,11 +590,11 @@ const char* testVersionDecision(const char* version) {
     s_verFound  = false;
     s_imgVer[0] = 0;
     scanVersion((const uint8_t*)fake, (size_t)n);
-    const bool older = s_verFound && verNewer(runningVersion(), s_imgVer);
+    static const char* const SAYS[] = { "accepted", "REFUSED, older", "REFUSED, unreadable", "REFUSED, no marker" };
+    const Ver v = versionVerdict(s_verFound, s_imgVer);
     static char out[96];
     snprintf(out, sizeof out, "read \"%s\" from the image, running %s: %s",
-             s_verFound ? s_imgVer : "(none)", runningVersion(),
-             older ? "REFUSED, older" : "accepted");
+             s_verFound ? s_imgVer : "(none)", runningVersion(), SAYS[(uint8_t)v]);
     s_tagMatch  = 0;
     s_verTaking = false;
     s_verFound  = false;

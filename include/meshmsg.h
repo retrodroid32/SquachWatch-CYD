@@ -435,12 +435,20 @@ struct Assembly {
 // Kept across a reboot: meshtalk.cpp writes the table to flash after every
 // message it records. It used to be RAM only, so a frame recorded by somebody
 // else and replayed at a freshly booted receiver was shown once more. What is
-// still true: the table holds four senders, and one pushed out by four newer
-// ones is forgotten, so its old frames count as new again.
+// still true: a sender pushed out of the table by N newer ones is forgotten,
+// so its old frames count as new again. N used to be 4 while a roster holds
+// 16, so anyone who had recorded frames from five members could replay each
+// of them in turn: every replay pushed the oldest out and made it fresh.
+// N now matches the roster (meshtalk.cpp static_asserts that), so a replay
+// needs frames from more distinct senders than a whole squad can list.
 struct Replay {
-    static constexpr uint8_t N = 4;
+    static constexpr uint8_t N = 16;
     // A count, then each live sender, oldest first: address, last counter.
     static constexpr size_t  BYTES = 1 + N * 10;
+    // What flash held when N was 4. load() still reads it, so upgrading a
+    // board does not throw away the high-water marks it already had.
+    static constexpr uint8_t LEGACY_N     = 4;
+    static constexpr size_t  LEGACY_BYTES = 1 + LEGACY_N * 10;
     struct E { uint8_t mac[6]; uint32_t last; uint32_t used; bool live; };
     E        e[N] = {};
     uint32_t stamp = 0;

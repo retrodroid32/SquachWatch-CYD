@@ -29,6 +29,9 @@ bool     s_macSet    = false;
 
 MeshMsg::Counter  s_ctr;
 MeshMsg::Replay   s_replay;
+// Every roster member needs its own replay slot; with fewer, frames recorded
+// from enough members can be replayed round-robin (see MeshMsg::Replay).
+static_assert(MeshMsg::Replay::N >= ROSTER_N, "replay table smaller than the roster");
 MeshMsg::Assembly s_asm;
 
 // What is being broadcast right now, and until when. Thirty seconds is about

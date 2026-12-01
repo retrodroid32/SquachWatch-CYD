@@ -157,23 +157,39 @@ jobs:
 
       - name: Determine version
         id: ver
+        # Dispatch inputs reach the shell as environment variables, never as
+        # text pasted into the script: a label containing $(...) or a quote
+        # must stay a label.
+        env:
+          INPUT_LAB: ${{ inputs.lab }}
+          INPUT_LABEL: ${{ inputs.label }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          if [ "${{ inputs.lab }}" = "true" ]; then
+          if [ "${INPUT_LAB}" = "true" ]; then
             # A manual lab run has no tag -- REF_NAME is the branch. Stamping
             # the manifests "master" would put that in the flasher's version
             # line, so lab builds are stamped with the commit they came from,
             # which is the only thing that identifies one.
-            LABEL="$(echo "${{ inputs.label }}" | tr -cd 'A-Za-z0-9-' | tr 'A-Z' 'a-z')"
+            LABEL="$(printf '%s' "${INPUT_LABEL}" | tr -cd 'A-Za-z0-9-' | tr 'A-Z' 'a-z')"
             if [ -n "$LABEL" ]; then
               echo "version=lab-$LABEL" >> "$GITHUB_OUTPUT"
-              echo "label=${{ inputs.label }}" >> "$GITHUB_OUTPUT"
+              echo "label=$(printf '%s' "${INPUT_LABEL}" | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
             else
               echo "version=lab-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
               echo "label=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
             fi
           else
+            # A BRANCH named like a version (or a manual run on master with
+            # the lab box unticked) has a GITHUB_REF_NAME too. Only a real
+            # v*.*.* tag is a release; anything else would be published and
+            # signed as one.
+            # (A lab-* tag push is a lab build and is let through here.)
+            case "$TAG" in lab-*) ok=1 ;; *) ok=0 ;; esac
+            if [ "${GITHUB_REF_TYPE}" != "tag" ] || { [ "$ok" = 0 ] && ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; }; then
+              echo "::error::A release must run from a v*.*.* tag. Tick 'lab' for a branch build."
+              exit 1
+            fi
             echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           fi
           # Everything downstream keys off this rather than re-testing the
@@ -182,7 +198,7 @@ jobs:
           # dispatch path exists because the github-pages environment only
           # permits deploys from master and v* -- a lab-* tag is rejected
           # before the job starts unless that policy is widened.
-          if [ "${{ inputs.lab }}" = "true" ]; then
+          if [ "${INPUT_LAB}" = "true" ]; then
             echo "is_lab=true" >> "$GITHUB_OUTPUT"
           else
             case "$TAG" in
@@ -453,7 +469,16 @@ jobs:
             cp ".pio/build/$v/firmware.bin" "$v-firmware.bin"
           done
 
+      # LAB builds are never signed. Every production board trusts this key,
+      # so a LAB image signed with it would install over the air on all of
+      # them, including ones on a newer release if its marker read as newer.
+      # Skipping the step keeps the secret from ever reaching those runs.
+      - name: Note that LAB builds are USB-only
+        if: steps.ver.outputs.is_lab == 'true'
+        run: echo "::notice::LAB build is not OTA-signed; flash it over USB or the web flasher."
+
       - name: Sign firmware for Bluetooth updates
+        if: steps.ver.outputs.is_lab != 'true' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
         # Each board checks an update against the public key compiled into
         # include/ota_pubkey.h, over a message that includes its own build
         # name -- see tools/sign_firmware.py. No secret, no signatures: the
