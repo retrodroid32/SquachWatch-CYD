@@ -39,7 +39,8 @@ static const int TOP_MARGIN = 32;
 
 // One scroll position per page, not one shared: see SettingsPage in the header.
 static SettingsPage s_page = SettingsPage::MAIN;
-static int g_scrollFor[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };   // one per SettingsPage
+static int g_scrollFor[SETTINGS_PAGE_COUNT] = { 0 };   // one per SettingsPage (SNOOZES is the tenth)
+static_assert((uint8_t)SettingsPage::SNOOZES < SETTINGS_PAGE_COUNT, "a SettingsPage with no scroll slot");
 #define g_scroll (g_scrollFor[(uint8_t)s_page])
 
 // BACK is pinned along the bottom now. Height of that strip, reserved out of
@@ -108,6 +109,7 @@ static const SettingsRow ALL_ROWS[] = {
     // what it has been told to ignore.
     SettingsRow::MY_ALERTS,
     SettingsRow::IGNORED_DEVICES,
+    SettingsRow::SNOOZE_MANAGER,
 #if defined(SENSE_CYD_APP)
     // Beside what the detector listens for: what the board's radio senses
     // (the detector paused while HUMAN SENSING is up).
@@ -317,7 +319,9 @@ static const uint8_t APPEARANCE_ROWS_N = sizeof(APPEARANCE_ROWS) / sizeof(APPEAR
 // DESK MODE page's is checked against it just below).
 // It used to be the main one, until that list lost its NICKNAME row and
 // the APPEARANCE page outgrew it.
-static const uint8_t LIST_MAX_N = APPEARANCE_ROWS_N > ALL_ROWS_N ? APPEARANCE_ROWS_N : ALL_ROWS_N;
+static const uint8_t LIST_MAX_N0 = APPEARANCE_ROWS_N > ALL_ROWS_N ? APPEARANCE_ROWS_N : ALL_ROWS_N;
+// ...and the SNOOZES page, which lists up to SNOOZE_MAX devices.
+static const uint8_t LIST_MAX_N = LIST_MAX_N0 > IgnoreList::SNOOZE_MAX ? LIST_MAX_N0 : IgnoreList::SNOOZE_MAX;
 static_assert(SYSTEM_ROWS_N <= LIST_MAX_N, "the display list is sized off LIST_MAX_N");
 static_assert(DESK_ROWS_N <= LIST_MAX_N, "the display list is sized off LIST_MAX_N");
 #if defined(TWATCH_S3)
@@ -462,6 +466,9 @@ static RowGroupId groupFor(SettingsRow r) {
         case SettingsRow::ALERT_RULES:
         case SettingsRow::MY_ALERTS:
         case SettingsRow::IGNORED_DEVICES:
+        case SettingsRow::SNOOZE_MANAGER:
+        case SettingsRow::SNOOZE_ENTRY:
+        case SettingsRow::SNOOZE_EMPTY:
 #if defined(SENSE_CYD_APP)
         case SettingsRow::SENSING:
 #endif
@@ -530,9 +537,18 @@ struct DisplayItem {
     bool       isHeader;
     RowGroupId group;
     SettingsRow row;   // only meaningful when !isHeader
+    uint8_t    snoozeIndex;   // SNOOZE_ENTRY only: which snooze
 };
 
 static uint8_t buildDisplayList(DisplayItem* out) {
+    // The SNOOZES page is the live snooze list, rebuilt every frame, so one
+    // that runs out leaves the page on its own.
+    if (s_page == SettingsPage::SNOOZES) {
+        const uint8_t n = IgnoreList::snoozeCount();
+        if (!n) { out[0] = { false, RowGroupId::BEHAVIOR, SettingsRow::SNOOZE_EMPTY, 0 }; return 1; }
+        for (uint8_t i = 0; i < n; i++) out[i] = { false, RowGroupId::BEHAVIOR, SettingsRow::SNOOZE_ENTRY, i };
+        return n;
+    }
     SettingsRow rows[LIST_MAX_N + 2];   // + the two tracking rows
     uint8_t n = 0;
     const SettingsRow* src = ALL_ROWS;
@@ -600,6 +616,7 @@ static uint8_t buildDisplayList(DisplayItem* out) {
         if (!headerless && (!haveLastGroup || g != lastGroup)) {
             out[count].isHeader = true;
             out[count].group = g;
+            out[count].snoozeIndex = 0;
             count++;
             lastGroup = g;
             haveLastGroup = true;
@@ -607,6 +624,7 @@ static uint8_t buildDisplayList(DisplayItem* out) {
         out[count].isHeader = false;
         out[count].group = g;
         out[count].row = rows[i];
+        out[count].snoozeIndex = 0;
         count++;
     }
     return count;
@@ -1415,6 +1433,18 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
                      (unsigned)CATALOGUE_N);
             value = valBuf;
             break;
+        case SettingsRow::SNOOZE_MANAGER:
+            label = "SNOOZED";
+            snprintf(valBuf, valBufN, "%u", (unsigned)IgnoreList::snoozeCount());
+            value = valBuf;
+            break;
+        case SettingsRow::SNOOZE_EMPTY:
+            label = "NOTHING SNOOZED";
+            value = "";
+            break;
+        case SettingsRow::SNOOZE_ENTRY:   // drawn by the list itself
+            label = ""; value = "";
+            break;
         case SettingsRow::ALERT_RULES: {
             label = "ALERT RULES";
             // How many types are not on plain ALERT: log-only or tuned.
@@ -1436,7 +1466,7 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             // itself is shortened for the same reason TYPE FILTER above is
             // -- the full name collides with its own value on the 240px
             // portrait rotation at this row's size-2 text.
-            label = "IGNORED";
+            label = "POLICIES";
             snprintf(valBuf, valBufN, "%u", (unsigned)IgnoreList::count());
             value = valBuf;
             break;
@@ -1896,6 +1926,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
     else if (s_page == SettingsPage::ALERT_CARD) pageTitle = ">> ALERT CARD <<";
     else if (s_page == SettingsPage::WARDRIVE) pageTitle = ">> WARDRIVE <<";
     else if (s_page == SettingsPage::JOURNAL) pageTitle = ">> FIELD JOURNAL <<";
+    else if (s_page == SettingsPage::SNOOZES) pageTitle = ">> SNOOZED DEVICES <<";
     Theme::drawTitleBar(t, pageTitle);
 
     // +6, not +4: four group headers plus the two tracking rows.
@@ -1914,6 +1945,15 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         if (y + itemH > bodyBottom) break;
         if (items[idx].isHeader) {
             drawHeader(t, w, y, itemH, items[idx].group);
+        } else if (items[idx].row == SettingsRow::SNOOZE_ENTRY) {
+            uint8_t mac[6]; uint32_t ms = 0; bool always = false;
+            if (IgnoreList::snoozeInfo(items[idx].snoozeIndex, mac, ms, always)) {
+                char label[24], value[16];
+                Privacy::mac(label, sizeof label, mac);
+                if (always) snprintf(value, sizeof value, "ALWAYS");
+                else        snprintf(value, sizeof value, "%lu MIN", (unsigned long)((ms + 59999UL) / 60000UL));
+                drawRow(t, w, y, itemH, label, value, false, Theme::AMBER, true);
+            }
         } else {
             char valBuf[24];
             const char* label;
@@ -1953,6 +1993,25 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
     // Over the top of everything, so the list is still visible around it and
     // it is obvious which screen you are being asked about.
     drawSettingsConfirm(t, w, h);
+}
+
+int uiSettingsSnoozeIndexAt(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
+    if (s_page != SettingsPage::SNOOZES || x < 0 || x >= screenW) return -1;
+    int top, bodyBottom, rowH, headerH, tallH;
+    computeGeom(t, screenH, top, bodyBottom, rowH, headerH, tallH);
+    DisplayItem items[LIST_MAX_N + 7];
+    const uint8_t n = buildDisplayList(items);
+    { const int m = maxScroll(items, n, top, bodyBottom, rowH, headerH, tallH);
+      if (g_scroll > m) g_scroll = m; }
+    int cy = top;
+    for (int idx = g_scroll; idx < n; idx++) {
+        const int itemH = itemHeight(items[idx], rowH, headerH, tallH);
+        if (cy + itemH > bodyBottom) break;
+        if (y >= cy && y < cy + itemH)
+            return items[idx].row == SettingsRow::SNOOZE_ENTRY ? items[idx].snoozeIndex : -1;
+        cy += itemH;
+    }
+    return -1;
 }
 
 SettingsRow uiSettingsHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH) {

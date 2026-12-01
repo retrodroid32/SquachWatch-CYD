@@ -115,6 +115,9 @@ enum class SettingsRow : uint8_t {
 #endif
     MY_ALERTS,       // MY ALERTS: the owner's own WiFi names to alert on (opens the screen)
     ALERT_RULES,     // ALERT RULES (fork extra): per-type alert rules (opens the screen)
+    SNOOZE_MANAGER,  // SNOOZED DEVICES (fork extra): opens the SNOOZES page
+    SNOOZE_ENTRY,    // one snoozed device on that page; a tap un-snoozes it
+    SNOOZE_EMPTY,    // ...or the line that says there are none
     CRYPTID_GUIDE,   // CRYPTID FIELD GUIDE: who has been found, and equipping Mothman (opens the screen)
     // The WARDRIVE page, on the boards that wardrive. WARDRIVE_PAGE is the
     // row that opens it, showing what WARDRIVE is doing; the page itself has
@@ -151,7 +154,10 @@ void uiSettingsScroll(int delta);     // positive = scroll down
 // Each page keeps its OWN scroll position, so leaving a page and coming back
 // puts you where you were instead of at the top -- the list is long enough
 // that losing your place was the most-felt annoyance on this screen.
-enum class SettingsPage : uint8_t { MAIN = 0, APPEARANCE = 1, SYSTEM = 2, DESK = 3, WATCH = 4, FONTS = 5, ALERT_CARD = 6, WARDRIVE = 7, JOURNAL = 8 };
+// SNOOZES (fork extra): every snoozed device, with its time left; a tap on
+// one ends its snooze.
+enum class SettingsPage : uint8_t { MAIN = 0, APPEARANCE = 1, SYSTEM = 2, DESK = 3, WATCH = 4, FONTS = 5, ALERT_CARD = 6, WARDRIVE = 7, JOURNAL = 8, SNOOZES = 9 };
+constexpr uint8_t SETTINGS_PAGE_COUNT = 10;   // ui_settings.cpp keeps one scroll per page
 // Where UP goes from a page: FONTS sits inside APPEARANCE, the rest inside MAIN.
 SettingsPage uiSettingsParentPage();
 void         uiSettingsOpenPage(SettingsPage p);
@@ -169,6 +175,9 @@ bool        uiSettingsRowIsOff(SettingsRow r);
 // so leaving never means scrolling to find the way out. True when (x,y) is on
 // it -- checked before the row hit test, which cannot see it.
 bool uiSettingsTapPinnedBack(TFT_eSPI& t, int x, int y, int screenW, int screenH);
+// On the SNOOZES page: which snooze (IgnoreList::snoozeInfo index) a tap at
+// (x, y) landed on, or -1.
+int  uiSettingsSnoozeIndexAt(TFT_eSPI& t, int x, int y, int screenW, int screenH);
 // The DESK MODE page's strip has OK on its left half: out of Settings to the
 // desk or the main screen, whichever it was opened from. Check before BACK.
 bool uiSettingsTapPinnedOk(int x, int y, int screenW, int screenH);

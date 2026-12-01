@@ -1792,7 +1792,7 @@ static int stickListId(int x, int y) {
             return r == DetectionType::COUNT ? -1 : (int)r;
         }
         case AppState::IGNORE_LIST: {
-            const uint8_t r = uiIgnoreListHitRemove(*canvas, x, y, w, h);
+            const uint8_t r = uiIgnoreListHitPolicy(*canvas, x, y, w, h);
             return r == 0xFF ? -1 : (int)r;
         }
         case AppState::RAWSCAN: {
@@ -3583,13 +3583,22 @@ static const Detection* freshCatch(uint32_t now) {
 static bool twatchStill();
 #endif
 static bool alertMayInterruptCore(const Detection& d);
+// The confidence a card needs: the type's ALERT RULES MIN CONF (or the global
+// ALERT FILTER). A device on ALWAYS ALERT needs none.
+static bool alertConfOk(const Detection& d) {
+    return IgnoreList::alwaysAlert(d.mac) || d.conf >= Settings::alertMinConfidence(d.type);
+}
 // ALERT RULES (alert_rules.h), around the rest of the gate: LOG ONLY and the
 // cooldown first, the cooldown stamped only when a card really goes up. A
 // device on WATCH skips the rules. (Each type's own MIN
 // CONF is applied by the callers, in place of the global filter.)
 static AlertRules::Cooldown s_alertCooldown;
 static bool alertMayInterrupt(const Detection& d) {
-    const bool exempt = engine.isWatched(d.mac, true) || engine.isWatched(d.mac, false);
+    // ALWAYS ALERT (DEVICE POLICIES) is the strongest per-device ask: past the
+    // rules, the cooldown and AUTO SNOOZE. Only DETECTION FILTER and the lock
+    // screen still stand in its way.
+    const bool exempt = engine.isWatched(d.mac, true) || engine.isWatched(d.mac, false) ||
+                        IgnoreList::alwaysAlert(d.mac);
     const uint32_t now = millis();
     if (!exempt) {
         if (!Settings::alertEnabled(d.type)) return false;
@@ -3603,7 +3612,8 @@ static bool alertMayInterruptCore(const Detection& d) {
 #if SQW_DEVTOOLS
     if (g_devQuiet) return false;   // QUIET on the console: no alert takes the screen
 #endif
-    const bool exempt = engine.isWatched(d.mac, true) || engine.isWatched(d.mac, false);
+    const bool exempt = engine.isWatched(d.mac, true) || engine.isWatched(d.mac, false) ||
+                        IgnoreList::alwaysAlert(d.mac);
 #if defined(TWATCH_S3)
     // TAGS + RINGS: logged, never announced. A day's wear was 50 screen
     // wakes an hour on the drive home, 52 of 83 sightings AirTags from 42
@@ -5297,7 +5307,7 @@ static bool loraPageAlertTick(uint32_t now) {
     if (Squachy::onboardingActive()) return false;
     const Detection* latest = freshCatch(now);
     if (latest &&
-        latest->conf >= Settings::alertMinConfidence(latest->type) && !IgnoreList::silenced(latest->mac) &&
+        alertConfOk(*latest) && !IgnoreList::silenced(latest->mac) &&
         alertMayInterrupt(*latest)) {
         uiAlertSetRedacted(false);
         enterAlert(*latest);
@@ -10101,7 +10111,7 @@ void loop() {
             {
                 const Detection* latest = freshCatch(now);
                 if (latest &&
-                    latest->conf >= Settings::alertMinConfidence(latest->type) && !IgnoreList::silenced(latest->mac) &&
+                    alertConfOk(*latest) && !IgnoreList::silenced(latest->mac) &&
                     alertMayInterrupt(*latest)) {
                     uiAlertSetRedacted(false);
                     enterAlert(*latest);
@@ -10282,7 +10292,7 @@ void loop() {
                     // High and an ESP32 probe request matching a
                     // module-vendor OUI stays in the log without taking over
                     // the screen.
-                    latest->conf >= Settings::alertMinConfidence(latest->type) &&
+                    alertConfOk(*latest) &&
                     // Your own AirTag and your own doorbell are true
                     // positives every single time, and a detector that
                     // shouts about them constantly is one you stop reading.
@@ -10806,7 +10816,7 @@ void loop() {
             // they wait behind it, through the same gates the main screen
             // applies, and the chip says how many.
             if (const Detection* f = freshCatch(now)) {
-                if (f->conf >= Settings::alertMinConfidence(f->type) && !IgnoreList::silenced(f->mac) &&
+                if (alertConfOk(*f) && !IgnoreList::silenced(f->mac) &&
                     alertMayInterrupt(*f))
                     queueCatch(*f);
             }
@@ -11710,6 +11720,21 @@ void loop() {
                         case SettingsRow::IGNORED_DEVICES:  enterIgnoreList(); break;
                         case SettingsRow::MY_ALERTS:        enterMyAlerts(); break;
                         case SettingsRow::ALERT_RULES:      enterAlertRules(); break;
+                        case SettingsRow::SNOOZE_MANAGER:   uiSettingsOpenPage(SettingsPage::SNOOZES); break;
+                        case SettingsRow::SNOOZE_EMPTY:     break;
+                        case SettingsRow::SNOOZE_ENTRY: {
+                            // A copied MAC: un-snoozing compacts the list.
+                            const int index = uiSettingsSnoozeIndexAt(*canvas, gestureStartX, gestureStartY,
+                                                                      tft.width(), tft.height());
+                            uint8_t mac[6]; uint32_t remaining = 0; bool always = false;
+                            if (index >= 0 && IgnoreList::snoozeInfo((uint8_t)index, mac, remaining, always)) {
+                                if (IgnoreList::unsnooze(mac))
+                                    Theme::showToast("UNSNOOZED", "Alerts back on for it", Theme::CYAN);
+                                else
+                                    Theme::showToast("NOT SAVED", "Could not save that", Theme::RED);
+                            }
+                            break;
+                        }
 #if SQUACH_MESH
                         case SettingsRow::SQUACHMESH:
                             // Asked once. After that the row opens the menu
@@ -12390,19 +12415,25 @@ void loop() {
                     break;
                 }
                 if (!ilMoved) {
-                    uint8_t hit = uiIgnoreListHitRemove(*canvas, ilStartX, ilStartY,
+                    uint8_t hit = uiIgnoreListHitPolicy(*canvas, ilStartX, ilStartY,
                                                         tft.width(), tft.height());
                     if (hit != 0xFF) {
                         lastTouch = now;
                         const uint8_t* mac = IgnoreList::macAt(hit);
                         if (mac) {
-                            // Copy first: remove() backfills the hole with
-                            // the last entry, so the pointer it was read
-                            // from stops meaning what it meant.
+                            // Copy first: a change can compact the list and
+                            // move what the pointer was read from.
                             uint8_t tmp[6];
                             memcpy(tmp, mac, 6);
-                            IgnoreList::remove(tmp);
-                            uiIgnoreListScroll(0);   // re-clamp after shrink
+                            const DetectionType ty = IgnoreList::typeAt(hit);
+                            // IGNORE -> TRUSTED -> ALWAYS -> off (NORMAL removes it).
+                            using P = IgnoreList::Policy;
+                            const P cur = IgnoreList::policyAt(hit);
+                            const P next = cur == P::IGNORE ? P::TRUSTED
+                                         : cur == P::TRUSTED ? P::ALWAYS_ALERT : P::NORMAL;
+                            if (!IgnoreList::setPolicy(tmp, ty, next))
+                                Theme::showToast("NOT SAVED", "Storage refused it", Theme::RED);
+                            uiIgnoreListScroll(0);   // re-clamp after a removal
                         }
                     }
                 }
@@ -12597,7 +12628,7 @@ void loop() {
                 const Security::LockAlerts la = Security::lockAlerts();
                 const Detection* latest = freshCatch(now);
                 if (la != Security::LockAlerts::NONE && latest &&
-                    latest->conf >= Settings::alertMinConfidence(latest->type) && !IgnoreList::silenced(latest->mac) &&
+                    alertConfOk(*latest) && !IgnoreList::silenced(latest->mac) &&
                     alertMayInterrupt(*latest)) {
                     uiAlertSetRedacted(la == Security::LockAlerts::TYPE_ONLY);
                     enterAlert(*latest);
@@ -12890,7 +12921,7 @@ void loop() {
             {
                 const Detection* latest = freshCatch(now);
                 if (latest &&
-                    latest->conf >= Settings::alertMinConfidence(latest->type) && !IgnoreList::silenced(latest->mac) &&
+                    alertConfOk(*latest) && !IgnoreList::silenced(latest->mac) &&
                     alertMayInterrupt(*latest)) {
                     lastAlertType = latest->type;
                     if (Settings::deskAlertFull()) {

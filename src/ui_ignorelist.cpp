@@ -8,7 +8,7 @@
 #include <stdio.h>
 
 static const int TOP_MARGIN = 16;
-static const int REMOVE_W   = 74;     // width of the tappable REMOVE zone
+static const int REMOVE_W   = 82;     // width of the tappable policy button
 static int g_scroll = 0;
 
 // Same fixed-height-at-size-2 approach Settings and the detection filter
@@ -59,10 +59,14 @@ static void drawRow(TFT_eSPI& t, int w, int y, int hgt, uint8_t idx) {
     t.print(buf);
     Theme::bodyFontOff(t);
 
-    // REMOVE, drawn as a real button so it reads as the one thing on the
-    // row you can press. Its rect matches uiIgnoreListHitRemove() exactly.
-    const int bw = REMOVE_W - 12, bh = 20;
-    Theme::drawButton(t, w - REMOVE_W + 4, y + (hgt - bh) / 2, bw, bh, "REMOVE", false);
+    // The device's policy, as a button: each tap steps IGNORE -> TRUSTED ->
+    // ALWAYS -> off (the row goes). Its rect matches uiIgnoreListHitPolicy().
+    const IgnoreList::Policy p = IgnoreList::policyAt(idx);
+    const char* pn = p == IgnoreList::Policy::TRUSTED      ? "TRUSTED"
+                   : p == IgnoreList::Policy::ALWAYS_ALERT ? "ALWAYS"
+                   :                                         "IGNORE";
+    const int bw = REMOVE_W - 8, bh = 20;
+    Theme::drawButton(t, w - REMOVE_W + 2, y + (hgt - bh) / 2, bw, bh, pn, p == IgnoreList::Policy::ALWAYS_ALERT);
 
     t.drawFastHLine(4, y + hgt - 1, w - 8, Theme::PURPLE);
 }
@@ -75,8 +79,8 @@ void uiIgnoreListTick(TFT_eSPI& t, uint32_t now) {
     computeGeom(t, h, top, bodyBottom, rowH);
 
     t.fillRect(0, 0, w, h, Theme::BG);
-    Theme::drawTitleBar(t, ">> IGNORED <<");
-    Theme::drawListHeading(t, "IGNORED", Theme::AMBER);
+    Theme::drawTitleBar(t, ">> DEVICE POLICIES <<");
+    Theme::drawListHeading(t, "DEVICES", Theme::AMBER);
     Theme::drawPinnedBack(t, "[ BACK ]");
 
     const uint8_t n = IgnoreList::count();
@@ -85,17 +89,17 @@ void uiIgnoreListTick(TFT_eSPI& t, uint32_t now) {
         // real explanation rather than a blank screen that reads as broken.
         t.setTextSize(Theme::uiMenuTextSize(t));
         t.setTextColor(Theme::WHITE, Theme::BG);
-        const char* m1 = "NOTHING MUTED";
+        const char* m1 = "NO DEVICE POLICIES";
         t.setCursor((w - t.textWidth(m1)) / 2, h / 2 - 26);
         t.print(m1);
         Theme::bodyFontOn(t);
         t.setTextColor(Theme::CYAN, Theme::BG);
 #if defined(SQW_SMALL)
-        const char* m2 = "Pick IGNORE on an alert to mute";
+        const char* m2 = "Pick IGNORE on an alert, then";
 #else
-        const char* m2 = "Tap IGNORE on an alert to mute";
+        const char* m2 = "Tap IGNORE on an alert, then";
 #endif
-        const char* m3 = "a device you own.";
+        const char* m3 = "IGNORE / TRUSTED / ALWAYS here.";
         t.setCursor((w - t.textWidth(m2)) / 2, h / 2 + 2);
         t.print(m2);
         t.setCursor((w - t.textWidth(m3)) / 2, h / 2 + 6 + t.fontHeight());
@@ -127,10 +131,10 @@ void uiIgnoreListTick(TFT_eSPI& t, uint32_t now) {
     }
 }
 
-uint8_t uiIgnoreListHitRemove(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
+uint8_t uiIgnoreListHitPolicy(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
     int top, bodyBottom, rowH;
     computeGeom(t, screenH, top, bodyBottom, rowH);
-    if (x < screenW - REMOVE_W) return 0xFF;      // not in the REMOVE column
+    if (x < screenW - REMOVE_W) return 0xFF;      // not in the policy column
 
     const uint8_t n = IgnoreList::count();
     uiClampScroll(g_scroll, (int)n, bodyBottom - top, rowH);

@@ -26,7 +26,7 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Mesh: forget one peer's replay counter after a confirmed re-pair | todo |
 | Mesh: messages in primary adverts, advert start verified/retried, outfit and nickname broadcast at once | todo |
 | Mesh invite: first ADD tap, DETECT/MESSAGES prerequisites explained, crypto-vs-phrase failure | todo |
-| NVS blob write failures handled (device policies) | todo |
+| NVS blob write failures handled (device policies) | done |
 | Bluetooth updates kept on the CYDs | todo |
 | Partition layout check against the fork's 0x1F0000 dual-OTA | todo |
 
@@ -51,8 +51,8 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | ALERT RULES: min repeats | todo |
 | Category lists from CLEAR's counter tiles | done |
 | CLR on LOG asks first | done |
-| Device policies: TRUSTED and ALWAYS ALERT per device | todo |
-| Timed snoozes with a SNOOZED DEVICES manager (UNSNOOZE per device) | todo |
+| Device policies: TRUSTED and ALWAYS ALERT per device | done |
+| Timed snoozes with a SNOOZED DEVICES manager (UNSNOOZE per device) | done |
 | WATCH button on ordinary alert cards | todo |
 | WATCH roster: several targets, unread marker, long-press actions, return to roster | todo |
 | HUNT roster: several ranked targets, stable taps while RSSI reorders | todo |
