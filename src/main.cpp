@@ -421,6 +421,7 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include "ui_settings.h"
 #include "ui_diagnostics.h"
 #include "ui_hunt.h"
+#include "ui_sd_browser.h"   // SD FILES (fork extra)
 #include "ui_colorcheck.h"
 #include "detection_info.h"
 #include "info_card.h"
@@ -4943,6 +4944,12 @@ static void enterHunt(bool fromList = false) {
     state = AppState::HUNT;
     transitionStart = millis();
     uiHuntInit(*canvas);
+}
+static void enterSdFiles() {
+    state = AppState::SD_FILES;
+    transitionStart = millis();
+    canvas->fillRect(0, 0, tft.width(), tft.height(), Theme::BG);
+    SdBrowser::begin(engine.sd());
 }
 static void enterHuntList() {
     state = AppState::HUNT_LIST;
@@ -11939,6 +11946,9 @@ void loop() {
                         case SettingsRow::CHECK_COLORS: enterColorCheck(true); break;
                         case SettingsRow::DIAGNOSTICS:  enterDiagnostics(); break;
                         case SettingsRow::WIFI_NETWORKS: enterWifiNets(); break;
+                        case SettingsRow::SD_FILES:       enterSdFiles(); break;
+                        case SettingsRow::SHOW_SD_ICON:   Settings::toggleSdIcon(); break;
+                        case SettingsRow::SHOW_WIFI_ICON: Settings::toggleWifiIcon(); break;
                         case SettingsRow::DESK_MODE:    uiSettingsOpenPage(SettingsPage::DESK); break;
                         case SettingsRow::DESK_OPEN:
                             // Settings' BACK from the desk comes back to it;
@@ -13310,6 +13320,25 @@ void loop() {
                     lastTouch = now;
                     engine.deactivateHunt();   // off the gauge; still on the list
                     leaveHunt();
+                }
+            }
+            break;
+        }
+        case AppState::SD_FILES: {
+            // A card that came back while this was up: start again at its root.
+            static bool wasReady = false;
+            const bool readyNow = engine.sd().ready();
+            if (readyNow && !wasReady) SdBrowser::reloadMountedCard();
+            wasReady = readyNow;
+            drawTwoBand([&](TFT_eSPI& t, bool) { SdBrowser::draw(t); Theme::drawToast(t, now); });
+            // Every fresh press, once: a press inside the global debounce
+            // used to be lost for good (the fork's R14 fix).
+            if (touchJustDown && tp.valid) {
+                lastTouch = now;
+                if (SdBrowser::tap(tp.x, tp.y, tft.width(), tft.height())) {
+                    SdBrowser::end();
+                    enterSettings();
+                    uiSettingsOpenPage(SettingsPage::SYSTEM);
                 }
             }
             break;

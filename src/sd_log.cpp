@@ -8,16 +8,17 @@
 #if defined(CYD_GPS)
 #include "gnss.h"
 #endif
-#include <SD.h>
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MEOWKIT)
-// The Freenove S3's slot (and the MeowKit's) is wired for SDMMC, not SPI: every card call in this
-// file goes through CARD, which is SD_MMC there and SD everywhere else. Both
-// are an fs::FS, so open/remove/cardSize read the same either way.
-#include <SD_MMC.h>
-#define CARD SD_MMC
-#else
-#define CARD SD
-#endif
+// The Freenove S3's slot (and the MeowKit's) is wired for SDMMC, not SPI: every
+// card call in this file goes through CARD, which is SD_MMC there and SD
+// everywhere else (sd_card_backend.h). Both are an fs::FS, so open/remove/
+// cardSize read the same either way.
+#include "sd_card_backend.h"
+#define CARD SQW_CARD
+#include "sd_io_policy.h"
+#include "theme.h"        // the title bar's SD icon (fork extra)
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 #include <stdio.h>
 // The Phantoms define CYD (they ARE a CYD) but still need this reference,
 // because their touch shares the display's bus and SdLog::begin() has to hand
@@ -73,17 +74,38 @@ extern TFT_eSPI tft;
 // plus a directory handle while it prunes old days.
 static const uint8_t SD_MAX_FILES = 2;
 
+// This board's slot, if it has one. The T-Watch has none (GPIO19/20 are the
+// S3's USB pins); the CrowPanel's shares GPIO 4/5/6 with the I2S amplifier
+// behind a switch on the board (K1), and the tested unit sits on the
+// amplifier, so no log and no wipe of it here.
+#if defined(TWATCH_S3) || (defined(SQW_SMALL) && !defined(CARDPUTER_ADV)) || defined(CROWPANEL7)
+static const bool HAS_SLOT = false;
+#else
+static const bool HAS_SLOT = true;
+#endif
+
 bool SdLog::begin() {
     if (_ready) return true;
-#if defined(TWATCH_S3) || (defined(SQW_SMALL) && !defined(CARDPUTER_ADV))   // the Cardputer's slot: see below
-    return false;   // no card slot; GPIO19/20 are the S3's USB pins
-#endif
-#if defined(CROWPANEL7)
-    // A slot, but not brought up in this port: it shares GPIO 4/5/6 with the
-    // I2S amplifier behind a switch on the board (K1), and the tested unit
-    // sits on the amplifier. So no log and no wipe of it here.
-    return false;
-#endif
+    if (!HAS_SLOT) return false;
+    if (!_mutex) _mutex = (void*)xSemaphoreCreateMutex();
+    _slot = true;
+    const bool ok = mount();
+    _mountAttempts = _mountAttempts + 1;
+    if (ok) {
+        _everMounted = true;
+        _autoTries = 0;
+        _statusDetail = "MOUNTED";
+        Theme::setSdStatus(Theme::SdStatus::READY);
+    } else {
+        _statusDetail = _everMounted ? "SD REMOVED" : "NO SD CARD";
+        Theme::setSdStatus(Theme::SdStatus::ABSENT);
+    }
+    startMonitor();
+    return ok;
+}
+
+// The board's own mount, as upstream wrote it.
+bool SdLog::mount() {
     // INTERNAL SRAM, not whatever pool happens to have the biggest block in
     // it: what a failed mount runs out of is the driver's own buffers, and
     // those are internal. MALLOC_CAP_8BIT alone also matches PSRAM on the
@@ -235,8 +257,6 @@ void SdLog::logEvent(const Detection& d) {
     if (!_ready) return;
     char line[SdRow::ROW_MAX];
 #if defined(CYD_GPS)
-    // Where the board is now. The queue drains on the loop task within a
-    // frame or two of the detection, so this is where it was seen.
     SdRow::line(line, sizeof(line), d,
                 Clock::trusted() ? Clock::nowEpoch() : 0, millis(),
                 &Gnss::fix(), Gnss::faked(), millis());
@@ -245,56 +265,73 @@ void SdLog::logEvent(const Detection& d) {
                 Clock::trusted() ? Clock::nowEpoch() : 0, millis(),
                 nullptr, false, 0);
 #endif
-    // Straight to the file through the VFS (every board mounts the card at
-    // "/sd"), not through CARD.open(): the Arduino File puts a 4 KB stdio
-    // buffer on the heap at the first write and frees it at close, so every
-    // logged detection needed 4 KB in one piece on a board with ~25 KB of
-    // largest block, while WiFi's receive buffers came and went around it.
-    // The FAT file slot this uses was set aside at mount (SD_MAX_FILES).
+    const size_t n = strlen(line);
+    // Into the buffer; written a batch at a time (fork extra). A buffer
+    // still full because the card is busy drops the row rather than wait.
+    if (_bufLen + n > BUF_CAP) { _dropped++; return; }
+    memcpy(_buf + _bufLen, line, n);
+    _bufLen = (uint16_t)(_bufLen + n);
+    if (_bufLen >= BUF_FLUSH_AT && lockTry(0)) { flushLocked(); unlock(); }
+}
+
+// The buffer onto the card, under the lock. A failed, short or slow write
+// turns logging off (and the icon red) instead of being tried again on every
+// row: a card pulled mid-run stalled each attempt for the SPI timeout.
+bool SdLog::flushLocked() {
+    if (!_ready || !_bufLen || _browsing) return true;
+    if (_filename[0] == '\0') openDaily();
     char path[48];
     snprintf(path, sizeof path, "/sd%s", _filename);
-    // The card shares the panel's SPI bus on the boards that have it there;
-    // on the C5 the push runs in a task, so the write waits for a frame in
-    // flight (a no-op everywhere else).
+    _lastFlush = millis();
+    const uint32_t t0 = millis();
     FramePush::busLock();
     const int fd = ::open(path, O_WRONLY | O_APPEND | O_CREAT, 0644);
-    if (fd < 0) {
-        FramePush::busUnlock();
-#if defined(NM_CYD_C5)
-        // Once, not once per detection: a card that mounts but cannot be
-        // opened for append reads exactly like a card that was logging, and
-        // begin()'s own comment two screens up says that is the thing to
-        // avoid. A write-protected card, a full one, or a filesystem the
-        // driver mounted but cannot write all land here.
-        //
-        // Board-gated ON PURPOSE. It is worth having on every board and costs
-        // ~288 bytes of flash, but this is a board-port PR: no existing board
-        // should change by a byte on account of it. Lift the guard if you want
-        // it everywhere -- see the note in the PR description.
-        static bool said = false;
-        if (!said) {
-            said = true;
-            Serial.printf("[sd] cannot open %s for append: mounted, but nothing is being logged\n",
-                          _filename);
-        }
-#endif
-        return;
+    ssize_t w = 0;
+    if (fd >= 0) {
+        w = ::write(fd, _buf, _bufLen);
+        ::close(fd);
     }
-    const size_t n = strlen(line);
-    const ssize_t w = ::write(fd, line, n);
-    ::close(fd);
     FramePush::busUnlock();
-    (void)w;
+    const SdIoPolicy::Verdict v = SdIoPolicy::evaluate(fd >= 0, _bufLen, w < 0 ? 0 : (size_t)w,
+                                                       (uint32_t)(millis() - t0));
+    _lastIo = millis();
+    if (v != SdIoPolicy::Verdict::OK) {
+        disable(v == SdIoPolicy::Verdict::OPEN_FAILED ? "SD OPEN FAILED"
+              : v == SdIoPolicy::Verdict::SHORT_WRITE ? "SD WRITE FAILED" : "SD TOO SLOW");
+        return false;
+    }
+    _bufLen = 0;
+    return true;
+}
+
+void SdLog::disable(const char* why) {
+    if (!_ready) return;
+    _ready = false;
+    _bufLen = 0;
+    _statusDetail = why;
+    Theme::setSdStatus(Theme::SdStatus::ERROR);
+    Serial.printf("[sd] %s: logging off until the card is back (%lu rows dropped so far)\n",
+                  why, (unsigned long)_dropped);
+}
+
+bool SdLog::lockTry(uint32_t waitMs) {
+    if (!_mutex) return true;
+    return xSemaphoreTake((SemaphoreHandle_t)_mutex, pdMS_TO_TICKS(waitMs)) == pdTRUE;
+}
+void SdLog::unlock() {
+    if (_mutex) xSemaphoreGive((SemaphoreHandle_t)_mutex);
 }
 
 void SdLog::wipe() {
     if (!_ready) return;
+    _bufLen = 0;                // nothing buffered survives a wipe either
+    if (!lockTry(1000)) return;
     FramePush::busLock();
     // Walk the root and remove every file this firmware writes. Names are
     // /squachwatch-YYYYMMDD.log and /squachwatch-nodate.log; matching on the
     // prefix takes every day's file, which is the whole point of a wipe.
     File dir = CARD.open("/");
-    if (!dir) { FramePush::busUnlock(); return; }
+    if (!dir) { FramePush::busUnlock(); unlock(); return; }
     // Collect first, then remove: deleting while iterating openNextFile() is
     // not something the FAT driver promises to survive.
     char victims[16][32];
@@ -314,17 +351,158 @@ void SdLog::wipe() {
     dir.close();
     for (int i = 0; i < n; i++) CARD.remove(victims[i]);
     FramePush::busUnlock();
+    unlock();
     _filename[0] = '\0';       // force a fresh openDaily() on the next event
 }
 
 void SdLog::tick() {
     if (!_ready) return;
     uint32_t now = millis();
-    if (now - _lastFlush > 5000) {
+    if (now - _lastFlush > 2000) {
         _lastFlush = now;
-        // A new file at local midnight, and the moment the clock is first
-        // trusted (nodate to the real date).
         uint32_t day = Clock::trusted() ? Clock::localDay() : 0;
-        if (day != _day || _filename[0] == '\0') openDaily();
+        if (day != _day || _filename[0] == '\0') {
+            if (_bufLen && lockTry(0)) { flushLocked(); unlock(); }   // the old day's rows to the old day's file
+            openDaily();
+        }
+        if (_bufLen && lockTry(0)) { flushLocked(); unlock(); }
     }
+}
+
+// ---- the monitor (fork extra) -----------------------------------------------
+// Its own task, so a remount or a card that stopped answering never holds up
+// the screen. Every two and a half seconds: a mounted card that has been
+// quiet is read once (a raw sector on SPI, the root folder on SDMMC); one
+// that is gone is remounted when RESCAN asks, or on its own every ten
+// seconds for five minutes after it was pulled -- not forever, because a
+// failed mount allocates and frees the whole FAT context each time.
+void SdLog::startMonitor() {
+    if (_task || !_slot) return;
+    TaskHandle_t t = nullptr;
+    if (xTaskCreatePinnedToCore(monitorEntry, "sd_mon", 4096, this, 1, &t, 0) == pdPASS) _task = t;
+    else Serial.println("[sd] no room for the card monitor: a card swap needs a restart");
+}
+
+void SdLog::monitorEntry(void* ctx) {
+    SdLog* self = static_cast<SdLog*>(ctx);
+    static const uint8_t AUTO_TRIES = 30;          // ten seconds apart: five minutes
+    uint32_t lastTry = 0;
+#if !defined(FREENOVE_S3) && !defined(FREENOVE_S3_35) && !defined(MEOWKIT)
+    static uint8_t sector[512];
+#endif
+    for (;;) {
+        const bool woken = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2500)) > 0;
+        if (!self->lockTry(150)) continue;
+        const uint32_t now = millis();
+        if (self->_ready && !self->_browsing && !self->_bufLen && now - self->_lastIo > 2000) {
+            FramePush::busLock();
+#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MEOWKIT)
+            File root = CARD.open("/");
+            const bool ok = root && root.isDirectory();
+            if (root) root.close();
+#else
+            const bool ok = CARD.readRAW(sector, 0);
+#endif
+            FramePush::busUnlock();
+            self->_lastIo = now;
+            if (!ok) self->disable("SD REMOVED");
+        }
+        if (!self->_ready) {
+            const bool asked = woken || self->_rescan;
+            const bool again = self->_everMounted && self->_autoTries < AUTO_TRIES && now - lastTry >= 10000;
+            if (asked || again) {
+                lastTry = now;
+                if (!asked) self->_autoTries++;
+                self->_rescan = false;
+                self->_remounting = true;
+                self->_filename[0] = '\0';
+                FramePush::busLock();   // the panel may share the bus: no frame mid-mount
+                CARD.end();
+                const bool ok = self->mount();
+                FramePush::busUnlock();
+                self->_mountAttempts = self->_mountAttempts + 1;
+                if (ok) {
+                    self->_everMounted = true;
+                    self->_autoTries = 0;
+                    self->_lastIo = millis();
+                    self->_statusDetail = "MOUNTED";
+                    Theme::setSdStatus(Theme::SdStatus::READY);
+                    Serial.println("[sd] card back: logging again");
+                } else {
+                    self->_statusDetail = self->_everMounted ? "SD REMOVED" : "NO SD CARD";
+                    Theme::setSdStatus(Theme::SdStatus::ABSENT);
+                }
+                self->_remounting = false;
+            }
+        }
+        self->unlock();
+    }
+}
+
+// ---- SD FILES ---------------------------------------------------------------
+void SdLog::browseBegin() {
+    // Its rows on the card first, so the file shown is the whole file.
+    if (_bufLen && lockTry(200)) { flushLocked(); unlock(); }
+    _browsing = true;
+}
+void SdLog::browseEnd()    { _browsing = false; }
+bool SdLog::browseLock()   { if (!lockTry(0)) return false; FramePush::busLock(); return true; }
+void SdLog::browseUnlock() { FramePush::busUnlock(); unlock(); }
+void SdLog::browseFault()  { disable("SD READ FAILED"); }
+bool SdLog::rescan() {
+    _rescan = true;
+    if (_task) xTaskNotifyGive((TaskHandle_t)_task);
+    return _task != nullptr;
+}
+
+// Every file and folder, depth first. Not atomic: a failure part way says
+// where it stopped, and what was deleted stays deleted.
+static bool eraseFolder(const char* folder, unsigned depth, uint32_t& files, uint32_t& dirs,
+                        char* failure, size_t failCap) {
+    if (depth >= 12) { snprintf(failure, failCap, "TOO MANY FOLDER LEVELS"); return false; }
+    for (;;) {
+        File parent = CARD.open(folder, FILE_READ);
+        if (!parent || !parent.isDirectory()) {
+            if (parent) parent.close();
+            snprintf(failure, failCap, "CANNOT OPEN FOLDER");
+            return false;
+        }
+        File item = parent.openNextFile();
+        if (!item) { parent.close(); return true; }
+        const char* raw = item.name();
+        const char* base = raw ? strrchr(raw, '/') : nullptr;
+        base = base ? base + 1 : raw;
+        const bool isDir = item.isDirectory();
+        char path[192];
+        const bool safe = base && *base && strcmp(base, ".") != 0 && strcmp(base, "..") != 0 && !strchr(base, '\\');
+        const int n = safe ? snprintf(path, sizeof path, "%s/%s", strcmp(folder, "/") == 0 ? "" : folder, base) : -1;
+        item.close();
+        parent.close();
+        if (!safe || n <= 0 || (size_t)n >= sizeof path) { snprintf(failure, failCap, "INVALID OR LONG NAME"); return false; }
+        if (isDir) {
+            if (!eraseFolder(path, depth + 1, files, dirs, failure, failCap)) return false;
+            if (!CARD.rmdir(path)) { snprintf(failure, failCap, "REMOVE FOLDER FAILED"); return false; }
+            ++dirs;
+        } else {
+            if (!CARD.remove(path)) { snprintf(failure, failCap, "DELETE FILE FAILED"); return false; }
+            ++files;
+        }
+    }
+}
+
+bool SdLog::wipeAllFiles() {
+    if (!lockTry(500)) { snprintf(_wipeError, sizeof _wipeError, "SD BUSY - TRY AGAIN"); return false; }
+    if (!_ready) { unlock(); snprintf(_wipeError, sizeof _wipeError, "NO CARD MOUNTED"); return false; }
+    _bufLen = 0;
+    _filename[0] = '\0';
+    uint32_t files = 0, dirs = 0;
+    char failure[40] = {0};
+    FramePush::busLock();
+    const bool ok = eraseFolder("/", 0, files, dirs, failure, sizeof failure);
+    FramePush::busUnlock();
+    unlock();
+    if (ok) snprintf(_wipeError, sizeof _wipeError, "%lu FILES, %lu FOLDERS", (unsigned long)files, (unsigned long)dirs);
+    else    snprintf(_wipeError, sizeof _wipeError, "%s", failure);
+    Serial.printf("[sd] wipe all: %s\n", _wipeError);
+    return ok;
 }

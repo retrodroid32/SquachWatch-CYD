@@ -532,6 +532,12 @@ namespace Settings {
     // at boot to ask the site for a newer release. Tells, never installs.
     bool        updateCheck();
     void        toggleUpdateCheck();
+    // The title bar's status icons (fork extra): Wi-Fi (the saved network's
+    // last result) and the SD card. Each can be hidden on its own.
+    bool        showWifiIcon();
+    void        toggleWifiIcon();
+    bool        showSdIcon();
+    void        toggleSdIcon();
 
     // TIME ZONE: an index into Clock's zone table, applied at load and on
     // every change. UTC until somebody picks one; timeZoneChosen() says

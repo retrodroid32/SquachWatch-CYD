@@ -147,7 +147,8 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/wardrive_seen.cpp \
             $(SRC)/wardrive_sd.cpp \
             $(SRC)/sd_row.cpp \
-            $(SIM_DIR)/ota_sim.cpp
+            $(SIM_DIR)/ota_sim.cpp \
+            $(SIM_DIR)/sd_browser_sim.cpp
 
 # touch_cal.cpp for the touchcal screen, which runs the real calibration flow
 # with a scripted finger. Only here: the live and web builds already compile it.

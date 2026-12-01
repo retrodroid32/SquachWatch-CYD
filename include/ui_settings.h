@@ -49,6 +49,9 @@ enum class SettingsRow : uint8_t {
     UPDATE_FIRMWARE, // on the SYSTEM page: Bluetooth update, or switch slots
     UPDATE_CHECK,    // on the SYSTEM page: ask the site at boot, over saved WiFi
     WIFI_NETWORKS,   // on the SYSTEM page: the saved networks, up to six
+    SD_FILES,        // on the SYSTEM page: SD FILES (fork extra), boards with a slot
+    SHOW_WIFI_ICON,  // on the SYSTEM page: the title bar's Wi-Fi icon (fork extra)
+    SHOW_SD_ICON,    // on the SYSTEM page: the title bar's SD icon (fork extra)
     STATUS_LIGHT,    // on the APPEARANCE page: opens the RGB LED's screen
     BANTER,          // on the APPEARANCE page: how much he talks when nothing is happening
     TIME_ZONE,       // on the DESK MODE page: which zone the real clock shows

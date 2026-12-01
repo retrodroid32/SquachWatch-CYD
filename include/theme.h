@@ -132,6 +132,15 @@ namespace Theme {
     // and the padlock, whichever are showing right now. The screen width
     // when neither is. The watch's corner clock stands just left of it.
     int  titleBarRightIconsX(int w);
+    // The status icons left of the padlock and rotate button (fork extra):
+    // the SD card, and the saved Wi-Fi's last result. Each shows only where
+    // it means something (a board with a slot; a network saved) and can be
+    // hidden in Settings. Their width, for a screen that centres a row in
+    // the icon band and needs to keep clear of them.
+    enum class SdStatus : uint8_t { NO_SLOT, ABSENT, READY, ERROR };
+    void     setSdStatus(SdStatus s);
+    SdStatus sdStatus();
+    int      titleBarStatusW();
 
     // The chrome every list screen BELOW Settings shares, so they read as
     // one family with it: a small heading at the top in the colour of the

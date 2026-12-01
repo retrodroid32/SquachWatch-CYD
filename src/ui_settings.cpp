@@ -296,6 +296,7 @@ static const SettingsRow SYSTEM_ROWS[] = {
 #if !defined(STICKS3)   // no WiFi password on two buttons: the StickS3 updates over Bluetooth
     SettingsRow::WIFI_NETWORKS,
 #endif
+    SettingsRow::SD_FILES, SettingsRow::SHOW_SD_ICON, SettingsRow::SHOW_WIFI_ICON,
     SettingsRow::RESET_STATS,
 };
 static const uint8_t SYSTEM_ROWS_N = sizeof(SYSTEM_ROWS) / sizeof(SYSTEM_ROWS[0]);
@@ -588,6 +589,12 @@ static uint8_t buildDisplayList(DisplayItem* out) {
         // Not a secret, just impossible: a board without a second app slot or
         // a Bluetooth server has nothing to update into.
         if ((r == SettingsRow::UPDATE_FIRMWARE || r == SettingsRow::UPDATE_CHECK) && !OtaCore::available()) continue;
+        // SD FILES and the SD icon only where there is a slot.
+        if ((r == SettingsRow::SD_FILES || r == SettingsRow::SHOW_SD_ICON) &&
+            Theme::sdStatus() == Theme::SdStatus::NO_SLOT) continue;
+#if defined(STICKS3)
+        if (r == SettingsRow::SHOW_WIFI_ICON) continue;
+#endif
         // TEXT has one size off the large panels (it never grows): no
         // slider, rather than one with a single stop.
         if (r == SettingsRow::FONT_TEXT && !Theme::large()) continue;
@@ -1742,6 +1749,17 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             break;
         case SettingsRow::UPDATE_CHECK:
             label = "UPDATE CHECK"; value = Settings::updateCheck() ? "AT BOOT" : "OFF";
+            break;
+        case SettingsRow::SD_FILES:
+            label = "SD FILES";
+            value = Theme::sdStatus() == Theme::SdStatus::READY ? "OK >"
+                  : Theme::sdStatus() == Theme::SdStatus::ERROR ? "ERROR >" : "NO CARD >";
+            break;
+        case SettingsRow::SHOW_SD_ICON:
+            label = "SD ICON"; value = Settings::showSdIcon() ? "SHOW" : "HIDE";
+            break;
+        case SettingsRow::SHOW_WIFI_ICON:
+            label = "WIFI ICON"; value = Settings::showWifiIcon() ? "SHOW" : "HIDE";
             break;
         case SettingsRow::WIFI_NETWORKS:
             label = "WIFI NETWORKS";

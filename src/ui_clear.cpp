@@ -5690,6 +5690,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
         const int iconMargin = (Theme::TITLE_ICON_W + (Security::enabled() ? 26 : 0) > Theme::TITLE_ICON_W
                                     ? Theme::TITLE_ICON_W + (Security::enabled() ? 26 : 0)
                                     : Theme::TITLE_ICON_W) + 3
+                               + Theme::titleBarStatusW()   // the SD and Wi-Fi icons (fork extra)
 #if defined(CYD_GPS)
                                + (gpsLabelShown() ? gpsLabelW() + 2 : 0)   // the GPS label, left of the icons
 #endif

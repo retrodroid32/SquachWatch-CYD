@@ -21,6 +21,7 @@
 #include "ignore_list.h"
 #include "trail.h"
 #include "blackbox.h"
+#include "theme.h"
 #include <cstring>
 #if defined(CYD_GPS)
 #include "wardrive.h"
@@ -30,11 +31,18 @@
 #endif
 
 // ---- SdLog: no card, ever -------------------------------------------
-bool SdLog::begin() { _ready = false; return false; }
+bool SdLog::begin() { _ready = false; Theme::setSdStatus(Theme::SdStatus::ABSENT); return false; }
 void SdLog::logEvent(const Detection&) {}
 void SdLog::tick() {}
 void SdLog::wipe() {}
 void SdLog::openDaily() {}
+void SdLog::browseBegin() { _browsing = true; }
+void SdLog::browseEnd() { _browsing = false; }
+bool SdLog::browseLock() { return false; }
+void SdLog::browseUnlock() {}
+void SdLog::browseFault() {}
+bool SdLog::rescan() { return false; }
+bool SdLog::wipeAllFiles() { return false; }
 
 // ---- DetectionEngine -------------------------------------------------
 #if SQUACH_MESH
@@ -52,7 +60,7 @@ namespace MeshProbe {
 // sim/meshsim.cpp stands in for the radio underneath it.
 #endif
 
-bool DetectionEngine::init() { return true; }
+bool DetectionEngine::init() { _sd.begin(); return true; }   // no card: the SD icon and SD FILES show that
 // The LOG DUMP console command: no SD log here, so nothing to print.
 void logDump() {}
 #if defined(CYD_GPS)
@@ -156,6 +164,9 @@ __attribute__((weak)) bool    typeEnabled(DetectionType)     { return true; }
 }
 namespace BlackBox {
 __attribute__((weak)) void noteDetection(const Detection&, bool) {}
+}
+namespace Theme {
+__attribute__((weak)) void setSdStatus(SdStatus) {}
 }
 namespace IgnoreList {
 __attribute__((weak)) bool snoozed(const uint8_t*)     { return false; }

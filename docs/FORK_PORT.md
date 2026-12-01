@@ -85,17 +85,17 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 ## SD card
 | Item | Status |
 |---|---|
-| UTC ISO-8601 timestamps when the clock is trusted | todo |
-| Health icon | todo |
-| File browser and viewer, two-confirm wipe-all | todo |
-| Hot-swap: presence monitor, automatic remount, RESCAN | todo |
-| Stop after failed or slow appends; batched writes | todo |
+| UTC ISO-8601 timestamps when the clock is trusted | upstream |
+| Health icon | done |
+| File browser and viewer, two-confirm wipe-all | done |
+| Hot-swap: presence monitor, automatic remount, RESCAN | done (simpler than the fork: no CMD0 probe or kept FAT context; auto-remount for five minutes after a removal, then RESCAN) |
+| Stop after failed or slow appends; batched writes | done |
 
 ## GPS and status
 | Item | Status |
 |---|---|
 | CYD GNSS receiver | upstream (`CYD_GPS`); fork's UBX NAV-SAT decoding todo |
-| GPS fix icon next to SD; Wi-Fi/SD/GPS icon toggles | todo |
+| GPS fix icon next to SD; Wi-Fi/SD/GPS icon toggles | Wi-Fi and SD icons and toggles done; GPS is upstream's own GPS label on CLEAR |
 | Diagnostics: GNSS page, scroll and paging | todo |
 | Status light: seven brightness levels | upstream |
 

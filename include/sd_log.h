@@ -7,6 +7,17 @@
 // the clock is not trusted), type, rssi, mac, channel, vendor, name. A GPS
 // build adds latitude, longitude and accuracy (see sd_row.h).
 // If the card is absent, every call is a silent no-op.
+//
+// Fork extras:
+//  - Rows are gathered in a small RAM buffer and written a batch at a time.
+//  - A failed, short or slow write (sd_io_policy.h) switches logging off
+//    rather than stalling the loop on every row: a card pulled out mid-run
+//    used to cost a timeout per detection.
+//  - A monitor task notices a card going and coming back (and RESCAN), so
+//    a card can be swapped without a restart. It does every remount itself;
+//    the loop never waits on one.
+//  - SD FILES (ui_sd_browser.h) browses the card through the same lock.
+//  - The title bar's SD icon follows all of this (Theme::setSdStatus).
 #pragma once
 #include <Arduino.h>
 #include "state.h"
@@ -21,10 +32,53 @@ public:
     // the phrase and the ignore list live in NVS, but the detection history a
     // wipe must also erase is here. A no-op when no card is mounted.
     void wipe();
+
+    // ---- SD FILES ----
+    // The browser takes the lock around each operation of its own, never for
+    // its whole visit, and never waits for it (a card being remounted would
+    // hang the screen): false means busy, try again.
+    void browseBegin();
+    void browseEnd();
+    bool browseLock();
+    void browseUnlock();
+    void browseFault();        // the browser's own read failed: the card is gone
+    bool rescan();             // ask the monitor for a remount now
+    bool wipeAllFiles();       // every file and folder; FAT itself stays. Twice-confirmed by the screen.
+    const char* wipeError() const { return _wipeError; }
+    const char* statusDetail() const { return _statusDetail; }
+    uint32_t mountAttempts() const { return _mountAttempts; }
+    bool remounting() const { return _remounting; }
+
 private:
-    bool     _ready = false;
+    static constexpr size_t BUF_CAP      = 512;   // one sector of rows
+    static constexpr size_t BUF_FLUSH_AT = 384;   // room left for one more row while a write waits
+
+    volatile bool _ready = false;
+    volatile bool _browsing = false;
+    volatile bool _rescan = false;
+    volatile bool _remounting = false;
+    volatile uint32_t _mountAttempts = 0;
+    const char* volatile _statusDetail = "NO SD CARD";
+    bool     _slot = false;          // this board has a slot and begin() tried it
+    bool     _everMounted = false;
+    uint8_t  _autoTries = 0;         // remounts tried since the card went
+    void*    _mutex = nullptr;       // FreeRTOS mutex: opaque to keep this header plain
+    void*    _task = nullptr;
     uint32_t _lastFlush = 0;
+    uint32_t _lastIo = 0;
+    uint32_t _dropped = 0;
     uint32_t _day = 0;           // the local day _filename is for; 0 is nodate
     char     _filename[32] = {0};
+    char     _buf[BUF_CAP] = {0};
+    uint16_t _bufLen = 0;
+    char     _wipeError[40] = {0};
+
     void     openDaily();
+    bool     mount();                // the board's own begin(), unchanged from upstream
+    bool     lockTry(uint32_t waitMs);
+    void     unlock();
+    bool     flushLocked();
+    void     disable(const char* why);
+    void     startMonitor();
+    static void monitorEntry(void* self);
 };

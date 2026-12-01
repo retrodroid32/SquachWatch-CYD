@@ -10,6 +10,7 @@
 #include "squachy.h"
 #include "settings.h"
 #include "security.h"
+#include "ota_wifi.h"     // the Wi-Fi status icon
 #include <new>
 #include <type_traits>
 
@@ -303,10 +304,59 @@ static int lockIconX(int w) {
     return rotateShown() ? (w - ROTATE_ICON_W - LOCK_ICON_W) : (w - LOCK_ICON_W);
 }
 
-int titleBarRightIconsX(int w) {
+// The padlock or the rotate button's left edge: where the status icons end.
+static int controlsLeftX(int w) {
     if (Security::enabled()) return lockIconX(w);
     if (rotateShown()) return w - ROTATE_ICON_W;
     return w;
+}
+
+// ---- status icons (fork extra) ---------------------------------------------
+static const int SD_ICON_W   = 22;
+static const int WIFI_ICON_W = 24;
+static volatile SdStatus s_sdStatus = SdStatus::NO_SLOT;
+void     setSdStatus(SdStatus s) { s_sdStatus = s; }
+SdStatus sdStatus()              { return s_sdStatus; }
+static bool sdIconShown()   { return Settings::showSdIcon() && s_sdStatus != SdStatus::NO_SLOT; }
+static bool wifiIconShown() { return Settings::showWifiIcon() && OtaWifi::savedCount() > 0; }
+int titleBarStatusW() {
+    return (sdIconShown() ? SD_ICON_W : 0) + (wifiIconShown() ? WIFI_ICON_W : 0);
+}
+static int wifiIconX(int w) { return controlsLeftX(w) - WIFI_ICON_W; }
+static int sdIconX(int w)   { return controlsLeftX(w) - (wifiIconShown() ? WIFI_ICON_W : 0) - SD_ICON_W; }
+
+int titleBarRightIconsX(int w) { return controlsLeftX(w) - titleBarStatusW(); }
+
+// A microSD card, its corner clipped: green mounted, red failed, grey none.
+static void drawSdIcon(TFT_eSPI& t, int w, int barH) {
+    const int x0 = sdIconX(w), cx = x0 + SD_ICON_W / 2, cy = barH / 2;
+    t.fillRect(x0, 0, SD_ICON_W, barH, BG);
+    const SdStatus st = s_sdStatus;
+    const uint16_t ink = st == SdStatus::READY ? GREEN : st == SdStatus::ERROR ? RED : W95_SHADOW;
+    t.drawRect(cx - 6, cy - 7, 12, 14, ink);
+    t.fillTriangle(cx + 2, cy - 7, cx + 5, cy - 7, cx + 5, cy - 4, BG);
+    t.drawLine(cx + 2, cy - 7, cx + 5, cy - 4, ink);
+    t.drawFastHLine(cx - 3, cy - 3, 5, ink);
+    t.drawFastVLine(cx - 2, cy + 1, 3, ink);
+    if (st != SdStatus::READY) t.drawLine(cx - 4, cy + 5, cx + 3, cy - 2, ink);
+}
+
+// Three arcs and a dot, coloured by how the saved network last went.
+static void drawWifiIcon(TFT_eSPI& t, int w, int barH) {
+    const int x0 = wifiIconX(w), cx = x0 + WIFI_ICON_W / 2, cy = barH / 2;
+    t.fillRect(x0, 0, WIFI_ICON_W, barH, BG);
+    uint16_t ink = CYAN;
+    switch (OtaWifi::savedResult(OtaWifi::savedUse())) {
+        case OtaWifi::SavedResult::JOINED:       ink = GREEN; break;
+        case OtaWifi::SavedResult::BAD_PASSWORD: ink = RED;   break;
+        case OtaWifi::SavedResult::NOT_FOUND:    ink = AMBER; break;
+        default: break;
+    }
+    t.drawLine(cx - 8, cy - 3, cx, cy - 7, ink);
+    t.drawLine(cx, cy - 7, cx + 8, cy - 3, ink);
+    t.drawLine(cx - 5, cy, cx, cy - 3, ink);
+    t.drawLine(cx, cy - 3, cx + 5, cy, ink);
+    t.fillCircle(cx, cy + 4, 2, ink);
 }
 
 static void drawLockIcon(TFT_eSPI& t, int w, int barH) {
@@ -476,6 +526,8 @@ void drawTitleBar(TFT_eSPI& t, const char* title) {
     // was there last frame and is not now leaves nothing behind -- no erase
     // needed, unlike the rotate icon above, which predates that repaint.
     if (Security::enabled()) drawLockIcon(t, w, ICON_BOX_H);
+    if (wifiIconShown()) drawWifiIcon(t, w, ICON_BOX_H);
+    if (sdIconShown())   drawSdIcon(t, w, ICON_BOX_H);
 }
 
 uint8_t uiTextSize(TFT_eSPI& t, uint8_t base) {
