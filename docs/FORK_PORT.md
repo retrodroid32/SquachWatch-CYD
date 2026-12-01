@@ -61,7 +61,7 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Timed snoozes with a SNOOZED DEVICES manager (UNSNOOZE per device) | done |
 | WATCH button on ordinary alert cards | upstream (now toggles one device on the list) |
 | WATCH roster: several targets, unread marker, long-press actions, return to roster | done |
-| HUNT roster: several ranked targets, stable taps while RSSI reorders | todo |
+| HUNT roster: several ranked targets, stable taps while RSSI reorders || done |
 | Alert queue | upstream (alert pile) |
 | Spam (tracker flood) | upstream; fork's DESK explanation todo |
 
@@ -77,9 +77,9 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 ## HUNT
 | Item | Status |
 |---|---|
-| Session history (display only) | todo |
-| Signal freshness fix (future lastSeen made live targets 0%) | todo |
-| Graph and footer layout, chart labels | todo |
+| Session history (display only) || done |
+| Signal freshness fix (future lastSeen made live targets 0%) || done |
+| Graph and footer layout, chart labels || done |
 
 ## SD card
 | Item | Status |
