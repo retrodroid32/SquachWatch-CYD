@@ -7,51 +7,16 @@
 #include "settings.h"
 #include "blackbox.h"
 #include "detection.h"
-#include "category_roster.h"
 #include "log_index.h"
 #include "regulars.h"
+#include "trail.h"
 #include "ignore_list.h"
+#include "ui_clear.h"   // uiClearColumnHolds: one definition of what a column holds
 #include <Arduino.h>
 #include <ctype.h>
 #include <string.h>
 
 static int g_scroll = 0;
-static LogView g_view = LogView::DEVICES;
-// Category rosters are a filtered view of the bounded 64-entry RAM log.
-// Keep the existing separate full LOG/BlackBox path unchanged.
-static DetectionType s_category = DetectionType::UNKNOWN;
-static uint8_t s_categorySlots[64] = {};
-static uint8_t s_categoryCount = 0;
-
-void uiLogSetCategory(DetectionType group) {
-    s_category = group;
-    g_view = LogView::DEVICES;
-    g_scroll = 0;
-}
-DetectionType uiLogCategory() { return s_category; }
-
-// Radio-fresh rows first, then recently seen rows, newest-first in each group.
-// A 30-second-old row must not outrank a signal actually being received.
-static uint8_t categoryReindex(const DetectionEngine& eng, uint32_t now) {
-    s_categoryCount = 0;
-    for (uint8_t pass = 0; pass < 2; ++pass) {
-        for (uint8_t i = 0; i < eng.logCount() && s_categoryCount < 64; ++i) {
-            const Detection* d = eng.logAt(i);
-            if (d && CategoryRoster::matches(s_category, d->type) &&
-                (CategoryRoster::fresh(*d, now) == (pass == 0))) {
-                s_categorySlots[s_categoryCount++] = i;
-            }
-        }
-    }
-    return s_categoryCount;
-}
-
-
-// The one flash page buffer is shared by both views. DEVICES fills it through
-// LogIndex/readDetectionsAt() (one row per device); EVENTS fills it directly
-// through readDetections() (every first/return event in chronological order).
-enum class PageKind : uint8_t { NONE = 0, DEVICES, EVENTS };
-static PageKind s_pageKind = PageKind::NONE;
 
 // ---- where a row comes from ---------------------------------------------
 // The first rows are the engine's ring in RAM -- what the board can see, or
@@ -68,12 +33,15 @@ static BlackBox::DetRecord s_page[PAGE];
 static uint16_t s_pageFrom = 0;
 static uint8_t  s_pageGot  = 0;
 static bool     s_pageOk   = false;
-static uint16_t s_eventSig  = 0;
 
-static void invalidatePage() {
-    s_pageOk = false;
-    s_pageKind = PageKind::NONE;
-}
+// The page buffer is shared by both views: DEVICES fills it through the
+// index (one row per device), EVENTS straight from the black box.
+enum class PageKind : uint8_t { NONE = 0, DEVICES, EVENTS };
+static PageKind s_pageKind = PageKind::NONE;
+static LogView  g_view     = LogView::DEVICES;
+static uint16_t s_eventSig = 0;
+
+static void invalidatePage() { s_pageOk = false; s_pageKind = PageKind::NONE; }
 
 // ---- one row per device -----------------------------------------------------
 // The flash keeps a record every time a device is first seen or comes back,
@@ -84,6 +52,9 @@ static void invalidatePage() {
 // device from yesterday seen again today moves to the live rows, and its grey
 // copy has to go -- but at most once a second, since a rebuild reads the
 // whole flash history and a busy room adds rows several times a second.
+// Three seconds, not one: each rebuild is a run of allocations up to 16 KB
+// with the radios running, and a grey copy lingering two more seconds costs
+// nothing. The index is let go when the LOG closes (uiLogLeave).
 static bool     s_indexWanted = true;
 static uint8_t  s_sigCount    = 0xFF;
 static uint32_t s_sigNewest   = 0;
@@ -98,7 +69,7 @@ static void ensureIndex(const DetectionEngine& eng) {
     const bool cleared = kept < s_sigKept;   // a CLR: positions mean nothing now
     const bool changed = n != s_sigCount || newestKey != s_sigNewest;
     if (!s_indexWanted && !cleared && !changed) return;
-    if (!s_indexWanted && !cleared && millis() - s_indexAt < 1000) return;
+    if (!s_indexWanted && !cleared && millis() - s_indexAt < 3000) return;
 
     uint32_t keys[64];   // the ring's LOG_CAP; logCount() never exceeds it
     for (uint8_t i = 0; i < n; i++) {
@@ -114,17 +85,58 @@ static void ensureIndex(const DetectionEngine& eng) {
     invalidatePage();
 }
 
-uint16_t uiLogRowCount(const DetectionEngine& eng, uint32_t now) {
-    if (s_category != DetectionType::UNKNOWN)
-        return categoryReindex(eng, now ? now : millis());
+// ---- the category list ---------------------------------------------------------
+// Only the ring in RAM (the last 64 devices), indexed afresh on each call:
+// 64 compares, no flash reads, no allocation. Live first so what is in range
+// now is at the top; within each half the ring's own newest-first order.
+static DetectionType s_cat = DetectionType::UNKNOWN;
+static uint8_t s_catIdx[64];
+static uint8_t s_catN = 0, s_catLive = 0;
+
+static bool catLive(const Detection& d, uint32_t now) {
+    return d.active && !d.restored && (int32_t)(now - d.lastSeen) <= 60000;
+}
+static void buildCategory(const DetectionEngine& eng) {
+    s_catN = s_catLive = 0;
+    const uint8_t n = eng.logCount() > 64 ? 64 : eng.logCount();
+    const uint32_t now = millis();
+    for (int pass = 0; pass < 2; pass++)
+        for (uint8_t i = 0; i < n; i++) {
+            const Detection* d = eng.logAt(i);
+            if (!d || !uiClearColumnHolds(s_cat, d->type)) continue;
+            if (catLive(*d, now) != (pass == 0)) continue;
+            s_catIdx[s_catN++] = i;
+            if (pass == 0) s_catLive++;
+        }
+}
+void uiLogSetCategory(DetectionType column) {
+    s_cat = column;
+    g_scroll = 0;
+}
+DetectionType uiLogCategory() { return s_cat; }
+const char* uiLogCategoryLabel(DetectionType column) {
+    switch (column) {
+        case DetectionType::AIRTAG: return "TRACKERS";
+        case DetectionType::CAMERA: return "CAMERAS";
+        case DetectionType::HACKER: return "HACKER KIT";
+        default:                    return detectionTypeName(column);
+    }
+}
+
+uint16_t uiLogRowCount(const DetectionEngine& eng) {
+    if (s_cat != DetectionType::UNKNOWN) { buildCategory(eng); return s_catN; }
     ensureIndex(eng);
     return (uint16_t)(eng.logCount() + LogIndex::count());
 }
 
 const Detection* uiLogRow(const DetectionEngine& eng, int idx) {
     if (idx < 0) return nullptr;
-    if (s_category != DetectionType::UNKNOWN)
-        return idx < (int)s_categoryCount ? eng.logAt(s_categorySlots[idx]) : nullptr;
+    if (s_cat != DetectionType::UNKNOWN) {
+        // Built by the uiLogRowCount() that every caller makes first; the
+        // ring index is checked again in case it shrank in between.
+        if (idx >= s_catN || s_catIdx[idx] >= eng.logCount()) return nullptr;
+        return eng.logAt(s_catIdx[idx]);
+    }
     if (idx < (int)eng.logCount()) return eng.logAt((uint8_t)idx);
 
     const uint16_t want = (uint16_t)(idx - eng.logCount());
@@ -173,19 +185,16 @@ const Detection* uiLogRow(const DetectionEngine& eng, int idx) {
     return &row;
 }
 
-
+// ---- EVENTS: the black box's records as they are, newest first --------------
 static const BlackBox::DetRecord* eventAt(uint16_t want) {
     const uint16_t kept = BlackBox::detectionsKept();
-    if (kept != s_eventSig) {
-        s_eventSig = kept;
-        invalidatePage();
-    }
+    if (kept != s_eventSig) { s_eventSig = kept; invalidatePage(); }
     if (want >= kept) return nullptr;
     if (!s_pageOk || s_pageKind != PageKind::EVENTS ||
         want < s_pageFrom || want >= (uint16_t)(s_pageFrom + s_pageGot)) {
         s_pageFrom = want;
-        s_pageGot = (uint8_t)BlackBox::readDetections(want, PAGE, s_page);
-        s_pageOk = s_pageGot > 0;
+        s_pageGot  = (uint8_t)BlackBox::readDetections(want, PAGE, s_page);
+        s_pageOk   = s_pageGot > 0;
         s_pageKind = s_pageOk ? PageKind::EVENTS : PageKind::NONE;
         if (!s_pageOk) return nullptr;
     }
@@ -194,22 +203,20 @@ static const BlackBox::DetRecord* eventAt(uint16_t want) {
 }
 
 LogView uiLogView() { return g_view; }
-
 void uiLogSetView(LogView view) {
-    if (s_category != DetectionType::UNKNOWN || view == g_view) return;
+    if (view == g_view) return;
     g_view = view;
     g_scroll = 0;
     invalidatePage();
 }
 
-static void viewTabGeom(int screenW, int& y, int& h,
-                        int& devX, int& evtX, int& bw) {
-    y = 18;
-    h = 18;
+// Tabs sit under the corner icons, clear of their finger-sized hit zones.
+static bool tabsShown() { return s_cat == DetectionType::UNKNOWN && !Theme::compact(); }
+static int  listTop()   { return tabsShown() ? 40 : 16; }
+static void viewTabGeom(int screenW, int& y, int& h, int& devX, int& evtX, int& bw) {
+    y = 18; h = 18;
     const int gap = 4;
     int total = screenW >= 400 ? 220 : 126;
-    // The floating Settings/rotate controls use the outer ~55 px as their
-    // finger-sized hit zones. Keep these tabs entirely in the safe center.
     const int safe = screenW - 112;
     if (total > safe) total = safe;
     if (total < 92) total = 92;
@@ -217,10 +224,9 @@ static void viewTabGeom(int screenW, int& y, int& h,
     devX = (screenW - (bw * 2 + gap)) / 2;
     evtX = devX + bw + gap;
 }
-
 LogViewTap uiLogHitView(int x, int y, int screenW, int screenH) {
     (void)screenH;
-    if (s_category != DetectionType::UNKNOWN) return LogViewTap::NONE;
+    if (!tabsShown()) return LogViewTap::NONE;
     int ty, th, dx, ex, bw;
     viewTabGeom(screenW, ty, th, dx, ex, bw);
     if (y < ty || y >= ty + th) return LogViewTap::NONE;
@@ -228,18 +234,40 @@ LogViewTap uiLogHitView(int x, int y, int screenW, int screenH) {
     if (x >= ex && x < ex + bw) return LogViewTap::EVENTS;
     return LogViewTap::NONE;
 }
-
 static void drawViewTabs(TFT_eSPI& t) {
     int y, h, dx, ex, bw;
     viewTabGeom(t.width(), y, h, dx, ex, bw);
     Theme::drawButton(t, dx, y, bw, h, "DEVICES", g_view == LogView::DEVICES);
-    Theme::drawButton(t, ex, y, bw, h, "EVENTS", g_view == LogView::EVENTS);
+    Theme::drawButton(t, ex, y, bw, h, "EVENTS",  g_view == LogView::EVENTS);
+}
+
+// The last minute of signal (the trail's samples, about four seconds apart)
+// as a small line, oldest on the left.
+static void drawRowSparkline(TFT_eSPI& t, const Detection& d, int x, int y, int w, int h) {
+    const uint8_t n = d.sparkCount;
+    int px = 0, py = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        int rv = Trail::sparkAt(d, (uint8_t)(n - 1 - i));
+        if (rv < -90) rv = -90;
+        if (rv > -40) rv = -40;
+        const int sx = x + (int)i * (w - 1) / (int)(n - 1);
+        const int sy = y + h - 1 - (rv + 90) * (h - 1) / 50;
+        if (i) t.drawLine(px, py, sx, sy, Theme::VAPOR_PINK);
+        px = sx; py = sy;
+    }
+    t.fillCircle(px, py, 1, Theme::WHITE);
+}
+
+void uiLogLeave() {
+    s_cat = DetectionType::UNKNOWN;
+    // The index's position list (up to 4 KB) is only for this screen; it
+    // used to stay allocated from the first LOG visit until a restart.
+    if (LogIndex::filtering()) LogIndex::release();
+    s_indexWanted = true;
 }
 
 void uiLogInit(TFT_eSPI& t) {
     g_scroll = 0;
-    s_category = DetectionType::UNKNOWN;
-    s_categoryCount = 0;
     g_view = LogView::DEVICES;
     s_eventSig = BlackBox::detectionsKept();
     invalidatePage();
@@ -256,6 +284,15 @@ void uiLogScroll(int delta) {
     if (g_scroll < 0) g_scroll = 0;
 }
 
+// RING (tag_ring.h): on a tracker's panel, on the boards built with it, a
+// full-width row of its own between IGNORE/MORE INFO and CANCEL. The panel
+// grows by that row; nothing else moves.
+static bool s_ringRow = false;
+static bool s_ringing = false;
+static int  s_rgX, s_rgY, s_rgW, s_rgH;
+void uiLogSetConfirmRing(bool show) { s_ringRow = show; }
+void uiLogSetRinging(bool on)       { s_ringing = on; }
+
 // Confirm panel geometry/drawing/hit-test. A 2x2 grid (WATCH/HUNT on
 // top, INFO/CANCEL below) rather than the single row of three
 // ui_rawscan.cpp's identical-minus-INFO panel uses (see that module's
@@ -271,22 +308,40 @@ static void confirmRects(int screenW, int screenH,
                           int& cnX, int& cnY, int& cnW, int& cnH) {
     pw = screenW - 40;
     if (pw > 240) pw = 240;
+    if (Theme::compact()) {
+        // 135 rows: no question line, the name in the built-in face, and
+        // shorter buttons closer together. Same five, same places.
+        pw = screenW - 16;
+        const int margin = 6, gap = 4, btnH = 20;
+        ph = 104 + (s_ringRow ? btnH + gap : 0);
+        px = (screenW - pw) / 2;
+        py = (screenH - ph) / 2;
+        const int btnW = (pw - 2 * margin - gap) / 2;
+        cnY = py + ph - btnH - margin; cnH = btnH; cnX = px + margin; cnW = pw - 2 * margin;
+        s_rgX = cnX; s_rgW = cnW; s_rgH = btnH; s_rgY = cnY - gap - btnH;
+        igY = infY = (s_ringRow ? s_rgY : cnY) - gap - btnH; igH = infH = btnH;
+        igX = px + margin; igW = btnW; infX = igX + btnW + gap; infW = btnW;
+        wY = huY = igY - gap - btnH; wH = huH = btnH;
+        wX = px + margin; wW = btnW; huX = wX + btnW + gap; huW = btnW;
+        return;
+    }
     // Was 132 for a 2x2 grid. IGNORE makes it three rows: WATCH/HUNT,
     // IGNORE/MORE INFO, then CANCEL alone across the bottom. CANCEL gets
     // the full width because it is the one button you hit by reflex and
     // the one that must never be mistaken for its neighbour.
-    ph = 164;
+    const int margin = 10, gap = 8, btnH = 24;
+    ph = 164 + (s_ringRow ? btnH + gap : 0);
     px = (screenW - pw) / 2;
     py = (screenH - ph) / 2;
-    const int margin = 10, gap = 8, btnH = 24;
     int btnW = (pw - 2 * margin - gap) / 2;
 
     cnY = py + ph - btnH - margin;
     cnH = btnH;
     cnX = px + margin;
     cnW = pw - 2 * margin;
+    s_rgX = cnX; s_rgW = cnW; s_rgH = btnH; s_rgY = cnY - gap - btnH;
 
-    igY = infY = cnY - gap - btnH;
+    igY = infY = (s_ringRow ? s_rgY : cnY) - gap - btnH;
     igH = infH = btnH;
     igX  = px + margin;       igW  = btnW;
     infX = igX + btnW + gap;  infW = btnW;
@@ -307,11 +362,27 @@ LogConfirmTap uiLogHitConfirm(int x, int y, int screenW, int screenH) {
     if (x >= igX && x <= igX + igW && y >= igY && y <= igY + igH) return LogConfirmTap::IGNORE;
     if (x >= infX && x <= infX + infW && y >= infY && y <= infY + infH) return LogConfirmTap::INFO;
     if (x >= cnX && x <= cnX + cnW && y >= cnY && y <= cnY + cnH) return LogConfirmTap::CANCEL;
+    if (s_ringRow && x >= s_rgX && x <= s_rgX + s_rgW && y >= s_rgY && y <= s_rgY + s_rgH) return LogConfirmTap::RING;
     return LogConfirmTap::NONE;
 }
 
-static void drawConfirmPanel(TFT_eSPI& t, int w, int h, const char* label,
-                             bool watched, bool hunted, bool ignored) {
+static bool    s_whereHas = false;
+static int32_t s_whereLat = 0, s_whereLon = 0;
+void uiLogSetConfirmWhere(bool has, int32_t lat7, int32_t lon7) {
+    s_whereHas = has; s_whereLat = lat7; s_whereLon = lon7;
+}
+
+// "SEEN AT 41.43910,-123.69580" (Bluff Creek, where the 1967 film was shot):
+// five decimals is about a metre, more than any fix this board is given can
+// claim.
+static void whereText(char* out, size_t n) {
+    const long la = (long)s_whereLat, lo = (long)s_whereLon;
+    snprintf(out, n, "SEEN AT %s%ld.%05ld,%s%ld.%05ld",
+             la < 0 ? "-" : "", labs(la) / 10000000L, (labs(la) % 10000000L) / 100L,
+             lo < 0 ? "-" : "", labs(lo) / 10000000L, (labs(lo) % 10000000L) / 100L);
+}
+
+static void drawConfirmPanel(TFT_eSPI& t, int w, int h, const char* label, bool watched, bool hunted, bool ignored) {
     int px, py, pw, ph, wX, wY, wW, wH, huX, huY, huW, huH, infX, infY, infW, infH,
         igX, igY, igW, igH, cnX, cnY, cnW, cnH;
     confirmRects(w, h, px, py, pw, ph, wX, wY, wW, wH, huX, huY, huW, huH,
@@ -319,10 +390,30 @@ static void drawConfirmPanel(TFT_eSPI& t, int w, int h, const char* label,
     t.fillRoundRect(px, py, pw, ph, 6, Theme::BG);
     t.drawRoundRect(px, py, pw, ph, 6, Theme::PURPLE);
 
+    if (Theme::compact()) {
+        t.setTextWrap(false);
+        t.setTextSize(2);
+        char nm[24];
+        snprintf(nm, sizeof nm, "%s", label);
+        while (nm[0] && t.textWidth(nm) > pw - 12) nm[strlen(nm) - 1] = '\0';
+        t.setTextColor(Theme::RED, Theme::BG);
+        t.setCursor(px + (pw - t.textWidth(nm)) / 2, py + 6);
+        t.print(nm);
+        Theme::drawButton(t, wX, wY, wW, wH, watched ? "UNWATCH" : "WATCH", watched, 1);
+        Theme::drawButton(t, huX, huY, huW, huH, hunted ? "STOP HUNT" : "HUNT", hunted, 1);
+        Theme::drawButton(t, igX, igY, igW, igH, ignored ? "UN-IGNORE" : "IGNORE", ignored, 1);
+        Theme::drawButton(t, infX, infY, infW, infH, "MORE INFO", false, 1);
+        if (s_ringRow) Theme::drawButton(t, s_rgX, s_rgY, s_rgW, s_rgH, s_ringing ? "RINGING..." : "RING IT", s_ringing, 1);
+        Theme::drawButton(t, cnX, cnY, cnW, cnH, "CANCEL", false, 1);
+        return;
+    }
+
     t.setTextWrap(false);
     t.setTextSize(1);
     t.setTextColor(Theme::CYAN, Theme::BG);
-    const char* q = "TRACK THIS TARGET?";
+    char where[40];
+    if (s_whereHas) whereText(where, sizeof where);
+    const char* q = s_whereHas ? where : "TRACK THIS TARGET?";
     int qw = t.textWidth(q);
     t.setCursor(px + (pw - qw) / 2, py + 8);
     t.print(q);
@@ -347,9 +438,13 @@ static void drawConfirmPanel(TFT_eSPI& t, int w, int h, const char* label,
     // the next tap rather than the thing already done.
     Theme::drawButton(t, wX, wY, wW, wH, watched ? "UNWATCH" : "WATCH", watched);
     // Toggles like WATCH beside it -- see that button's comment.
-    Theme::drawButton(t, huX, huY, huW, huH, hunted ? "REMOVE HUNT" : "ADD HUNT", hunted);
-    Theme::drawButton(t, igX, igY, igW, igH, ignored ? "UNIGNORE" : "IGNORE", ignored);
+    Theme::drawButton(t, huX, huY, huW, huH, hunted ? "STOP HUNT" : "HUNT", hunted);
+    // Toggles too (issue #18): the only way to tell a device was ignored used
+    // to be tapping IGNORE again and reading which toast came back.
+    Theme::drawButton(t, igX, igY, igW, igH, ignored ? "UN-IGNORE" : "IGNORE", ignored);
     Theme::drawButton(t, infX, infY, infW, infH, "MORE INFO", false);
+    // RING: asks the tracker to beep (tag_ring.h). Held down while it does.
+    if (s_ringRow) Theme::drawButton(t, s_rgX, s_rgY, s_rgW, s_rgH, s_ringing ? "RINGING..." : "RING IT", s_ringing);
     Theme::drawButton(t, cnX, cnY, cnW, cnH, "CANCEL", false);
 }
 
@@ -357,30 +452,22 @@ static void drawConfirmPanel(TFT_eSPI& t, int w, int h, const char* label,
 // testing) so the two can never drift apart -- same reasoning as
 // ui_rawscan.cpp's rowLayout(): rowH depends on live font metrics, not
 // a compile-time constant.
-static bool drawMiniRssiSparkline(TFT_eSPI& t, const Detection& d,
-                                  int x, int y, int w, int h) {
-    if (d.rssiHistCount < 3 || w < 18 || h < 6) return false;
-    int px = x;
-    int py = y + h - 1;
-    for (uint8_t i = 0; i < d.rssiHistCount; i++) {
-        int rv = detectionRssiAt(d, i);
-        if (rv < -90) rv = -90;
-        if (rv > -40) rv = -40;
-        const int sx = x + (int)i * (w - 1) / (int)(d.rssiHistCount - 1);
-        const int sy = y + h - 1 - (rv + 90) * (h - 1) / 50;
-        if (i) t.drawLine(px, py, sx, sy, Theme::VAPOR_PINK);
-        px = sx;
-        py = sy;
-    }
-    t.fillCircle(px, py, 1, Theme::WHITE);
-    return true;
-}
-
 static void rowLayout(TFT_eSPI& t, int bodyTop, int& detailY, int& rowH) {
+    if (Theme::compact()) {
+        // One line a row on a 135-row screen: type, name or address,
+        // signal, time. The address and the count are a press away, on
+        // MORE INFO.
+        t.setTextSize(1);
+        detailY = 3;
+        rowH = t.fontHeight() + 7;
+        (void)bodyTop;
+        return;
+    }
     t.setTextSize(2);
     int nameH = t.fontHeight();
-    t.setTextSize(1);
+    Theme::bodyFontOn(t);           // the detail line's face (16 rows on the large panels)
     int detailH = t.fontHeight();
+    Theme::bodyFontOff(t);
     // Each row is a card now, the same panel Settings draws: two pixels of
     // air above the type label, three below the detail line, and the card's
     // own two-pixel gap under that.
@@ -392,50 +479,23 @@ static void rowLayout(TFT_eSPI& t, int bodyTop, int& detailY, int& rowH) {
 
 int uiLogRowAt(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
     Theme::ButtonBarGeom bar = Theme::computeButtonBar(screenW, screenH);
-    const int bodyTop = 40, bodyBottom = bar.y - 4;
+    const int bodyTop = listTop(), bodyBottom = bar.y - 4;
+    if (g_view == LogView::EVENTS && s_cat == DetectionType::UNKNOWN) return -1;   // view only
     if (y < bodyTop || y >= bodyBottom) return -1;
     int detailY, rowH;
     rowLayout(t, bodyTop, detailY, rowH);
     return g_scroll + (y - bodyTop) / rowH;
 }
 
-// A single BACK control, centered in the same physical footer used by
-// all other pages. Full LOG uses its unmodified three-button bar.
-bool uiLogCategoryHitBack(int x, int y, int screenW, int screenH) {
-    if (s_category == DetectionType::UNKNOWN) return false;
-    const Theme::ButtonBarGeom bar = Theme::computeButtonBar(screenW, screenH);
-    return x >= bar.x[1] && x < bar.x[1] + bar.w[1] &&
-           y >= bar.y && y < bar.y + bar.h;
-}
-
-static void drawLogFooter(TFT_eSPI& t, int w, int h) {
-    // Own the whole strip below the list, not just the buttons. Nothing else
-    // repaints it (the body background stops at bar.y - 4), and the MORE INFO
-    // card and the confirm panel both draw their buttons here. With a
-    // full-frame buffer those pixels simply stayed: closing MORE INFO from a
-    // category list left its BACK and GOT IT beside the list's own BACK. On a
-    // banded display the same gaps showed the other band's pixels.
-    const Theme::ButtonBarGeom strip = Theme::computeButtonBar(w, h);
-    t.fillRect(0, strip.y - 4, w, h - (strip.y - 4), Theme::BG);
-    if (s_category == DetectionType::UNKNOWN) {
-        Theme::drawButtonBar(t, ButtonId::LOG, Theme::ButtonBarMode::LOG);
-    } else {
-        const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
-        Theme::drawButton(t, bar.x[1], bar.y, bar.w[1], bar.h, "BACK", false);
-    }
-}
-
 void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scrollOffset,
                bool confirmPending, const char* confirmLabel,
                bool infoPending, const char* infoTypeName, const char* infoText,
-               bool confirmWatched, bool confirmHunted, bool confirmIgnored,
-               int screenW, int screenH, bool advance) {
-    const int w = screenW > 0 ? screenW : t.width();
-    const int h = screenH > 0 ? screenH : t.height();
-    (void)scrollOffset;
+               bool confirmWatched, bool confirmHunted, bool confirmIgnored) {
+    int w = t.width();
+    int h = t.height();
 
     Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
-    const int bodyTop    = 40;
+    const int bodyTop    = listTop();
     const int bodyBottom = bar.y - 4;
     const int bodyH      = bodyBottom - bodyTop;
 
@@ -458,34 +518,53 @@ void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scroll
     // Only the BACKGROUND moves. Everything else on this screen still
     // begins where it did, so no content shifts.
     const int bgTop = 0;
-    if (s_category != DetectionType::UNKNOWN) {
-        // Bounded category roster gets a calm, opaque background.
-        t.fillRect(0, bgTop, w, bodyBottom - bgTop, Theme::BG);
-    } else {
-        // Reuse CLEAR's complete background dispatcher instead of keeping
-        // a duplicate switch that wastes OTA flash. Advance animation only
-        // on the logical frame's first pass on banded displays.
-        Theme::drawActiveBackground(t, now, bgTop, bodyBottom, eng, advance);
+if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
+        case Settings::Background::STARFIELD: Theme::drawStarfield(t, now, bgTop, bodyBottom); break;
+        case Settings::Background::TOASTERS:   Theme::drawFlyingToasters(t, now, bgTop, bodyBottom); break;
+        case Settings::Background::AQUARIUM:   Theme::drawAquarium(t, now, bgTop, bodyBottom); break;
+        case Settings::Background::TERMINAL:   Theme::drawTerminalLog(t, now, bgTop, bodyBottom); break;
+        case Settings::Background::FIREFLIES:  Theme::drawFireflies(t, now, bgTop, bodyBottom); break;
+        case Settings::Background::FIRE:       Theme::drawFire(t, now, bgTop, bodyBottom); break;
+        case Settings::Background::SNOWFALL:   Theme::drawSnowfall(t, now, bgTop, bodyBottom); break;
+        case Settings::Background::SPECTRUM:   Theme::drawGibson(t, now, bgTop, bodyBottom, eng); break;
+        case Settings::Background::SYNTHWAVE: Theme::drawSynthwave(t, now, bgTop, bodyBottom); break;
+        // Fills rather than skips -- see the note in drawActiveBackground.
+        case Settings::Background::BLACK:      t.fillRect(0, bgTop, t.width(), bodyBottom - bgTop, Theme::BG); break;
+        default:                               Theme::drawDigitalRain(t, now, bgTop, bodyBottom, true); break;
     }
     Theme::restorePalette(saved);
-    // Floating corner controls plus the LOG's central view selector.
-    const uint16_t count = g_view == LogView::DEVICES
-                         ? uiLogRowCount(eng, now)
-                         : BlackBox::detectionsKept();
-    char title[32];
-    const char* titleName = s_category == DetectionType::UNKNOWN
-        ? "LOG " : CategoryRoster::label(s_category);
-    snprintf(title, sizeof title, ">> %s (%u) <<", titleName, (unsigned)count);
-    Theme::drawTitleBar(t, title);
-    if (s_category == DetectionType::UNKNOWN) {
-        drawViewTabs(t);
+    // Title bar
+    char title[40];
+    if (s_cat != DetectionType::UNKNOWN) {
+        uiLogRowCount(eng);
+        // Live now / everything this session, as the fork's pills showed.
+        snprintf(title, sizeof(title), ">> %s  %u NOW / %u <<", uiLogCategoryLabel(s_cat),
+                 (unsigned)s_catLive, (unsigned)s_catN);
     } else {
+        const bool events = g_view == LogView::EVENTS && tabsShown();
+        snprintf(title, sizeof(title), ">> LOG  (%u) <<",
+                 (unsigned)(events ? BlackBox::detectionsKept() : uiLogRowCount(eng)));
+    }
+    Theme::drawTitleBar(t, title);
+    if (tabsShown()) drawViewTabs(t);
+    if (s_cat != DetectionType::UNKNOWN) {
+        // The title bar draws no title any more (only its corner icons), so
+        // the category names itself in that strip, between the icons.
+        const char* shown = title + 3;                   // without the ">> "
+        char line[40];
+        snprintf(line, sizeof line, "%.*s", (int)strlen(shown) - 3, shown);   // nor " <<"
         t.setTextSize(1);
         t.setTextColor(Theme::CYAN, Theme::BG);
-        const char* hint = "TAP DEVICE FOR WATCH / HUNT";
-        t.setCursor((w - t.textWidth(hint)) / 2, 26);
-        t.print(hint);
+        const int tw = t.textWidth(line);
+        t.fillRect((w - tw) / 2 - 3, 2, tw + 6, 12, Theme::BG);
+        t.setCursor((w - tw) / 2, 4);
+        t.print(line);
     }
+    const Theme::ButtonBarMode footer = s_cat != DetectionType::UNKNOWN ? Theme::ButtonBarMode::BACK_ONLY
+                                                                        : Theme::ButtonBarMode::LOG;
+
+    const bool events = g_view == LogView::EVENTS && tabsShown();
+    const uint16_t count = events ? BlackBox::detectionsKept() : uiLogRowCount(eng);
 
     if (count == 0) {
         // Make the empty state impossible to mistake for a broken screen.
@@ -493,132 +572,102 @@ void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scroll
         uint16_t col = Theme::blend(Theme::GREEN, Theme::CYAN, (uint16_t)(pulse * 200.0f));
         t.setTextSize(3);
         t.setTextColor(col, Theme::BG);
-        const char* msg = s_category != DetectionType::UNKNOWN ? "NO DEVICES"
-                        : g_view == LogView::DEVICES ? "LOG EMPTY" : "NO EVENTS";
+        const char* msg = s_cat != DetectionType::UNKNOWN ? "NONE YET"
+                        : events ? "NO EVENTS" : "LOG EMPTY";
         int mw = t.textWidth(msg);
         t.setCursor((w - mw) / 2, bodyTop + bodyH / 3);
         t.print(msg);
 
         t.setTextSize(1);
         t.setTextColor(Theme::CYAN, Theme::BG);
-        const char* sub = s_category != DetectionType::UNKNOWN ? "no recent category entries"
-                        : g_view == LogView::DEVICES ? "no detections yet"
-                                                       : "first sightings and returns appear here";
+        const char* sub = events ? "first sightings and returns appear here" : "no detections yet";
         int sw = t.textWidth(sub);
         t.setCursor((w - sw) / 2, bodyTop + bodyH / 3 + 35);
         t.print(sub);
 
-        drawLogFooter(t, w, h);
+        Theme::drawButtonBar(t, ButtonId::LOG, footer);
         if (infoPending)        Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
         else if (confirmPending) drawConfirmPanel(t, w, h, confirmLabel, confirmWatched, confirmHunted, confirmIgnored);
         return;
     }
 
-
-    if (g_view == LogView::EVENTS) {
-        // Chronological event cards are denser than DEVICES cards: three
-        // size-1 lines are enough to show the actual event, signal/confidence,
-        // identity, live state and current policy without another buffer.
+    if (events) {
+        // One card per event: what happened and when, the signal, who, and
+        // whether it is here now. Three small lines, so more fit than DEVICES.
         const int rowH = 34;
         uiClampScroll(g_scroll, count, bodyH, rowH);
-        int y = bodyTop;
-        int idx = g_scroll;
+        int y = bodyTop, idx = g_scroll;
         const int max = bodyH / rowH;
-
-        auto confShort = [](uint8_t conf) -> const char* {
-            if (conf == (uint8_t)Confidence::HIGH_CONF) return "H";
-            if (conf == (uint8_t)Confidence::MED_CONF)  return "M";
-            return "L";
-        };
-        auto policyShort = [](IgnoreList::Policy p) -> const char* {
-            switch (p) {
-                case IgnoreList::Policy::IGNORE:       return "IGN";
-                case IgnoreList::Policy::TRUSTED:      return "TRUST";
-                case IgnoreList::Policy::ALWAYS_ALERT: return "ALWAYS";
-                default:                               return "";
-            }
-        };
-
         for (int i = 0; i < max && idx < count; i++, idx++, y += rowH) {
             const BlackBox::DetRecord* r = eventAt((uint16_t)idx);
             if (!r) break;
-            const DetectionType ty =
-                r->type < (uint8_t)DetectionType::COUNT
-                    ? (DetectionType)r->type : DetectionType::UNKNOWN;
-
+            const DetectionType ty = r->type < (uint8_t)DetectionType::COUNT
+                                   ? (DetectionType)r->type : DetectionType::UNKNOWN;
+            const bool again = (r->flags & BlackBox::DET_AGAIN) != 0;
             Theme::drawListRowPanel(t, w, y, rowH);
+            Theme::bodyFontOff(t);
             t.setTextSize(1);
 
             char stamp[16];
             if (r->epoch) Clock::formatEpochStamp(r->epoch, stamp, sizeof stamp);
-            else {
-                const unsigned long m = (unsigned long)(r->upSec / 60u);
-                const unsigned long s = (unsigned long)(r->upSec % 60u);
-                snprintf(stamp, sizeof stamp, "+%lu:%02lu", m, s);
-            }
-
-            char eventType[40];
-            snprintf(eventType, sizeof eventType, "%s %s",
-                     (r->flags & BlackBox::DET_AGAIN) ? "BACK" : "FIRST",
-                     detectionTypeName(ty));
-            t.setTextColor((r->flags & BlackBox::DET_AGAIN) ? Theme::AMBER : Theme::colorFor(ty),
-                           Theme::BG);
-            t.setCursor(6, y + 3);
+            else snprintf(stamp, sizeof stamp, "UP+%lu:%02lu",
+                          (unsigned long)(r->upSec / 60u), (unsigned long)(r->upSec % 60u));
             const int stampW = t.textWidth(stamp);
-            while (eventType[0] && t.textWidth(eventType) > w - stampW - 22)
-                eventType[strlen(eventType) - 1] = 0;
-            t.print(eventType);
+            char what[40];
+            snprintf(what, sizeof what, "%s %s", again ? "BACK" : "FIRST", detectionTypeName(ty));
+            while (what[0] && t.textWidth(what) > w - stampW - 22) what[strlen(what) - 1] = 0;
+            t.setTextColor(again ? Theme::AMBER : Theme::colorFor(ty), Theme::BG);
+            t.setCursor(6, y + 3);
+            t.print(what);
             t.setTextColor(Theme::VAPOR_PINK, Theme::BG);
             t.setCursor(w - stampW - 8, y + 3);
             t.print(stamp);
 
             char mac[24];
-            // Historical BlackBox bytes stay intact; only screen output is redacted.
-            Privacy::mac(mac, sizeof mac, r->mac);
+            Privacy::mac(mac, sizeof mac, r->mac);   // the record keeps the real one
             t.setTextColor(Theme::WHITE, Theme::BG);
             t.setCursor(6, y + 13);
             t.print(mac);
-
-            char signal[40];
-            snprintf(signal, sizeof signal, "%ddBm %s x%u",
-                     (int)r->rssi, confShort(r->conf),
-                     (unsigned)(r->hits ? r->hits : 1));
+            const char* cf = r->conf == (uint8_t)Confidence::HIGH_CONF ? "HIGH"
+                           : r->conf == (uint8_t)Confidence::MED_CONF  ? "MED" : "LOW";
+            char sig[40];
+            snprintf(sig, sizeof sig, "%ddBm %s x%u", (int)r->rssi, cf, (unsigned)(r->hits ? r->hits : 1));
+            const int sigX = 6 + t.textWidth("00:00:00:00:00:00") + 8;
+            while (sig[0] && t.textWidth(sig) > w - sigX - 10) sig[strlen(sig) - 1] = 0;
             t.setTextColor(Theme::CYAN, Theme::BG);
-            t.setCursor(116, y + 13);
-            while (signal[0] && t.textWidth(signal) > w - 122)
-                signal[strlen(signal) - 1] = 0;
-            t.print(signal);
+            t.setCursor(sigX, y + 13);
+            t.print(sig);
 
-            const Detection* live = eng.findDetection(r->mac, ty);
-            const bool here = live && live->active;
-            const char* pol = policyShort(IgnoreList::policy(r->mac));
-            char status[32];
-            if (pol[0]) snprintf(status, sizeof status, "%s %s", here ? "HERE" : "GONE", pol);
-            else        snprintf(status, sizeof status, "%s", here ? "HERE" : "GONE");
+            bool here = false;
+            for (uint8_t k = 0; k < eng.logCount() && !here; k++) {
+                const Detection* d = eng.logAt(k);
+                here = d && d->active && d->type == ty && memcmp(d->mac, r->mac, 6) == 0;
+            }
+            const char* pol = "";
+            switch (IgnoreList::policy(r->mac)) {
+                case IgnoreList::Policy::IGNORE:       pol = " IGN";    break;
+                case IgnoreList::Policy::TRUSTED:      pol = " TRUST";  break;
+                case IgnoreList::Policy::ALWAYS_ALERT: pol = " ALWAYS"; break;
+                default: break;
+            }
+            char status[24];
+            snprintf(status, sizeof status, "%s%s", here ? "HERE" : "GONE", pol);
             const int statusW = t.textWidth(status);
-
-            // Preserve vendor/type fallback: only device-provided names are private.
-            char pv[40];
-            const char* src = r->name[0]
-                ? Privacy::name(r->name, pv, sizeof pv)
-                : (r->vendor[0] ? r->vendor : "UNKNOWN");
-            char who[40];
-            snprintf(who, sizeof who, "%s", src);
-            while (who[0] && t.textWidth(who) > w - statusW - 22)
-                who[strlen(who) - 1] = 0;
-            t.setTextColor(Theme::W95_HILITE, Theme::BG);
+            char pv[40], who[40];
+            const char* reg = Regulars::nameFor(r->mac);
+            snprintf(who, sizeof who, "%s", reg ? reg : r->name[0] ? Privacy::name(r->name, pv, sizeof pv)
+                                          : r->vendor[0] ? r->vendor : "UNKNOWN");
+            while (who[0] && t.textWidth(who) > w - statusW - 22) who[strlen(who) - 1] = 0;
+            t.setTextColor(reg ? Theme::VAPOR_PINK : Theme::W95_HILITE, Theme::BG);
             t.setCursor(6, y + 23);
             t.print(who);
             t.setTextColor(here ? Theme::GREEN : Theme::W95_SHADOW, Theme::BG);
             t.setCursor(w - statusW - 8, y + 23);
             t.print(status);
         }
-
         Theme::drawScrollbar(t, w - 4, bodyTop, bodyH, count, max, g_scroll);
-        drawLogFooter(t, w, h);
+        Theme::drawButtonBar(t, ButtonId::LOG, footer);
         if (infoPending) Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
-        // EVENTS is intentionally view-only: historical rows do not open the
-        // WATCH/HUNT/IGNORE confirm panel.
         return;
     }
 
@@ -634,8 +683,9 @@ void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scroll
     // instead of the GLCD font actually being drawn here.
     t.setTextSize(2);
     int nameH = t.fontHeight();
-    t.setTextSize(1);
+    Theme::bodyFontOn(t);
     int detailH = t.fontHeight();
+    Theme::bodyFontOff(t);
     int detailY, rowH;
     rowLayout(t, bodyTop, detailY, rowH);     // the hit test's numbers, exactly
     const int topPad = detailY - nameH;
@@ -652,108 +702,149 @@ void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scroll
         // It also puts a solid ground under the text, which the synthwave
         // sun used to shine through.
         Theme::drawListRowPanel(t, w, y, rowH);
+        if (Theme::compact()) {
+            const bool kept = d->restored;
+            const uint16_t dim = Theme::W95_SHADOW;
+            t.setTextSize(1);
+            const int ty = y + detailY;
+            t.setTextColor(kept ? dim : Theme::colorFor(d->type), Theme::BG);
+            t.setCursor(6, ty);
+            t.print(detectionTypeName(d->type));
+            char ts[12];
+            if (d->restored) Clock::formatEpochStamp(d->firstSeen, ts, sizeof(ts));
+            else             Clock::formatStamp(d->firstSeen, ts, sizeof(ts));
+            const int tsX = w - 10 - t.textWidth(ts);
+            t.setTextColor(kept ? dim : Theme::VAPOR_PINK, Theme::BG);
+            t.setCursor(tsX, ty);
+            t.print(ts);
+            char rs[8];
+            snprintf(rs, sizeof rs, "%d", d->rssi);
+            const int rsX = tsX - 6 - t.textWidth("-100");
+            t.setTextColor(kept ? dim : Theme::CYAN, Theme::BG);
+            t.setCursor(rsX + t.textWidth("-100") - t.textWidth(rs), ty);
+            t.print(rs);
+            // The name, or the regulars' name for it, or the address's tail.
+            char nm[40], pv[40];
+            const char* reg = Regulars::nameFor(d->mac);
+            if (reg)             snprintf(nm, sizeof nm, "%s", reg);
+            else if (d->name[0]) snprintf(nm, sizeof nm, "%s", Privacy::name(d->name, pv, sizeof pv));
+            else { char mac[24]; Privacy::mac(mac, sizeof mac, d->mac); const size_t ml = strlen(mac);
+                   snprintf(nm, sizeof nm, "%s", ml > 8 ? mac + ml - 8 : mac); }
+            if (IgnoreList::contains(d->mac)) { char tmp[40]; snprintf(tmp, sizeof tmp, "(IGN) %s", nm); snprintf(nm, sizeof nm, "%s", tmp); }
+#if defined(SQW_SMALL)
+            // After the type, whichever is wider: GOOGLE_TAG ran into the name.
+            int typeW = t.textWidth(detectionTypeName(d->type));
+            if (typeW < t.textWidth("EVIL TWIN")) typeW = t.textWidth("EVIL TWIN");
+            const int nx = 6 + typeW + 6, nmax = rsX - 6 - nx;
+#else
+            const int nx = 6 + t.textWidth("EVIL TWIN") + 6, nmax = rsX - 6 - nx;
+#endif
+            while (nm[0] && t.textWidth(nm) > nmax) nm[strlen(nm) - 1] = '\0';
+            t.setTextColor(kept ? dim : (reg ? Theme::VAPOR_PINK : Theme::WHITE), Theme::BG);
+            t.setCursor(nx, ty);
+            t.print(nm);
+            y += rowH;
+            continue;
+        }
 
         // A row the black box kept from an earlier boot is drawn faded: it
         // is history, and it sat beside live rows looking exactly like one.
         const bool kept = d->restored;
         const uint16_t dim = Theme::W95_SHADOW;
 
-        // Full LOG leads with evidence type. In a focused category, lead
-        // with the human-readable device name; retain its REAL classifier
-        // type in the detail line. A category never authenticates a name.
+        // Type label (colored), in the system font whatever the row before
+        // left behind.
+        // A category list leads with who it is (its name, a regular's name
+        // or the maker) and puts the type on the line below: the column
+        // already says what kind of thing every row is.
+        const bool byName = s_cat != DetectionType::UNKNOWN;
+        char lead[24];
+        if (byName) {
+            char pv[40];
+            const char* reg = Regulars::nameFor(d->mac);
+            const char* who = reg ? reg : d->name[0] ? Privacy::name(d->name, pv, sizeof pv)
+                            : vendorText(*d)[0] ? vendorText(*d) : detectionTypeName(d->type);
+            snprintf(lead, sizeof lead, "%s", who);
+        } else {
+            snprintf(lead, sizeof lead, "%s", detectionTypeName(d->type));
+        }
+        Theme::bodyFontOff(t);
         t.setTextSize(2);
+        // Room left for the time at the right edge.
+        if (byName) while (lead[0] && t.textWidth(lead) > w - 92) lead[strlen(lead) - 1] = 0;
         t.setTextColor(kept ? dim : Theme::colorFor(d->type), Theme::BG);
         t.setCursor(8, y + topPad);
-        int labelEnd;
-        if (s_category != DetectionType::UNKNOWN) {
-            char pv[40], name[24];
-            const char* who = d->name[0] ? Privacy::name(d->name, pv, sizeof pv)
-                                         : vendorText(*d);
-            snprintf(name, sizeof name, "%s", who);
-            // Leave room for the widest UP+uptime marker on narrow CYD screens.
-            while (name[0] && t.textWidth(name) > w - 92)
-                name[strlen(name) - 1] = 0;
-            t.print(name);
-            labelEnd = 8 + t.textWidth(name);
-        } else {
-            t.print(detectionTypeName(d->type));
-            labelEnd = 8 + t.textWidth(detectionTypeName(d->type));
-        }
+        t.print(lead);
+        const int labelEnd = 8 + t.textWidth(lead);
 
-        // IGNORE is persistent but used to be invisible from the device list.
-        // Keep the badge compact so even 240px rotations retain the identity
-        // fields; the full action word appears as UNIGNORE in the modal.
-        if (IgnoreList::contains(d->mac)) {
-            t.setTextSize(1);
-            const char* badge = t.width() >= 300 ? "IGNORED" : "IGN";
-            const int badgeW = t.textWidth(badge) + 6;
-            const int badgeH = 10;
-            const int bx = labelEnd + 4;
-            const int by = y + topPad + (nameH - badgeH) / 2;
-            t.fillRoundRect(bx, by, badgeW, badgeH, 2, Theme::RED);
-            t.setTextColor(Theme::WHITE, Theme::RED);
-            t.setCursor(bx + 3, by + 1);
-            t.print(badge);
-            labelEnd = bx + badgeW;
-        }
-
-        // MAC + RSSI line
-        t.setTextSize(1);
+        // MAC + RSSI line, in the body font (the system font at size 1
+        // everywhere but the large panels). The type, in a category list.
+        Theme::bodyFontOn(t);
         t.setTextColor(kept ? dim : Theme::WHITE, Theme::BG);
         char mac[24];
-        Privacy::mac(mac, sizeof mac, d->mac);
+        if (byName) snprintf(mac, sizeof mac, "%s", detectionTypeName(d->type));
+        else        Privacy::mac(mac, sizeof mac, d->mac);
         t.setCursor(8, y + detailY);
-        if (s_category != DetectionType::UNKNOWN) t.print(detectionTypeName(d->type));
-        else t.print(mac);
+        t.print(mac);
 
         // RSSI — MAC above runs "XX:XX:XX:XX:XX:XX" (17 chars, 102px
-        // at this font size) starting from x=8, so this column can't
-        // start before ~114 without drawing on top of it.
-        // LOG uses the historic RSSI, but a CATEGORY page is about the
-        // device's presence RIGHT NOW. Do not call a 60-second-old engine
-        // entry LIVE: BLE freshness is 4s and Wi-Fi 6.5s (HUNT's rule).
-        const bool fresh = CategoryRoster::fresh(*d, now);
-        t.setTextColor(kept ? dim : (s_category != DetectionType::UNKNOWN && !fresh
-                                            ? Theme::AMBER : Theme::CYAN), Theme::BG);
-        t.setCursor(116, y + detailY);
-        if (s_category != DetectionType::UNKNOWN && !fresh) {
-            const uint32_t age = kept ? 0 : (uint32_t)(now - d->lastSeen) / 1000u;
-            if (kept) t.print("SAVED");
+        // in the system font) starting from x=8, so this column can't
+        // start before ~114 without drawing on top of it. Measured, so the
+        // body font's wider digits move the columns with them: 116 and 168
+        // in the system font, as they always were.
+        const int rssiX = 8 + t.textWidth("00:00:00:00:00:00") + 6;
+        const int hitsX = rssiX + t.textWidth("-100dBm") + 10;
+        t.setTextColor(kept ? dim : Theme::CYAN, Theme::BG);
+        t.setCursor(rssiX, y + detailY);
+        t.printf("%ddBm", d->rssi);
+        // Closer or further since a couple of seconds ago, for a row that is
+        // actually here: green up for nearer, red down for further, nothing
+        // for the few dB of wobble a still device makes. The same arrow, and
+        // the same deadband, as the raw scan's NEARBY list.
+        // Once the trail holds the last few readings this is the trend over
+        // them (a cyan dash when it is holding steady); until then, the
+        // two-point arrow so a new row still shows which way it is going.
+        if (!kept && d->active) {
+            const int ax = rssiX + t.textWidth("-100dBm") + 3, ay = y + detailY + (detailH - 7) / 2;
+            int dir;
+            if (d->sparkCount >= 4) dir = Trail::trend(*d);
             else {
-                const bool seconds = age < 60u;
-                t.printf("LAST %lu%c", (unsigned long)(seconds ? age : age / 60u),
-                         seconds ? 's' : 'm');
-            }
-        } else t.printf("%ddBm", d->rssi);
-        // Prefer the rolling ~15-second trend. While fewer than three
-        // samples exist, retain the old two-point arrow so a fresh row still
-        // gives immediate directional feedback.
-        if (!kept && d->active && (s_category == DetectionType::UNKNOWN || fresh)) {
-            const int ax = 116 + t.textWidth("-100dBm") + 3, ay = y + detailY;
-            const RssiTrend trend = detectionRssiTrend(*d);
-            if (trend == RssiTrend::APPROACHING) {
-                t.fillTriangle(ax, ay + 6, ax + 6, ay + 6, ax + 3, ay, Theme::GREEN);
-            } else if (trend == RssiTrend::MOVING_AWAY) {
-                t.fillTriangle(ax, ay, ax + 6, ay, ax + 3, ay + 6, Theme::RED);
-            } else if (trend == RssiTrend::STEADY) {
-                t.drawFastHLine(ax, ay + 3, 6, Theme::CYAN);
-            } else {
                 const int delta = (int)d->rssi - (int)d->prevRssi;
-                if (delta >= 4)       t.fillTriangle(ax, ay + 6, ax + 6, ay + 6, ax + 3, ay, Theme::GREEN);
-                else if (delta <= -4) t.fillTriangle(ax, ay, ax + 6, ay, ax + 3, ay + 6, Theme::RED);
+                dir = delta >= 4 ? 1 : delta <= -4 ? -1 : 2;
             }
+            if (dir == 1)       t.fillTriangle(ax, ay + 6, ax + 6, ay + 6, ax + 3, ay, Theme::GREEN);
+            else if (dir == -1) t.fillTriangle(ax, ay, ax + 6, ay, ax + 3, ay + 6, Theme::RED);
+            else if (dir == 0)  t.drawFastHLine(ax, ay + 3, 6, Theme::CYAN);
         }
 
-        // Uniform sighting count plus the compact evidence source. Historical
-        // BlackBox rows predate Stage A, so they fall back to hits and carry no
-        // evidence tag rather than pretending we know how they matched.
-        const unsigned repeats = d->repeats ? (unsigned)d->repeats : (unsigned)d->hits;
+        // Hits
+        t.setTextColor(kept ? dim : Theme::VAPOR_PURPLE, Theme::BG);
+        t.setCursor(hitsX, y + detailY);
+        // Plus what it matched on (MFG, UUID, OUI, SSID...), where that fits
+        // before the ignored tag. Rows read back from flash never knew.
+        char hitsTxt[20];
         const char* ev = evidenceKindShortName(d->evidence);
-        if (s_category == DetectionType::UNKNOWN) {
-            t.setTextColor(kept ? dim : Theme::VAPOR_PURPLE, Theme::BG);
-            t.setCursor(168, y + detailY);
-            if (ev[0]) t.printf("x%u %s", repeats, ev);
-            else       t.printf("x%u", repeats);
+        if (ev[0]) snprintf(hitsTxt, sizeof hitsTxt, "x%u %s", d->hits, ev);
+        else       snprintf(hitsTxt, sizeof hitsTxt, "x%u", d->hits);
+        while (t.textWidth(hitsTxt) > w - 14 - hitsX && strlen(hitsTxt) > 2) hitsTxt[strlen(hitsTxt) - 1] = 0;
+        t.print(hitsTxt);
+        const int hitsEnd = hitsX + t.textWidth(hitsTxt);
+
+        // An ignored device says so on its row (issue #18): a grey tag at the
+        // end of the detail line, IGNORED where it fits and IGN where the
+        // screen is narrow. Grey, because an ignored device is one that has
+        // been told to be quiet.
+        if (IgnoreList::contains(d->mac)) {
+            const char* tag = "IGNORED";
+            if (w - 14 - t.textWidth(tag) - 4 < hitsEnd + 6) tag = "IGN";
+            const int tw2 = t.textWidth(tag) + 4;
+            const int tx  = w - 14 - tw2;
+            if (tx >= hitsEnd + 6) {
+                t.fillRoundRect(tx, y + detailY - 1, tw2, detailH + 1, 2, Theme::W95_SHADOW);
+                t.setTextColor(Theme::WHITE, Theme::W95_SHADOW);
+                t.setCursor(tx + 2, y + detailY);
+                t.print(tag);
+            }
         }
 
         // Timestamp (right edge)
@@ -765,40 +856,38 @@ void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scroll
         // A row the black box kept from an earlier boot carries its
         // wall-clock second instead of a millis() stamp.
         if (d->restored) Clock::formatEpochStamp(d->firstSeen, ts, sizeof(ts));
-        else if (s_category != DetectionType::UNKNOWN && !Clock::trusted()) {
-            // With no trusted time source this is uptime AT the sighting,
-            // not an HH:MM wall clock. Never show an unlabeled 05:10 as 5:10 AM.
-            // UP+ keeps the timestamp useful without inventing local time.
-            const uint32_t sec = d->firstSeen / 1000u;
-            snprintf(ts, sizeof(ts), "UP+%lu:%02lu",
-                     (unsigned long)(sec / 60u), (unsigned long)(sec % 60u));
-        } else Clock::formatStamp(d->firstSeen, ts, sizeof(ts));
+        else             Clock::formatStamp(d->firstSeen, ts, sizeof(ts));
         int tw = t.textWidth(ts);
-        const int tsX = w - tw - 14;
         t.setTextColor(kept ? dim : Theme::VAPOR_PINK, Theme::BG);
-        t.setCursor(tsX, y + topPad);
+        t.setCursor(w - tw - 14, y + topPad);
         t.print(ts);
 
-        // The device's own name shares this top line with an optional compact
-        // RSSI-history sparkline. Text always wins: the chart is only drawn
-        // when there is a clean 30px gap between the type/name area and the
-        // timestamp, so narrow 240px layouts never lose identity information.
-        const char* reg = Regulars::nameFor(d->mac);
+        // The device's own name, in the gap between the type label and the
+        // timestamp. Detection has carried this field all along and nothing
+        // ever drew it, so a Flipper called "Ozzyx", a Pwnagotchi's name,
+        // an iBeacon's deployment and a drone's serial were all being
+        // captured and then thrown away at the last step.
+        //
+        // Truncated to whatever actually fits rather than clipped by the
+        // driver: the timestamp is drawn already and text written past it
+        // would land on top of it. Two characters of margin at each end
+        // keep the columns visibly separate at a glance.
+        // A regular's neighbour-name comes first, in pink, then whatever the
+        // device calls itself. "Gary" on its own when it calls itself nothing.
+        // The last minute of signal, just left of the time, when the gap is
+        // wide enough that the name keeps its room. Text always wins.
         const int nameX = labelEnd + 8;
-        int rightEdge = tsX - 6;
-        bool drawSpark = !kept && d->active && d->rssiHistCount >= 3 &&
-                         (s_category == DetectionType::UNKNOWN || fresh);
-        int sparkX = 0;
-        const int sparkW = 30;
-        const int sparkH = 9;
-        if (drawSpark) {
-            sparkX = tsX - sparkW - 8;
-            if (sparkX < nameX + 18) drawSpark = false;
-            else rightEdge = sparkX - 5;
+        int nameRight = (w - tw - 14) - 6;
+        if (!kept && d->active && d->sparkCount >= 3) {
+            const int sw = 30, sh = 9, sx = (w - tw - 14) - sw - 8;
+            if (sx >= nameX + 18) {
+                drawRowSparkline(t, *d, sx, y + topPad + (nameH - sh) / 2, sw, sh);
+                nameRight = sx - 5;
+            }
         }
-
-        if (s_category == DetectionType::UNKNOWN && (d->name[0] || reg)) {
-            const int nameMax = rightEdge - nameX;
+        const char* reg = Regulars::nameFor(d->mac);
+        if (!byName && (d->name[0] || reg)) {
+            const int nameMax = nameRight - nameX;
             if (nameMax > 0) {
                 char nm[sizeof(d->name) + 16];
                 char pv[40];
@@ -808,6 +897,9 @@ void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scroll
                 else                   snprintf(nm, sizeof nm, "%s", own);
                 while (nm[0] && t.textWidth(nm) > nameMax) nm[strlen(nm) - 1] = '\0';
                 if (nm[0]) {
+                    // Centred against the size-2 type label beside it.
+                    // Sharing its top edge would leave the small text
+                    // hanging off the cap height of the big text.
                     t.setTextColor(kept ? dim : (reg ? Theme::VAPOR_PINK : Theme::WHITE), Theme::BG);
                     t.setCursor(nameX, y + topPad + (nameH - detailH) / 2);
                     t.print(nm);
@@ -815,13 +907,9 @@ void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scroll
             }
         }
 
-        if (drawSpark) {
-            const int sparkY = y + topPad + (nameH - sparkH) / 2;
-            drawMiniRssiSparkline(t, *d, sparkX, sparkY, sparkW, sparkH);
-        }
-
         y += rowH;
     }
+    Theme::bodyFontOff(t);
 
     // Scroll position indicator -- reserved 10px on the right edge
     // (the timestamp column above already stops short of the true
@@ -830,7 +918,7 @@ void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scroll
     Theme::drawScrollbar(t, w - 4, bodyTop, bodyH, count, max, g_scroll);
 
     // Bottom soft buttons
-    drawLogFooter(t, w, h);
+    Theme::drawButtonBar(t, ButtonId::LOG, footer);
 
     if (infoPending)        Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
     else if (confirmPending) drawConfirmPanel(t, w, h, confirmLabel, confirmWatched, confirmHunted, confirmIgnored);

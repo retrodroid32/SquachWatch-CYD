@@ -245,6 +245,22 @@ constexpr uint8_t KIND_HELLO      = 9;
 // READ: "I opened your message", carrying the message's counter. Sealed;
 // not replay-recorded, like HELLO -- nothing acts on it but a tick mark.
 constexpr uint8_t KIND_READ       = 10;
+// HEADSUP: "I just caught one of these", for the squad: the detection's type,
+// its signal, and the last three bytes of its address -- enough for a board
+// that has caught the same device itself to say nothing. Sealed, and
+// replay-recorded like a message: a banner is something acted on. Builds
+// before it do not read kind 11 and drop it without a word.
+constexpr uint8_t KIND_HEADSUP    = 11;
+constexpr size_t  HEADSUP_FRAME_LEN = HDR_LEN + 5 + TAG_LEN;                  // 19
+static_assert(HEADSUP_FRAME_LEN <= FRAME_MAX, "a heads-up fits where a message does");
+// FIX: where a phone in the squad is, from the companion app: latitude and
+// longitude in degrees x 10^7 (little-endian int32) and an accuracy in metres.
+// A board stamps its own catches with it while it is fresh (gnss.h). Sealed,
+// so only the squad reads it; not replay-recorded, like HELLO -- it is a fact
+// about the sender, superseded by the next one. Builds before it drop kind 12.
+constexpr uint8_t KIND_FIX        = 12;
+constexpr size_t  FIX_FRAME_LEN   = HDR_LEN + 9 + TAG_LEN;                    // 23
+static_assert(FIX_FRAME_LEN <= FRAME_MAX, "a position fits where a message does");
 constexpr uint8_t INVITE_PART_BYTES = 12;
 constexpr uint8_t INVITE_PARTS      = 4;
 constexpr size_t  INVITE_BLOB       = INVITE_PART_BYTES * INVITE_PARTS;   // 48
@@ -295,6 +311,8 @@ size_t sealHello(const Crypto& c, const uint8_t mac[6], uint32_t counter, const 
 size_t sealHello(const Crypto& c, const uint8_t mac[6], uint32_t counter, const uint8_t ver[3],
                  uint32_t epoch, uint8_t zonePlusOne, uint8_t* out, size_t cap);
 size_t sealRead(const Crypto& c, const uint8_t mac[6], uint32_t counter, uint32_t msgCounter, uint8_t* out, size_t cap);
+size_t sealHeadsUp(const Crypto& c, const uint8_t mac[6], uint32_t counter,
+                   uint8_t type, int8_t rssi, const uint8_t tail[3], uint8_t* out, size_t cap);
 // The setup byte, per emote. RPS: the sender's throw times three, plus the
 // receiver's -- each 0 rock, 1 paper, 2 scissors. The rest are described with
 // the scripts (EmoteScript::roll); an emote with nothing to agree on sends 0.
@@ -335,6 +353,12 @@ Open openHello(const Crypto& c, const uint8_t mac[6], const uint8_t* in, size_t 
 Open openHello(const Crypto& c, const uint8_t mac[6], const uint8_t* in, size_t len, uint32_t& counter, uint8_t ver[3],
                uint32_t& epoch, uint8_t& zonePlusOne);
 Open   openRead(const Crypto& c, const uint8_t mac[6], const uint8_t* in, size_t len, uint32_t& counter, uint32_t& msgCounter);
+Open   openHeadsUp(const Crypto& c, const uint8_t mac[6], const uint8_t* in, size_t len,
+                   uint32_t& counter, uint8_t& type, int8_t& rssi, uint8_t tail[3]);
+size_t sealFix(const Crypto& c, const uint8_t mac[6], uint32_t counter,
+               int32_t lat7, int32_t lon7, uint8_t accM, uint8_t* out, size_t cap);
+Open   openFix(const Crypto& c, const uint8_t mac[6], const uint8_t* in, size_t len,
+               uint32_t& counter, int32_t& lat7, int32_t& lon7, uint8_t& accM);
 Open openNudge(const Crypto& c, const uint8_t mac[6], const uint8_t* in, size_t len,
                uint32_t& counter, uint8_t ver[3], uint8_t& wifiParts);
 Open openWifiPart(const Crypto& c, const uint8_t mac[6], const uint8_t* in, size_t len,
@@ -430,9 +454,10 @@ struct Replay {
     uint32_t stamp = 0;
     bool fresh(const uint8_t mac[6], uint32_t counter) const;
     void record(const uint8_t mac[6], uint32_t counter);
-    // After a user-confirmed fresh pairing, discard ONLY the selected
-    // peer's old epoch/high-water mark. The other senders stay protected.
-    // Returns false if this peer had no remembered high-water mark.
+    // Fork extra: after the four digits matched on both boards, forget THAT
+    // peer's high-water mark and only that one -- a board whose flash was
+    // erased starts its counter again below it, and every message it sent
+    // was being dropped as a replay. False when it had none.
     bool forgetPeer(const uint8_t mac[6]);
     size_t save(uint8_t out[BYTES]) const;
     // Anything that is not exactly what save() writes loads as an empty table
@@ -454,23 +479,6 @@ struct Counter {
     bool     needsReserve() const { return next >= limit; }
     uint32_t reserve(uint32_t stored);   // returns the new high-water mark
     uint32_t take() { return next++; }
-
-    // Where to start when flash holds NO counter at all: a new board, or one
-    // whose NVS was wiped (the duress PIN, a full USB erase). Starting at 0
-    // there was a reused nonce waiting to happen: the board keeps its MAC,
-    // the user types the same squad phrase, the key comes out identical, and
-    // counters 0, 1, 2... had already been sealed under it before the wipe.
-    // AES-CCM with a repeated nonce leaks the XOR of the two plaintexts and
-    // lets tags be forged. It also made every peer drop the wiped board's
-    // messages as replays until it climbed past their old high-water mark.
-    //
-    // The start is random within the upper half of the 24-bit space, above
-    // anything ordinary use reaches from 0, leaving at least 2^22 counters
-    // before COUNTER_MAX. Two wipes can still land near each other, with odds
-    // of roughly (messages sent since the last wipe) / 2^22.
-    static constexpr uint32_t FRESH_BASE = 0x800000u;
-    static constexpr uint32_t FRESH_SPAN = 0x400000u;
-    static uint32_t freshStart(uint32_t random) { return FRESH_BASE + (random % FRESH_SPAN); }
 };
 
 } // namespace MeshMsg

@@ -2,12 +2,14 @@
 #pragma once
 #if SQUACH_MESH
 #include "squachmesh.h"
+#include "goblin.h"
 #endif
 #include "state.h"
 #include "sd_log.h"
-#include "remote_id.h"
 #include "rid_tracker.h"
 #include "spam_watch.h"
+#include "watch_targets.h"
+#include "hunt_targets.h"
 #include <Preferences.h>
 #include <cstring>   // memcmp, for the inline isWatched()/isHunted() below
 
@@ -20,7 +22,64 @@ struct RawBleResult {
     int8_t  rssi;
     int8_t  prev;       // the reading before this one; equal to rssi until there is one
     char    name[24];   // empty if the device didn't advertise one
+    uint8_t kind;       // RawBleKind: what its advert looks like, for the unnamed ones
 };
+
+// What a raw-scan device's advert says it is, when it gives no name (phones
+// almost never do: iOS keeps "Dave's iPhone" off the air). A best guess from
+// who made the advert and what it is for, so a phone can be picked out of the
+// list and HUNTed. Ranked: a later advert only ever raises the guess.
+enum RawBleKind : uint8_t {
+    RAW_KIND_NONE = 0,
+    RAW_KIND_APPLE,      // Apple, nothing more specific
+    RAW_KIND_SAMSUNG,    // Samsung's company ID: Galaxy phones, also Buds, tags, TVs
+    RAW_KIND_AIRPODS,    // Apple proximity pairing (0x07)
+    RAW_KIND_ANDROID,    // Google Nearby / Quick Share (service 0xFEF3)
+    RAW_KIND_IPHONE,     // Apple Nearby Info / Handoff (0x10, 0x0C): an iPhone, or an iPad, Mac or Watch in use
+};
+// In brackets, so Privacy Mode leaves it alone like "(unnamed)": it is ours, not theirs.
+inline const char* rawBleKindLabel(uint8_t k) {
+    switch (k) {
+        case RAW_KIND_IPHONE:  return "(iPhone?)";
+        case RAW_KIND_ANDROID: return "(Android?)";
+        case RAW_KIND_AIRPODS: return "(AirPods?)";
+        case RAW_KIND_SAMSUNG: return "(Samsung?)";
+        case RAW_KIND_APPLE:   return "(Apple)";
+        default:               return "(unnamed)";
+    }
+}
+// The guess from an advert's raw bytes (length-type-data fields).
+inline uint8_t rawBleKindOf(const uint8_t* p, size_t n) {
+    uint8_t k = RAW_KIND_NONE;
+    auto raise = [&](uint8_t v) { if (v > k) k = v; };
+    for (size_t i = 0; i + 1 < n; ) {
+        const uint8_t len = p[i];
+        if (!len || i + 1 + len > n) break;
+        const uint8_t type = p[i + 1];
+        const uint8_t* d = p + i + 2;
+        const size_t dn = len - 1;
+        if (type == 0xFF && dn >= 2) {
+            const uint16_t cid = (uint16_t)(d[0] | (d[1] << 8));
+            if (cid == 0x004C) {
+                raise(RAW_KIND_APPLE);
+                for (size_t j = 2; j + 1 < dn; ) {          // Continuity: type, length, data
+                    const uint8_t t = d[j], l = d[j + 1];
+                    if (t == 0x10 || t == 0x0C) raise(RAW_KIND_IPHONE);
+                    else if (t == 0x07)         raise(RAW_KIND_AIRPODS);
+                    j += 2 + l;
+                }
+            } else if (cid == 0x0075) raise(RAW_KIND_SAMSUNG);
+        } else if ((type == 0x16 && dn >= 2) || type == 0x02 || type == 0x03) {
+            // Service data (its UUID first), or a list of 16-bit service UUIDs.
+            for (size_t j = 0; j + 1 < dn; j += 2) {
+                if ((uint16_t)(d[j] | (d[j + 1] << 8)) == 0xFEF3) raise(RAW_KIND_ANDROID);
+                if (type == 0x16) break;
+            }
+        }
+        i += 1 + len;
+    }
+    return k;
+}
 
 #if SQUACH_MESH
 // Phase 0: does advertising cost anything worth caring about?
@@ -87,6 +146,9 @@ namespace Mesh {
     // The visitor, or nullptr. Goes stale on its own if the peer walks away.
     const SquachMesh::Peer* peer();
     const uint8_t*          peerMac();
+    // A goblin from Network Goblin Scout in range (goblin.h), or nullptr. One
+    // at a time, the first heard; stale like a peer. Never a detection.
+    const Goblin::Visitor*  goblin();
     // How many SquachWatches have been heard in the last twenty seconds (PEER_STALE_MS) --
     // the visitor and everybody else. For the small "+2" beside him.
     uint8_t                 squadCount(uint32_t now);
@@ -125,19 +187,6 @@ struct ScanFlushStats {
 };
 ScanFlushStats scanFlushStats();
 
-// Stage-1 performance telemetry for the two bounded radio mailboxes.
-// Depth/high-water are entries, drops are since boot, drainAvgUs/drainMaxUs
-// measure loop-task work only, and budgetHits counts passes that deliberately
-// left work queued to protect UI/frame latency.
-struct QueuePerfStats {
-    uint8_t  bleDepth,  bleHighWater;
-    uint8_t  wifiDepth, wifiHighWater;
-    uint32_t bleDropped,  wifiDropped;
-    uint32_t bleDrainAvgUs, wifiDrainAvgUs;
-    uint32_t bleDrainMaxUs, wifiDrainMaxUs;
-    uint32_t bleBudgetHits, wifiBudgetHits;
-};
-
 // The heap at each step of the radios coming up, for DIAGNOSTICS: a board
 // that is short of heap in one place and not another says WHICH radio took
 // it only if someone wrote the numbers down on the way. free/largest, bytes.
@@ -157,15 +206,25 @@ uint32_t bleArrivals();
 void     bleArrivalsRoll(uint32_t now);
 #endif
 void     radioReport(bool withScan);   // the RADIO console command
+#if SQW_WIFI_5G
+bool     wifi5Enabled();                // 5 GHz on, and the radio accepted some channels
+void     setWifi5Enabled(bool on);      // takes effect at the next sweep
+#endif
 extern char g_bootRadioLine[192];     // how the radios started this boot
+// HUMAN SENSING on the boards with the extra screens (SENSE_RICH) listens to
+// the whole channel while it has the radio, for SCOPE's paths. The detector's
+// promiscuous handler stays installed, so it is told to drop what it is fed
+// until sensing hands the radio back.
+extern volatile bool g_sniffMuted;
 uint32_t advertsSeen();      // adverts the radio has handed over since boot, seatbelt or not
 const volatile uint32_t* advertKinds();   // [ind, direct, scan, nonconn, other] since boot
 // The scan window, 1..100 of the 100 ms interval, changed live: WINDOW N on
 // the console. For pricing the WiFi/Bluetooth radio-time trade on the bench.
 void     setScanWindow(uint8_t w);
-// Base window plus temporary boost: the watch can choose its normal listen
-// percentage while SquachMesh can temporarily lift it for an invite, then
-// return to the selected base instead of a hard-coded value.
+// The window the scan runs at when nothing special is going on, and the
+// invite boost that lifts it to 99 for a while and puts it back. Two owners
+// (the watch's battery setting, the squad invite) with one arbiter, so the
+// invite ending never lands the watch back on a window it had moved off.
 void     setScanWindowBase(uint8_t w);
 void     setScanBoost(bool on);
 void     setScanInterval(uint16_t ms, uint8_t window);   // bench: INTERVAL ms window
@@ -176,9 +235,6 @@ uint32_t advertsDropped();   // adverts the seatbelt refused for want of heap
 // LOG on the console: the RAM log as the LOG screen reads it, newest first,
 // with KEPT on the rows the black box brought back from an earlier boot.
 void     logDump();
-#if defined(FREENOVE35_N)
-void     logDumpTick(bool locked);
-#endif
 
 class DetectionEngine {
 public:
@@ -188,40 +244,34 @@ public:
     uint8_t  logCount() const { return _logCount; }
     const Detection* logAt(uint8_t idx) const;     // 0 = newest
     const Detection* latest() const { return _latest; }
-    uint32_t latestChangeMs() const { return _latestChangeMs; }
-    using AlertOpportunitySink = void (*)(const Detection&);
-    void setAlertOpportunitySink(AlertOpportunitySink sink) { _alertSink = sink; }
-    // Current RAM row for a specific device/type. ALERT uses this to keep the
-    // signal trend live while retaining its immutable alert snapshot for
-    // identity and acknowledgement bookkeeping.
-    const Detection* findDetection(const uint8_t* mac, DetectionType type) const;
+    // Whether latest() is a row the log had never held, as opposed to a
+    // device that went stale and came back -- which the engine announces
+    // again (firstSeen is reset in the reactivation branches, so the alert
+    // card goes up for it too). A re-sighting is news to the screen, not to
+    // the room; the CrowPanel 7's buzzer reads this to tell the two apart.
+    // Nothing else can: hits climbs per frame on WiFi, and alerts only
+    // moves under AUTO SNOOZE. True to the RAM log only -- a device evicted
+    // from the ring and seen again reads as new, as the LOG screen shows it.
+    bool latestIsNew() const { return _latestNew; }
+    // Bumped every time latest() is pointed at a sighting worth announcing (a
+    // new row, a device coming back, a deauth flood). The screens remember
+    // the last number they announced, so a catch is announced once, whenever
+    // the loop gets to it -- not only if it got there within 200 ms.
+    uint32_t latestSeq() const { return _latestSeq; }
+    // When a row reaching ALERT RULES' MIN REPEATS was published (0: never).
+    // Its firstSeen is the arrival, seconds earlier, so the alert path's
+    // freshness check measures from this instead for that row.
+    uint32_t latestRepeatMs() const { return _latestRepeatMs; }
     uint16_t countByType(DetectionType t) const { return _typeCounts[(uint8_t)t]; }
-    // New detection rows this boot, independent of lifetime NVS totals.
-    uint32_t bootTypeCount(DetectionType t) const {
-        return (uint8_t)t < (uint8_t)DetectionType::COUNT
-             ? _bootByType[(uint8_t)t] : 0u;
+    // New devices of this type since boot (not cut by the RAM ring or by
+    // going quiet): the total half of CLEAR's LIVE/TOTAL tiles. Fork extra.
+    uint16_t bootTypeCount(DetectionType t) const {
+        return (uint8_t)t < (uint8_t)DetectionType::COUNT ? _bootByType[(uint8_t)t] : 0;
     }
 
     // Lifetime total across reboots (persisted to NVS), unlike the
     // live _typeCounts above which decay when a detection goes stale.
     uint32_t lifetimeTotal() const { return _lifetimeTotal; }
-
-    QueuePerfStats queuePerf() const {
-        QueuePerfStats s = {};
-        s.bleDepth      = (uint8_t)((_bleQHead + BLE_Q_CAP - _bleQTail) % BLE_Q_CAP);
-        s.bleHighWater  = _bleQHighWater;
-        s.wifiDepth     = (uint8_t)((_wifiQHead + WIFI_Q_CAP - _wifiQTail) % WIFI_Q_CAP);
-        s.wifiHighWater = _wifiQHighWater;
-        s.bleDropped    = _bleQDropped;
-        s.wifiDropped   = _wifiQDropped;
-        s.bleDrainAvgUs = _bleDrainAvgUs;
-        s.wifiDrainAvgUs= _wifiDrainAvgUs;
-        s.bleDrainMaxUs = _bleDrainMaxUs;
-        s.wifiDrainMaxUs= _wifiDrainMaxUs;
-        s.bleBudgetHits = _bleBudgetHits;
-        s.wifiBudgetHits= _wifiBudgetHits;
-        return s;
-    }
 
     // Lifetime count PER TYPE, surviving reboots -- the live _typeCounts
     // decay as detections go stale, so they cannot answer "how many Flock
@@ -248,13 +298,10 @@ public:
     // rather than a network name -- see pwnagotchiName(). It travels as a
     // flag instead of being re-derived in processWiFiQ() because the JSON
     // it came from is in the frame, and the frame is gone by then.
-    // `flockWildcardProbe` does the same for an empty-SSID probe request:
-    // the frame-level behavior is parsed in the callback, then combined with
-    // the address evidence later on the loop task.
     void IRAM_ATTR postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel,
                             const char* ssid = nullptr, bool encrypted = false,
-                            bool pwnagotchi = false, bool remoteId = false,
-                            bool flockWildcardProbe = false);
+                            bool pwnagotchi = false, bool drone = false,
+                            bool wildcardProbe = false);
 
     // Called from the promiscuous WiFi Rx callback (IRAM_ATTR context)
     // when a deauthentication management frame is seen. A single
@@ -263,10 +310,9 @@ public:
     // attack, which processDeauthQ() (run from loop()) is what
     // actually decides, via a rolling window + cooldown rather than
     // firing per frame.
-    void IRAM_ATTR postDeauth(const uint8_t* mac, int8_t rssi, uint8_t channel);
+    void IRAM_ATTR postDeauth(const uint8_t* mac, int8_t rssi, uint8_t channel, bool bcast = false);
 
-    // Called from the BLE scan callback when a hit is found. On device this
-    // only enqueues the compact result; loop() owns the live log/counters.
+    // Called from the BLE scan callback when a hit is found.
     void postBle(Detection d);
 
     // ---- Remote ID ---------------------------------------------------
@@ -274,24 +320,42 @@ public:
     // call for every advert; it returns immediately for anything that is
     // not a Remote ID message.
     //
-    // Assemble up to eight aircraft independently across alternating
-    // broadcasts; keep the legacy latest-record getter for the current UI.
-    // The full table is read-only; callers must use millis() for the TTL.
-    // Returns a snapshot for THIS aircraft, never a racy global latest
-    // record that a concurrent Wi-Fi Remote ID packet may have replaced.
+    // Only ONE aircraft is kept, the most recent, and it resets whenever a
+    // different MAC starts talking. A drone sends Basic ID, Location and
+    // System as separate adverts, so a single accumulating record is what
+    // turns three partial messages into one useful answer -- and one
+    // record is the right number for a screen this size, where the
+    // question is "what is that thing" rather than "catalogue the sky".
+    // Remote ID, one record per aircraft (rid_tracker.h, fork extra). Each
+    // merges the message into that aircraft's record and hands back a copy
+    // of it in `decoded`; false when there was no Remote ID in it.
     bool mergeRemoteId(const uint8_t* mac, const uint8_t* payload, uint8_t len,
                        RemoteId::Info* decoded = nullptr);
-    void mergeRemoteIdWifiPack(const uint8_t* mac, const uint8_t* pack, uint16_t len);
+    bool mergeRemoteIdBeacon(const uint8_t* mac, const uint8_t* ies, uint16_t len,
+                             RemoteId::Info* decoded = nullptr);
+    // This address's record, from whichever transport heard it last.
+    bool remoteIdFor(const uint8_t* mac, RemoteId::Info& out) const;
+    uint8_t remoteIdCount() const;                       // aircraft heard in the last 30 s
+    bool remoteIdAt(uint8_t idx, RemoteId::Tracker::Contact& out) const;
+    // The aircraft heard most recently (copies: the record moves under you).
     const RemoteId::Info& remoteId() const { return _rid; }
     const uint8_t*        remoteIdMac() const { return _ridMac; }
-    // BLE RX and Wi-Fi queue drain run on different FreeRTOS tasks.
-    // Return copied read-only contacts, never pointers to a moving table.
-    uint8_t remoteIdTrackCount(uint32_t now) const;
-    bool copyRemoteIdTrack(uint8_t index, uint32_t now,
-                           RemoteId::Tracker::Contact& out) const;
 
     // Called from the BT Classic inquiry callback when a name match hits.
     void postBtClassic(Detection d);
+
+    // A LoRaWAN operator's network (Lora::OpAlert), from loop(). The same
+    // merge by address as postBle(), with one difference that is the reason
+    // it is separate: postBle() re-announces a row that went stale, and a row
+    // goes stale after STALE_MS of silence. That is right for an AirTag, which
+    // advertises every two seconds, and wrong for a network whose meters speak
+    // every ten minutes -- every frame would be a comeback and every comeback
+    // an alert. Here a row comes back quietly unless the operator has been
+    // unheard for LORA_GONE_MS, which is long enough to mean you left.
+    void postLora(Detection d);
+    static const uint32_t LORA_GONE_MS = 60UL * 60UL * 1000UL;
+    // ...and how long before its row stops counting as here (expireStale).
+    static const uint32_t LORA_STALE_MS = 10UL * 60UL * 1000UL;
 
     // Called from the BLE scan callback while a raw BLE scan is active
     // (see startRawBleScan()) -- every advertisement, not just known
@@ -318,8 +382,6 @@ public:
 
     void     startRawWifiScan();
     bool     rawWifiScanDone() const;
-    // Distinguish a failed or timed-out radio sweep from a genuinely empty list.
-    bool     rawWifiScanFailed() const;
     uint8_t  rawWifiCount() const;
     const char* rawWifiSsid(uint8_t idx) const;        // "" if idx is out of range
     int8_t   rawWifiRssi(uint8_t idx) const;
@@ -332,6 +394,11 @@ public:
     // Bluetooth update mode (see ota_ble.h) gets the radio to itself: BLE
     // scanning, WiFi capture and mesh advertising all stop until
     // stopUpdateRadio(). Call startUpdateRadio() BEFORE OtaBle::begin().
+    // A boot without the Bluetooth stack (call before init()): HUMAN SENSING
+    // on a board with no PSRAM needs its heap (issue #175). bleUp() says
+    // whether this boot has the stack.
+    static void skipBleThisBoot();
+    static bool bleUp();
     void     startUpdateRadio();
     void     stopUpdateRadio();
     // The watch's duty cycle: WiFi off (and BLE scanning too, if asked)
@@ -341,56 +408,38 @@ public:
     bool     radiosResting();
 
     // ---- Watched targets ("stalker tracker") -------------------------
-    // Session-only, bounded exactly like HUNT: up to eight BLE/Wi-Fi targets.
-    // Every target keeps its own RSSI history and alert cooldown. One target
-    // at a time may be "active" only while its alert detail is on screen; the
-    // selected WATCH list itself remains independent of that detail.
-    enum class WatchKind : uint8_t { NONE, BLE, WIFI };
-    static const uint8_t WATCH_TARGET_CAP = 8;
-    struct WatchTargetInfo {
-        WatchKind kind = WatchKind::NONE;
-        uint8_t   mac[6] = {0};
-        char      label[24] = "";
-        int8_t    rssi = -127;
-        int8_t    previousRssi = -127;
-        uint8_t   samples = 0;
-        RssiTrend trend = RssiTrend::UNKNOWN;
-        uint32_t  lastSeenMs = 0;
-        bool      seen = false;
-        bool      needsAcknowledgement = false;
-    };
-    enum class WatchToggle : uint8_t { ADDED, REMOVED, FULL };
-
-    WatchToggle toggleWatchBle(const uint8_t* mac, const char* name);
-    WatchToggle toggleWatchWifi(const uint8_t* bssid, const char* ssid);
-    bool        isWatched(const uint8_t* mac, bool ble) const;
-    uint8_t     watchTargetCount() const { return _watchTargetCount; }
-    bool        watchTargetInfo(uint8_t idx, WatchTargetInfo& out) const;
-    bool        activateWatchTarget(uint8_t idx);
-    void        deactivateWatch();
-    // A watch hit remains visible on the WATCH pill after its full-screen
-    // card is minimized; it is removed only by ACK or UNWATCH.
-    void        acknowledgeWatch();
+    // Up to eight at once (watch_targets.h; a fork extra -- upstream
+    // watches one), session-only. Checked against every BLE advertisement
+    // and WiFi frame the scan already parses, known vendor or not. BLE
+    // addresses that rotate (AirTags, phones) defeat it by design; most
+    // consumer gear does not rotate.
+    using WatchKind = TargetKind;
+    static const uint8_t WATCH_TARGET_CAP = WatchTargets::CAP;
+    using WatchTargetInfo = WatchTargets::Info;
+    using WatchToggle     = WatchTargets::Toggle;
+    WatchToggle toggleWatchBle(const uint8_t* mac, const char* name) { return _watch.toggle(mac, name, TargetKind::BLE); }
+    WatchToggle toggleWatchWifi(const uint8_t* bssid, const char* ssid) { return _watch.toggle(bssid, ssid, TargetKind::WIFI); }
+    uint8_t     watchTargetCount() const { return _watch.count(); }
+    bool        watchTargetInfo(uint8_t idx, WatchTargetInfo& out) const { return _watch.info(idx, out); }
+    bool        activateWatchTarget(uint8_t idx) { return _watch.activate(idx); }
+    void        deactivateWatch() { _watch.deactivate(); }
+    // A hit stays marked on the WATCH pill after its card is minimised,
+    // until ACK or UNWATCH.
+    void        acknowledgeWatch() { _watch.acknowledge(); }
     uint8_t     watchUnacknowledgedCount() const;
-    void        clearWatch();     // remove active alert target only
-    void        clearWatches();   // remove every selected WATCH target
-
-    // Compatibility/direct-entry helpers: ensure this target is selected and
-    // make it the active detail target.
-    void watchBle(const uint8_t* mac, const char* name);
-    void watchWifi(const uint8_t* bssid, const char* ssid);
-
-    WatchKind watchKind() const { return _watchKind; }
-    const char* watchLabel() const { return _watchLabel; }
-
-    // Recent signal history for the active alert target.
-    uint8_t watchRssiCount() const;
-    int8_t  watchRssiAt(uint8_t idx) const;
-
-    // Consumes the newest pending watched-device hit and makes that device the
-    // active alert target before returning true.
-    bool watchHitPending();
-
+    void        clearWatch() { _watch.removeActive(); }   // the active one leaves the list
+    void        clearWatches() { _watch.clear(); }         // every one does
+    // On the list (if there is room) and active: the card's own target.
+    void watchBle(const uint8_t* mac, const char* name) { _watch.select(mac, name, TargetKind::BLE); }
+    void watchWifi(const uint8_t* bssid, const char* ssid) { _watch.select(bssid, ssid, TargetKind::WIFI); }
+    WatchKind watchKind() const { return _watch.activeKind(); }
+    const char* watchLabel() const { return _watch.activeLabel(); }
+    // True when this exact address is the one currently being watched -- what
+    // makes the confirm panel's WATCH button a toggle rather than a one-way
+    // door, the same way IGNORE already reads IgnoreList::contains(). The kind
+    // has to match too: a BLE address and a WiFi BSSID are separate
+    // namespaces, so a collision across them would be a wrong answer rather
+    // than a near miss.
     // ---- AUTO SNOOZE -----------------------------------------------------
     // How much stronger a device has to come back before it may interrupt
     // again once it has used up its allowance. RSSI wobbles by about five
@@ -427,8 +476,8 @@ public:
     // (sim/detection_sim.cpp) and this is pure arithmetic over the log --
     // one copy here means the emulator gates alerts exactly as the board
     // does, instead of a second implementation drifting from this one.
-    // Tracker flood state. main.cpp consults this only after the normal
-    // alert-policy gates have already allowed the sighting to interrupt.
+    // The spam-flood watch: see spam_watch.h. The alert gate in main.cpp asks
+    // it; the engine feeds it from expireStale() and a once-a-minute count.
     SpamWatch& spam() { return _spam; }
 
     AlertGate alertGate(const uint8_t* mac, uint8_t afterN, bool exempt, bool still = false) {
@@ -471,65 +520,75 @@ public:
     return AlertGate::ALLOW;             // not in the log: nothing to go on
     }
 
-    // Per-type cooldown shares Detection::lastAlertMs with AUTO SNOOZE: both
-    // answer the same question -- when did this device last actually
-    // interrupt? Implemented separately by firmware and emulator so neither
-    // reaches through the other's private log-index implementation.
-    bool alertCooldownReady(const uint8_t* mac, DetectionType type,
-                            uint16_t cooldownSec, uint32_t now) const;
-    void noteAlertRaised(const uint8_t* mac, DetectionType type, uint32_t now);
+    bool isWatched(const uint8_t* mac, bool ble) const {
+        return _watch.contains(mac, ble ? TargetKind::BLE : TargetKind::WIFI);
+    }
 
-    // ---- Hunt targets + active HUNT MODE target -----------------------
-    // Up to eight session-only targets may be selected at once. The HUNT
-    // list ranks them by current RSSI; one of those targets can then be made
-    // active for the existing full-screen gauge. WATCH remains completely
-    // independent.
-    static const uint8_t HUNT_TARGET_CAP = 8;
-    struct HuntTargetInfo {
-        WatchKind kind = WatchKind::NONE;
-        uint8_t   mac[6] = {0};
-        char      label[24] = "";
-        int8_t    rssi = -127;
-        int8_t    previousRssi = -127;
-        uint8_t   samples = 0;
-        RssiTrend trend = RssiTrend::UNKNOWN;
-        uint32_t  lastSeenMs = 0;
-        bool      seen = false;
-    };
-    // Single coherent HUNT gauge snapshot. NimBLE writes on its host task;
-    // the frame renderer must not mix a newly arrived timestamp with an
-    // old sample count or a half-reset RSSI history.
-    struct HuntSignalSnapshot {
-        WatchKind kind = WatchKind::NONE;
-        uint8_t channel = 0;
-        uint8_t samples = 0;
-        uint32_t lastSeenMs = 0;
-        int8_t rssi[8] = {0};  // chronological, oldest first
-    };
-    enum class HuntToggle : uint8_t { ADDED, REMOVED, FULL };
+    // Recent signal-strength history for the current watch target --
+    // sampled independently of the alert cooldown above (every ~2s the
+    // target is actually seen, not just once per 30s alert), so it
+    // fills in fast enough to show a real trend the first time someone
+    // looks at the watch-alert screen. Reset whenever the watched
+    // target changes. idx 0 = oldest, ascending -- a sparkline reads
+    // left-to-right as time moving forward, the opposite convention
+    // from logAt()'s newest-first list.
+    uint8_t watchRssiCount() const { return _watch.activeRssiCount(); }
+    int8_t  watchRssiAt(uint8_t idx) const { return _watch.activeRssiAt(idx); }
 
+    // True exactly once per hit (consumed on read) -- main.cpp polls
+    // this once per CLEAR-loop tick to trigger the dedicated
+    // watch-alert screen. Cooldown-gated (see WATCH_COOLDOWN_MS) so a
+    // target that just sits nearby doesn't re-fire every single
+    // advertisement/frame.
+    bool watchHitPending();
+    // A hit on the current watch as though it had just been heard at this
+    // signal, cooldown and all -- for the console's WATCHTEST, which picks
+    // a device out of the log rather than waiting for one to be heard.
+    void forceWatchHit(int8_t rssi) { _watch.forceHit(rssi, millis()); }
+
+    // ---- Hunt target (HUNT MODE's live gauge) -------------------------
+    // A second, completely independent slot from the watch target above
+    // -- picking HUNT on a device no longer overwrites whatever's being
+    // passively WATCHed (or vice versa), so you can leave a watch
+    // running in the background and go fox-hunt something else entirely
+    // without losing it. Same session-only lifetime, same one-target-
+    // at-a-time replacement rule, just its own mac/label/RSSI history.
+    // No alert flag/cooldown of its own -- HUNT MODE is a screen you're
+    // actively looking at already, so there's nothing to pop up over.
+    // rawKind (RawBleKind): what the raw scan took the device for. A phone's
+    // kind turns on the ID-change watch below; 0 for everything else.
+    //
+    // Up to eight HUNT targets at once (hunt_targets.h; a fork extra):
+    // HUNT TARGETS ranks them by live signal and one at a time is on the
+    // gauge (the "active" one, below). huntBle()/huntWifi() put a device on
+    // the list and on the gauge, as upstream's callers expect.
+    static const uint8_t HUNT_TARGET_CAP = HuntTargets::CAP;
+    using HuntTargetInfo     = HuntTargets::Info;
+    using HuntSignalSnapshot = HuntTargets::Snapshot;
+    using HuntToggle         = HuntTargets::Toggle;
     HuntToggle toggleHuntBle(const uint8_t* mac, const char* name);
     HuntToggle toggleHuntWifi(const uint8_t* bssid, const char* ssid);
-    bool       isHunted(const uint8_t* mac, bool ble) const;
-    uint8_t    huntTargetCount() const { return _huntTargetCount; }
+    uint8_t    huntTargetCount() const;
     bool       huntTargetInfo(uint8_t idx, HuntTargetInfo& out) const;
     bool       activateHuntTarget(uint8_t idx);
-    void       deactivateHunt();       // leave the gauge; keep the selected list
-    void       clearHunt();            // remove the active target from the selected list
-    void       clearHunts();           // remove every selected target
-
-    // Direct entry used by places such as the SquachMesh roster: ensure this
-    // target is selected and make it the active gauge target immediately.
-    bool huntBle(const uint8_t* mac, const char* name);
+    void       deactivateHunt();   // leave the gauge; the list stays
+    void       clearHunts();       // every target off the list
+    // rawKind (RawBleKind): what the raw scan took the device for. A phone's
+    // kind turns on the ID-change watch below; 0 for everything else.
+    bool huntBle(const uint8_t* mac, const char* name, uint8_t rawKind = 0);
     bool huntWifi(const uint8_t* bssid, const char* ssid);
-
-    WatchKind huntKind() const { return _huntKind; }   // active gauge target, if any
+    void clearHunt();   // the active target off the list
+    // The hunt half of isWatched(): any target on the list.
+    bool isHunted(const uint8_t* mac, bool ble) const;
+    WatchKind huntKind() const { return _huntKind; }   // the gauge's target, if any
     const char* huntLabel() const { return _huntLabel; }
     uint8_t huntRssiCount() const;
     int8_t  huntRssiAt(uint8_t idx) const;
+    // The gauge's readings at one instant: a reading arriving on the radio
+    // task mid-frame cannot mix a new timestamp with an old count.
     bool    huntSignalSnapshot(HuntSignalSnapshot& out) const;
-    // True only while the selected HUNT target has actually been heard
-    // within the short radio-loss window (not the 60s LOG retention).
+    // Heard within the radio-loss window (hunt_signal.h), not just "in the
+    // log": a target that has gone reads NO SIGNAL, not its last strength.
     bool    huntSignalFresh(uint32_t now) const;
 
     // Called from the BLE scan callback (every advertisement, any
@@ -538,6 +597,81 @@ public:
     // member.
     void checkWatchBle(const uint8_t* mac, int8_t rssi);
     void checkHuntBle(const uint8_t* mac, int8_t rssi);
+
+    // ---- A hunted phone that changed its ID -----------------------------
+    // Phones take a new random Bluetooth address every ~15 minutes, and the
+    // hunt, which follows one address, goes quiet. Hunting something the raw
+    // scan labelled (iPhone?, Android?...), every advert of that same kind is
+    // noted with when its address was first heard; once the target has been
+    // quiet HUNT_SWAP_QUIET_MS, an address of its kind first heard no earlier
+    // than just before the target went quiet, within HUNT_SWAP_DB of its last
+    // reading, is offered: "it changed its ID?". A guess, so the HUNT screen
+    // asks. Called from the BLE scan callback with the advert's bytes.
+    static const uint32_t HUNT_SWAP_QUIET_MS  = 10000;   // ~30 adverts missed
+    static const uint32_t HUNT_SWAP_MAX_MS    = 600000;  // after 10 min quiet, stop guessing
+    static const uint32_t HUNT_SWAP_OVERLAP_MS = 3000;   // the new address can start a moment before the old stops
+    static const int      HUNT_SWAP_DB        = 15;
+    static const uint8_t  HUNT_OTHERS_CAP     = 32;
+    static const uint32_t HUNT_OTHERS_BUSY_MS = 60000;   // evicting one heard this lately = the table is too small for the room
+    void checkHuntSwap(const uint8_t* mac, int8_t rssi, const uint8_t* adv, size_t len, uint32_t now) {
+        if (_huntKind != WatchKind::BLE || !_huntBleKind || _swapReady || !adv) return;
+        if (memcmp(mac, _huntMac, 6) == 0) return;
+        if (rawBleKindOf(adv, len) != _huntBleKind) return;
+        int idx = -1, stalest = 0;
+        for (uint8_t i = 0; i < _huntOthersN; i++) {
+            if (memcmp(_huntOthers[i].mac, mac, 6) == 0) { idx = i; break; }
+            if ((int32_t)(_huntOthers[i].last - _huntOthers[stalest].last) < 0) stalest = i;
+        }
+        if (idx < 0) {
+            // Full: the address heard least lately goes, which is an ID a
+            // phone has already rotated away from. Phones still in the room
+            // keep their entries, so a bystander is never mistaken for new.
+            // If even the stalest was heard in the last minute, the room has
+            // more of this kind than the table holds and nobody can say who
+            // is new: the newcomer is marked unknown and never offered.
+            bool unknown = false;
+            if (_huntOthersN < HUNT_OTHERS_CAP) idx = _huntOthersN++;
+            else { idx = stalest; unknown = (uint32_t)(now - _huntOthers[idx].last) < HUNT_OTHERS_BUSY_MS; }
+            memcpy(_huntOthers[idx].mac, mac, 6);
+            _huntOthers[idx].first = now;
+            _huntOthers[idx].declined = false;
+            _huntOthers[idx].unknown = unknown;
+        }
+        _huntOthers[idx].last = now;
+        const HuntOther& o = _huntOthers[idx];
+        if (o.declined || o.unknown || !_huntSeenMs) return;
+        const uint32_t quiet = now - _huntSeenMs;
+        if (quiet < HUNT_SWAP_QUIET_MS || quiet > HUNT_SWAP_MAX_MS) return;
+        if ((int32_t)(o.first - (_huntSeenMs - HUNT_SWAP_OVERLAP_MS)) < 0) return;   // was already about
+        const int d = (int)rssi - (int)_huntSeenRssi;
+        if (d > HUNT_SWAP_DB || d < -HUNT_SWAP_DB) return;
+        memcpy(_swapMac, mac, 6);
+        _swapRssi = rssi;
+        _swapReady = true;
+    }
+    bool    huntSwapOffered() const { return _swapReady; }
+    int8_t  huntSwapRssi() const { return _swapRssi; }
+    uint8_t huntBleKind() const { return _huntBleKind; }
+    // YES: the hunt follows the new address, keeping its readings.
+    void huntSwapAccept(uint32_t now) {
+        if (!_swapReady) return;
+        huntRetarget(_swapMac);
+        memcpy(_huntMac, _swapMac, 6);
+        _huntSeenMs = now; _huntSeenRssi = _swapRssi;
+        _swapReady = false;
+    }
+    // NO: that address is not asked about again this hunt.
+    void huntSwapDecline() {
+        for (uint8_t i = 0; i < _huntOthersN; i++)
+            if (memcmp(_huntOthers[i].mac, _swapMac, 6) == 0) _huntOthers[i].declined = true;
+        _swapReady = false;
+    }
+    // The raw scan's guess for a device in its list, 0 if it is not there.
+    uint8_t rawBleKindFor(const uint8_t* mac) const {
+        for (uint8_t i = 0; i < _rawBleCount; i++)
+            if (memcmp(_rawBle[i].mac, mac, 6) == 0) return _rawBle[i].kind;
+        return 0;
+    }
 
     // SD log helper accessor.
     SdLog& sd() { return _sd; }
@@ -559,31 +693,17 @@ private:
     // sightings on disk (see uiLogRow). Sixty-four is still four screens of
     // rows before the first flash read, and it gave back nearly 8 KB.
     static const uint8_t  LOG_CAP       = 64;
-    // Keep the mailbox in internal RAM; the classic targets have tighter heap.
+    // Fork extra: a bigger mailbox. A busy channel's burst outran eight
+    // slots between two loop passes; the S3 boards have the RAM for more.
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
     static const uint8_t  WIFI_Q_CAP    = 64;
 #else
     static const uint8_t  WIFI_Q_CAP    = 16;
 #endif
     static const uint32_t STALE_MS      = 60000;
-    static const uint32_t ALERT_GRACE_MS= 200;
-    // Manual/raw browsers: enough room for a dense room without making
-    // either list unbounded. Raw BLE is ~2 KB; the Wi-Fi snapshot is ~3 KB.
+    // The raw Bluetooth list (fork extra: 64, up from 20). A busy room has
+    // more than twenty, and a row is 32 bytes.
     static const uint8_t  RAW_BLE_CAP   = 64;
-    static const uint8_t  RAW_WIFI_CAP  = 64;
-
-    // Known BLE detections cross from NimBLE's host task to the Arduino loop
-    // through this bounded mailbox. Keeping _log/_typeCounts loop-owned means
-    // UI readers never race a callback that is rewriting the same row.
-    static const uint8_t BLE_Q_CAP = 16;
-    Detection _bleQ[BLE_Q_CAP];
-    volatile uint8_t   _bleQHead = 0;
-    volatile uint8_t   _bleQTail = 0;
-    volatile uint8_t   _bleQHighWater = 0;
-    volatile uint32_t  _bleQDropped = 0;
-    uint32_t _bleDrainAvgUs = 0, _bleDrainMaxUs = 0, _bleBudgetHits = 0;
-    void      processBleQ(uint32_t budgetUs, uint8_t maxItems);
-    void      applyBle(Detection d);
 
     // Raw (unfiltered) BLE scan results -- see startRawBleScan(). Not a
     // ring buffer like _log: entries are looked up by MAC and updated
@@ -592,19 +712,6 @@ private:
     RawBleResult _rawBle[RAW_BLE_CAP];
     uint8_t      _rawBleCount = 0;
 
-    // WiFi.scanNetworks() owns its result table and scanDelete() frees it.
-    // Keep a compact snapshot so WATCH/HUNT can temporarily leave the raw
-    // scanner and BACK can restore the exact list instead of rescanning.
-    struct RawWifiResult {
-        uint8_t bssid[6];
-        int8_t  rssi;
-        uint8_t channel;
-        bool    open;
-        char    ssid[33];
-    };
-    RawWifiResult _rawWifi[RAW_WIFI_CAP];
-    uint8_t       _rawWifiCachedCount = 0;
-
     struct WiFiQEntry {
         uint8_t mac[6];
         int8_t  rssi;
@@ -612,30 +719,53 @@ private:
         char    ssid[33];  // empty string if none (see postWiFi)
         bool    encrypted; // beacon Privacy bit; meaningless without an ssid
         bool    pwnagotchi;// ssid holds a pwnagotchi's name, not a network's
-        bool    remoteId;  // ASTM F3411 Wi-Fi Beacon vendor IE matched
-        bool    flockWildcardProbe; // probe request carried empty SSID IE
+        bool    drone;     // a Remote ID beacon; ssid holds its serial, or nothing
+        bool    wildcardProbe; // a probe request for any network (empty SSID): Flock's habit
     };
 
     // WiFi mailbox (filled in IRAM, drained in loop)
     volatile WiFiQEntry _wifiQ[WIFI_Q_CAP];
     volatile uint8_t    _wifiQHead = 0;
     volatile uint8_t    _wifiQTail = 0;
-    volatile uint8_t    _wifiQHighWater = 0;
-    volatile uint32_t   _wifiQDropped = 0;
-    uint32_t _wifiDrainAvgUs = 0, _wifiDrainMaxUs = 0, _wifiBudgetHits = 0;
 
     // Deauth mailbox (filled in IRAM, drained in loop) -- see
     // postDeauth()/processDeauthQ(). Separate from _wifiQ above since
     // this feeds a rolling burst-window counter, not the OUI/SSID
     // signature matcher.
+    // The bar, per SENDER (2026-10-15). It used to be six frames in three
+    // seconds from anyone at all, and a house with a good router tripped it
+    // on its own: band steering deauths a phone to push it onto 5 GHz, and
+    // two or three access points doing that add up to six in no time. A
+    // tool does not look like that. aireplay sends 128 a burst, the ESP
+    // deauthers and Marauder hundreds a second, nearly all of them to the
+    // broadcast address, which a router almost never deauths. So: twelve
+    // frames in the window from ONE transmitter, or six of them to
+    // broadcast, and disassociation frames count alongside deauths since
+    // the same tools send both. The Pwnagotchi's few targeted frames stay
+    // under this on purpose; its own beacon is the better tell.
     static const uint8_t  DEAUTH_Q_CAP       = 8;
-    static const uint8_t  DEAUTH_THRESHOLD   = 6;      // frames within...
+    static const uint8_t  DEAUTH_THRESHOLD   = 12;     // frames from one sender within...
+    static const uint8_t  DEAUTH_BCAST       = 6;      // ...or this many of them to broadcast...
     static const uint32_t DEAUTH_WINDOW_MS   = 3000;   // ...this window...
     static const uint32_t DEAUTH_COOLDOWN_MS = 15000;  // ...then this long before re-firing.
+    static const uint8_t  DEAUTH_SENDERS     = 4;      // transmitters tracked at once
+    // A "deauth all" tool spoofs each target network as the sender, so with
+    // five or more networks on the channel no single slot fills, and slots
+    // kept pushing each other out. This many broadcast frames in the window
+    // from any mix of senders is a flood too. Routers almost never deauth
+    // broadcast, so it is a high bar the home router that tripped the old
+    // any-sender rule does not come near.
+    static const uint8_t  DEAUTH_BCAST_ALL   = 24;
     struct DeauthQEntry {
         uint8_t mac[6];
         int8_t  rssi;
         uint8_t channel;
+        bool    bcast;      // addressed to ff:ff:ff:ff:ff:ff
+    };
+    struct DeauthSender {
+        uint8_t  mac[6];
+        uint32_t winStart;
+        uint8_t  count, bcastCount;
     };
     // ---- Evil-twin / rogue-AP tracking --------------------------
     // First BSSID seen beaconing each SSID, with the security posture it
@@ -678,107 +808,66 @@ private:
     volatile DeauthQEntry _deauthQ[DEAUTH_Q_CAP];
     volatile uint8_t      _deauthQHead = 0;
     volatile uint8_t      _deauthQTail = 0;
-    uint8_t  _deauthWinCount   = 0;
-    uint32_t _deauthWinStart   = 0;
-    uint32_t _deauthLastFireMs = 0;
+    DeauthSender _deauthSenders[DEAUTH_SENDERS] = {};
+    uint32_t _deauthLastFireMs = 0;     // 0 = never fired
+    uint32_t _deauthAllStart = 0;       // the any-sender broadcast window
+    uint8_t  _deauthAllBcast = 0;
 
-    // Selected WATCH targets and one active alert-detail target.
-    static const uint32_t WATCH_COOLDOWN_MS = 30000;
-    static const uint8_t  WATCH_RSSI_CAP = 40;
-    static const uint32_t WATCH_RSSI_SAMPLE_MS = 2000;
-    struct WatchEntry {
-        WatchKind kind = WatchKind::NONE;
-        uint8_t   mac[6] = {0};
-        char      label[24] = "";
-        int8_t    rssiHist[WATCH_RSSI_CAP] = {0};
-        uint8_t   rssiHead = 0;
-        uint8_t   rssiCount = 0;
-        uint32_t  rssiLastMs = 0;
-        uint32_t  lastSeenMs = 0;
-        uint32_t  lastHitMs = 0;
-        bool      pending = false;
-        bool      unacknowledged = false;
-    };
-    WatchEntry _watchTargets[WATCH_TARGET_CAP] = {};
-    uint8_t    _watchTargetCount = 0;
+    // Watched target -- see the public watchBle()/watchWifi() section
+    // above.
+    WatchTargets _watch;
+    void checkWatchWifi(const uint8_t* mac, int8_t rssi);   // called from processWiFiQ()
+    static const uint8_t  WATCH_RSSI_CAP       = WatchTargets::RSSI_CAP;   // HUNT's history uses these
+    static const uint32_t WATCH_RSSI_SAMPLE_MS = WatchTargets::SAMPLE_MS;
 
-    WatchKind _watchKind = WatchKind::NONE;
-    uint8_t   _watchMac[6] = {0};
-    char      _watchLabel[24] = "";
-
-    int8_t      findWatchTarget(const uint8_t* mac, WatchKind kind) const;
-    WatchToggle toggleWatch(const uint8_t* mac, const char* label, WatchKind kind);
-    int8_t      watchEntryRssiAt(const WatchEntry& e, uint8_t idx) const;
-    void        noteWatchRssi(WatchEntry& e, int8_t rssi);
-    void        checkWatchWifi(const uint8_t* mac, int8_t rssi);
-
-    // // Selected HUNT targets. Each keeps only eight cadence-limited RSSI
-    // samples: enough for the shared trend classifier and the ranked list,
-    // while eight targets still cost well under half a kilobyte.
-    static const uint8_t HUNT_RSSI_CAP = 8;
-    struct HuntEntry {
-        WatchKind kind = WatchKind::NONE;
-        uint8_t   mac[6] = {0};
-        char      label[24] = "";
-        int8_t    rssiHist[HUNT_RSSI_CAP] = {0};
-        uint8_t   rssiHead = 0;
-        uint8_t   rssiCount = 0;
-        uint32_t  rssiLastMs = 0;
-        uint32_t  lastSeenMs = 0;
-        uint8_t   channel = 0; // last received Wi-Fi channel; zero for BLE/unknown
-    };
-    HuntEntry _huntTargets[HUNT_TARGET_CAP] = {};
-    uint8_t   _huntTargetCount = 0;
-
-    // The one target currently open in the full HUNT gauge. It always points
-    // at an entry above; BACK can deactivate it without dropping the entry.
-    WatchKind _huntKind = WatchKind::NONE;
+    // Hunt target -- see the public huntBle()/huntWifi() section above.
+    // Deliberately a whole separate mac/label/history from the watch
+    // fields above rather than reusing them, so HUNT and WATCH can
+    // point at two different devices at once. checkHuntWifi() is called
+    // from processWiFiQ() the same way checkWatchWifi() is.
+    // The HUNT list, and a copy of its active target that the BLE task's
+    // ID-change watch (checkHuntSwap) reads without taking the lock.
+    HuntTargets _hunts;
+    volatile WatchKind _huntKind = WatchKind::NONE;
     uint8_t   _huntMac[6] = {0};
     char      _huntLabel[24] = "";
-
-    int8_t  findHuntTarget(const uint8_t* mac, WatchKind kind) const;
-    HuntToggle toggleHunt(const uint8_t* mac, const char* label, WatchKind kind);
-    void    checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel);
-    void    noteHuntRssi(HuntEntry& e, int8_t rssi);
-    int8_t  huntEntryRssiAt(const HuntEntry& e, uint8_t idx) const;
+    void huntMirrorActive();                    // _huntKind/_huntMac/_huntLabel from the list
+    void huntRetarget(const uint8_t* newMac);   // swap accepted: the list entry follows
+    // The ID-change watch (checkHuntSwap). _huntSeenMs/_huntSeenRssi are the
+    // target's last advert, every one, not the gauge's 2 s samples.
+    uint8_t   _huntBleKind = 0;
+    volatile uint32_t _huntSeenMs = 0;
+    int8_t    _huntSeenRssi = 0;
+    struct HuntOther { uint8_t mac[6]; bool declined; bool unknown; uint32_t first; uint32_t last; };
+    HuntOther _huntOthers[HUNT_OTHERS_CAP];
+    uint8_t   _huntOthersN = 0;
+    uint8_t   _swapMac[6] = {0};
+    int8_t    _swapRssi = 0;
+    volatile bool _swapReady = false;
+    void huntSwapReset(uint8_t kind) {
+        _huntBleKind = kind; _huntSeenMs = 0; _huntSeenRssi = 0;
+        _huntOthersN = 0; _swapReady = false;
+    }
+    void checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel = 0);
 
     // The most recently decoded Remote ID broadcast, and whose it is.
-    RemoteId::Info _rid;
+    RemoteId::Info    _rid;
+    RemoteId::Tracker _ridTracker;
     uint8_t        _ridMac[6] = {0, 0, 0, 0, 0, 0};
-    RemoteId::Tracker _ridTracker;  // 8 bounded aircraft; no dynamic allocation
 
     // Detection log
     Detection  _log[LOG_CAP];
     uint8_t    _logCount = 0;            // number of valid entries (<= LOG_CAP)
     uint8_t    _logHead  = 0;            // next slot to write
     Detection* _latest   = nullptr;      // pointer into _log or null
-    uint32_t   _latestChangeMs = 0;
-    AlertOpportunitySink _alertSink = nullptr;
-    void publishAlertOpportunity(Detection* d, uint32_t now) {
-        _latest = d;
-        _latestChangeMs = now;
-        if (_alertSink && !d->restored) _alertSink(*d);
-    }
+    bool       _latestNew = false;       // _latest is a fresh row, not a reactivation
+    volatile uint32_t _latestSeq = 0;
+    volatile uint32_t _latestRepeatMs = 0;   // see latestSeq(); written on the radio tasks
     DetectionType _lastAlertType = DetectionType::UNKNOWN;
-
-    // Fixed MAC+type index for hot-path log lookups. Bucket value 0 means
-    // empty, 0xFF is a tombstone, and 1..LOG_CAP encodes physical slot+1.
-    // The ring remains the source of truth and chronological UI/expiry scans
-    // still walk it directly; this only replaces repeated dedupe searches.
-    static const uint8_t LOG_INDEX_CAP = 128;
-    static const uint8_t LOG_INDEX_TOMBSTONE = 0xFF;
-    uint8_t _logIndex[LOG_INDEX_CAP] = {0};
-    uint8_t _logIndexTombstones = 0;
-    uint8_t logIndexHash(const uint8_t* mac, DetectionType type) const;
-    int16_t findLogSlot(const uint8_t* mac, DetectionType type) const;
-    void indexLogSlot(uint8_t slot);
-    void unindexLogSlot(uint8_t slot);
-    void rebuildLogIndex();
 
     // Live counters (one per DetectionType)
     uint16_t _typeCounts[(uint8_t)DetectionType::COUNT] = {0};
-    // Session-only cumulative records, not limited to the 64-row RAM ring.
-    uint32_t _bootByType[(uint8_t)DetectionType::COUNT] = {0};
+    uint16_t _bootByType[(uint8_t)DetectionType::COUNT] = {0};
 
     SdLog       _sd;
     Preferences _prefs;
@@ -789,14 +878,13 @@ private:
     // detection instead of one per type.
     uint32_t    _lifetimeByType[(uint8_t)DetectionType::COUNT] = {0};
     bool        _lifetimeDirty   = false;   // counted since the last write
-    // Detections waiting for their SD CSV line. BLE and WiFi detections are
-    // applied from loop(), and SD formatting stays deferred here. Stage 3C
-    // then batches those rows in SdLog's fixed write buffer, so ordinary
-    // frames do not open/write/close the card for every detection. A burst
-    // past eight loses log lines, never detections.
+    // Detections waiting for their SD line. pushLog runs on the Bluetooth
+    // host task, and an SD append (open, write, close) does not belong
+    // there any more than the flash writes did; loop() writes them, one a
+    // frame. A burst past eight loses log lines, never detections.
     static const uint8_t SD_Q_CAP = 8;
-    Detection _sdQ[SD_Q_CAP];
-    uint8_t   _sdQHead = 0, _sdQTail = 0;
+    Detection        _sdQ[SD_Q_CAP];
+    volatile uint8_t _sdQHead = 0, _sdQTail = 0;
 
     // Sightings owed to the black box. Not the Detection itself: the entry
     // is read back from the log when it is written, a second and a half
@@ -816,13 +904,11 @@ private:
     // radio is currently tuned to — without actively hopping, the
     // sniffer stays parked on one channel and misses anything
     // transmitting on the other 12. See hopChannel().
-    SpamWatch   _spam;
-    uint16_t    _newBleThisMinute[SpamWatch::TYPES] = {0};
-    uint32_t    _spamMinuteAt = 0;
-
     uint8_t     _wifiChannel = 1;
     uint32_t    _lastHopMs   = 0;
     uint16_t    _dwellMs     = 300;   // how long this channel gets, set on arrival
+    SpamWatch   _spam;
+    uint16_t    _newBle[SpamWatch::TYPES] = {0};   // new Bluetooth rows by type, counted in pushLog
 
     // Index 1..13; 0 is unused. Fed from every captured mgmt/data
     // frame in processWiFiQ() (not just ones that match a known
@@ -832,9 +918,18 @@ private:
     uint32_t    _channelLastMs[14]   = {0};
 
     void pushLog(const Detection& d);
-    void processWiFiQ(uint32_t budgetUs, uint8_t maxItems);
+    void noteRepeat(Detection& row, bool reactivating);   // MIN REPEATS
+    void processWiFiQ();
     void processDeauthQ();
     void expireStale();
+    void resumeAgeing();     // give active rows back the time the radios were away
     void hopChannel();
+#if SQW_WIFI_5G
+    bool start5(uint32_t now);
+    bool hop5(uint32_t now);
+#endif
     void decayChannelActivity();
 };
+
+#include "detection_hunt.inl"
+#include "detection_rid.inl"

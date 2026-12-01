@@ -9,10 +9,6 @@
 // the T-Deck/2.8in, the watch, the 2.8in upright and the 3.5in each have
 // their own (see sizeFor() in info_card.cpp).
 //
-// Ported from upstream (skizzophrenic/SquachWatch-CYD) on 2026-11-30. This
-// fork has no alert window skins, so the card always draws its own frame;
-// and PLACES / FOLLOWING show dashes where trail history is compiled out.
-//
 // How it is reached: main.cpp hands the card in every frame an INFO page is
 // up for a detection (feed()), and Theme::drawInfoPanel() draws it instead
 // of the old panel while it is fresh. The RSSI primer, Bingo and the small
@@ -36,17 +32,14 @@ struct Card {
     char        seen[8];   // "41x"
     char        places[4]; // "3"
     char        first[8];  // "08:12"
-    bool        trail;     // PLACES/FOLLOWING known (trail history on this board)
     bool        following; // FOLLOWING (red) or STAYS PUT
-    DetectionType type;
+    DetectionType type;    // for the window skins' title icon
 };
 
 // main.cpp: the card for this frame. Copied; the strings must outlive it.
 void feed(const Card& c, uint32_t now);
 // Whether a card was fed this frame or the last (drawInfoPanel asks).
 bool fresh(uint32_t now);
-// Drop the card now (screen change, lock): drawInfoPanel stops using it.
-void clear();
 void draw(TFT_eSPI& t, int w, int h, uint32_t now);
 // A tap while the card is up: true to close it (BACK or GOT IT); MORE turns
 // the page and returns false.

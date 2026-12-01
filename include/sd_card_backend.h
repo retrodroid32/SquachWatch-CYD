@@ -10,6 +10,11 @@
 #endif
 
 namespace SdCardBackend {
+#if defined(CONFIG_IDF_TARGET_ESP32) && defined(CYD) && !defined(AWOK) && !defined(CYD35) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(NM_CYD_C5)
+#define SQW_SD_RETAIN_CLASSIC 1
+#else
+#define SQW_SD_RETAIN_CLASSIC 0
+#endif
 #if defined(AWOK)
 constexpr uint8_t CS = 14;
 #elif defined(WAVESHARE_C5)

@@ -10,20 +10,20 @@ static int g_scroll = 0;
 
 // Real types only (1..COUNT-1) -- UNKNOWN is the "matched something but
 // not a specific brand" fallback, not a type someone would toggle off.
-static uint8_t rowCount() { return (uint8_t)DetectionType::COUNT - 1; }
-static DetectionType rowType(uint8_t i) { return (DetectionType)(i + 1); }
+static uint8_t rowCount() { return CATALOGUE_N; }   // MY ALERTS is switched by its own list
+static DetectionType rowType(uint8_t i) { return catalogueAt(i); }
 
 // Same fixed-height-at-size-2 approach Settings uses -- needs a live
 // TFT_eSPI& since it depends on actual font metrics, shared by drawing
 // and hit-testing so they can't drift apart.
 static void computeGeom(TFT_eSPI& t, int screenH, int& top, int& bodyBottom, int& rowH) {
-    top = TOP_MARGIN + Theme::LIST_HEADING_H;
+    top = TOP_MARGIN + Theme::listHeadingH();
     bodyBottom = screenH - Theme::pinnedBackH(t.width()) - 2;
     t.setTextSize(Theme::uiMenuTextSize(t));
     // Two pixels taller than the text strictly needs on each side: a 24 px
     // row was a near miss for a thumb, 26 is not, and seven of them still
     // fit above the BACK strip in landscape.
-    rowH = t.fontHeight() + 10;
+    rowH = t.fontHeight() + Theme::listRowPad();
 }
 
 void uiDetFilterInit(TFT_eSPI& t, bool keepScroll) {
@@ -39,7 +39,7 @@ void uiDetFilterScroll(int delta) {
 static void drawRow(TFT_eSPI& t, int w, int y, int hgt, DetectionType type) {
     bool on = Settings::typeEnabled(type);
     Theme::drawListRowPanel(t, w, y, hgt);
-    t.setTextSize(Theme::uiMenuTextSize(t));
+    Theme::menuFontOn(t, false);   // FONTS > MENUS
     t.setTextColor(Theme::AMBER, Theme::BG);
     t.setCursor(8, y + (hgt - t.fontHeight()) / 2);
     t.print(detectionTypeName(type));
@@ -49,6 +49,7 @@ static void drawRow(TFT_eSPI& t, int w, int y, int hgt, DetectionType type) {
     int vw = t.textWidth(value);
     t.setCursor(w - 18 - vw, y + (hgt - t.fontHeight()) / 2);
     t.print(value);
+    t.setTextFont(1);
 }
 
 void uiDetFilterTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
@@ -74,7 +75,7 @@ void uiDetFilterTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
     // Only the BACKGROUND moves. Everything else on this screen still
     // begins where it did, so no content shifts.
     const int bgTop = 0;
-switch (Settings::background()) {
+if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         case Settings::Background::STARFIELD: Theme::drawStarfield(t, now, bgTop, bodyBottom); break;
         case Settings::Background::TOASTERS:   Theme::drawFlyingToasters(t, now, bgTop, bodyBottom); break;
         case Settings::Background::AQUARIUM:   Theme::drawAquarium(t, now, bgTop, bodyBottom); break;

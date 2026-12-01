@@ -9,6 +9,8 @@
 #include "mbedtls/ecdh.h"
 #include "mbedtls/sha256.h"
 #include <esp_system.h>
+// esp_fill_random moved out of esp_system.h in IDF 5; on IDF 4 this header
+// exists too and re-including it is harmless, so it needs no version guard.
 #include <esp_random.h>
 #include <string.h>
 
@@ -27,6 +29,11 @@ bool s_keyed   = false;
 bool pbkdf2Derive(const char* phrase, size_t plen, const uint8_t* salt, size_t slen,
                   uint32_t iters, uint8_t key[MeshMsg::KEY_LEN]) {
 #if MBEDTLS_VERSION_MAJOR >= 3
+    // Same PBKDF2-HMAC-SHA256, same inputs, same output. The _ext form sets up
+    // and tears down the HMAC context internally, so the allocation the comment
+    // below describes still happens -- it is just no longer this file's to own,
+    // and a failure inside it still comes back as a non-zero return and so
+    // still means a failed derive rather than a key made of stack contents.
     return mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
                                          (const unsigned char*)phrase, plen,
                                          salt, slen, iters,

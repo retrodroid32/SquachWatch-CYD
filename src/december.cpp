@@ -1,4 +1,3 @@
-#if defined(FREENOVE35_N)
 // The December look. See december.h.
 //
 // Picked 2026-11-25 from the December Look lab: the "lean" version (snow,
@@ -52,11 +51,9 @@ void snow(TFT_eSPI& t, uint32_t now, int w, int h, uint32_t salt) {
     }
 }
 
-// Flash only on real classified lifetime-counter increments, not raw adverts.
-uint32_t s_seen[(unsigned)DetectionType::COUNT]={};
-uint32_t s_flareAt=0,s_snowStart=0;
-bool s_seeded=false,s_flare=false,s_snowStarted=false;
-DetectionType s_flareType=DetectionType::UNKNOWN;
+// The flare: the bulb the advert count lands on lights white for a moment
+// each time a new advert comes in.
+uint32_t s_advLast = 0, s_advAt = 0;
 
 void lights(TFT_eSPI& t, uint32_t now, int w, int top) {
     static const DetectionType KINDS[6] = {
@@ -66,7 +63,10 @@ void lights(TFT_eSPI& t, uint32_t now, int w, int top) {
     uint16_t pal[6];
     for (int i = 0; i < 6; i++) pal[i] = Theme::colorFor(KINDS[i]);
 
-    const bool flaring=s_flare && (uint32_t)(now-s_flareAt)<350;
+    const uint32_t adv = advertsSeen();
+    if (adv != s_advLast) { s_advLast = adv; s_advAt = now; }
+    const bool flaring = now - s_advAt < 350;
+    const int flareK = (int)(adv % 27U);
     const int chase = (int)(now / 200U);
 
     // Three swags across the width, as in the lab: ends a little off screen.
@@ -82,12 +82,12 @@ void lights(TFT_eSPI& t, uint32_t now, int w, int top) {
             const int y = ys[s] + (int)((ys[s + 1] - ys[s]) * u + sag[s] * 4.0f * u * (1.0f - u));
             t.drawLine(px, py, x, y, 0x1A45);
             if (i < SEG) {
-                const int k = s*(SEG-1)+i-1; // 0..26, no duplicate indices
-                const bool flare=flaring && (k%6)==((unsigned)s_flareType%6);
+                const int k = s * SEG + i - s;               // 0..26 along all three
+                const bool flare = flaring && k == flareK;
                 const bool on = ((k + chase) % 3) != 0;
                 if (flare) t.drawCircle(x, y + 3, 4, 0xFFFF);
                 t.fillRect(x - 1, y, 3, 1, 0x2945);
-                t.fillRect(x - 1, y + 1, 3, 4, flare ? Theme::colorFor(s_flareType) : on ? pal[k % 6] : 0x3986);
+                t.fillRect(x - 1, y + 1, 3, 4, flare ? 0xFFFF : on ? pal[k % 6] : 0x3986);
             }
             px = x; py = y;
         }
@@ -95,20 +95,9 @@ void lights(TFT_eSPI& t, uint32_t now, int w, int top) {
 }
 
 // A drift along the floor, its height per column from two sine waves.
-void drift(TFT_eSPI& t, uint32_t now, int w, int floorY) {
-    const uint32_t age=(uint32_t)(now-s_snowStart)/15000u;
-    const int extra=age>8?8:(int)age;
-    // The drift profile is static; cache exact heights once instead of
-    // evaluating two sines for every column on every animation frame.
-    static int8_t profile[240];
-    static bool ready=false;
-    if(!ready){
-        for(int i=0;i<240;++i){const int x=i*2;
-            profile[i]=(int8_t)lroundf(4.0f+2.0f*sinf(x*0.05f)+1.5f*sinf(x*0.13f+1.0f));}
-        ready=true;
-    }
+void drift(TFT_eSPI& t, int w, int floorY) {
     for (int x = 0; x < w; x += 2) {
-        const int hgt=extra+(x<480?profile[x/2]:(int)lroundf(4.0f+2.0f*sinf(x*0.05f)+1.5f*sinf(x*0.13f+1.0f)));
+        const int hgt = (int)lroundf(4.0f + 2.0f * sinf(x * 0.05f) + 1.5f * sinf(x * 0.13f + 1.0f));
         t.fillRect(x, floorY - hgt, 2, hgt, 0xF7BF);
         t.fillRect(x, floorY - hgt, 2, 1, 0xFFFF);
     }
@@ -120,39 +109,29 @@ void setForce(uint8_t mode) { s_force = mode > 2 ? 0 : mode; s_checked = false; 
 uint8_t force() { return s_force; }
 
 bool active(uint32_t nowMs) {
-    if (Settings::boringMode()) return false;
     if (s_force == 1) return true;
     if (s_force == 2) return false;
     if (!Settings::seasonal()) return false;
-    // Never keep a cached seasonal decision after losing trustworthy date data.
-    if (!Clock::isSet() || (Clock::guessed() && Clock::guessBoots() > GUESS_BOOTS_MAX)){
-        s_checked=false;s_on=false;return false;
-    }
     if (s_checked && nowMs - s_checkAt < 1000) return s_on;
     s_checked = true; s_checkAt = nowMs;
     s_on = false;
-    struct tm tmv{};
+    if (!Clock::isSet()) return false;
+    // A guessed clock (a cold boot with nothing to set it) stops where the
+    // power went off, and nobody knows for how long. Trust it for a week of
+    // power-ons; after that the date is as good as unknown, so no December:
+    // late snow is fine, snow in January is not.
+    if (Clock::guessed() && Clock::guessBoots() > GUESS_BOOTS_MAX) return false;
+    struct tm tmv;
     const time_t e = (time_t)Clock::nowEpoch();
-    if(!localtime_r(&e, &tmv))return false;
-    s_on = dateAllows(tmv.tm_mon,tmv.tm_mday,Clock::guessed(),Clock::guessBoots());
+    localtime_r(&e, &tmv);
+    s_on = tmv.tm_mon == 11 && tmv.tm_mday <= 26;
     return s_on;
 }
 
-void observe(const DetectionEngine& eng,uint32_t now,bool enabled){
-    if(!enabled){s_seeded=false;s_flare=false;s_snowStarted=false;return;}
-    if(!s_snowStarted){s_snowStarted=true;s_snowStart=now;}
-    for(unsigned i=1;i<(unsigned)DetectionType::COUNT;++i){
-        const auto type=(DetectionType)i;
-        const uint32_t count=eng.lifetimeTypeCount(type);
-        if(s_seeded && count>s_seen[i]){s_flare=true;s_flareAt=now;s_flareType=type;}
-        s_seen[i]=count;
-    }
-    s_seeded=true;
-}
 void back(TFT_eSPI& t, uint32_t now, int w, int top, int floorY) {
     snow(t, now, w, floorY, 0);
     lights(t, now, w, top);
-    drift(t, now, w, floorY);
+    drift(t, w, floorY);
 }
 
 void front(TFT_eSPI& t, uint32_t now, int w, int top, int floorY) {
@@ -187,31 +166,100 @@ void hat(TFT_eSPI& t, int cx, int hy, uint32_t now, float scale) {
     t.fillRect(cx - S(16), hy + S(3), S(32), S(1) > 0 ? S(1) : 1, grey);
 }
 
-
-// Physical panel dimensions are passed explicitly for banded rendering.
+// ---- the HOLIDAY MODE card -------------------------------------------------
+// Laid out like the time zone card (ui_zone.cpp): a size up on the large panels.
 namespace {
-uint16_t cardYear(){if(!Clock::isSet())return 1;struct tm v{};time_t e=(time_t)Clock::nowEpoch();localtime_r(&e,&v);return (uint16_t)(v.tm_year+1900);}
-void cardRect(int sw,int sh,int& x,int& y,int& w){w=sw<300?sw-16:284;x=(sw-w)/2;y=(sh-100)/2;}
+int cardW() { return Theme::large() ? 320 : 232; }
+int cardH() { return Theme::large() ? 136 : 96; }
+int btnH()  { return Theme::large() ? 30 : 20; }
+void cardRect(int sw, int sh, int& x, int& y) { x = (sw - cardW()) / 2; y = (sh - cardH()) / 2 - 8; }
+void btnRects(int x, int y, int& offX, int& keepX, int& bw, int& by) {
+    by = y + cardH() - btnH() - 6;
+    bw = (cardW() - 18) / 2;
+    offX = x + 6;
+    keepX = offX + bw + 6;
 }
-bool cardWanted(uint32_t now){return Settings::seasonal() && active(now) && Settings::seasonAskedYear()!=cardYear();}
-void cardDraw(TFT_eSPI& t,uint32_t now,int sw,int sh){
-    int x,y,w;cardRect(sw,sh,x,y,w);
-    t.fillRoundRect(x,y,w,100,6,Theme::BG);t.drawRoundRect(x,y,w,100,6,Theme::GREEN);
-    t.setTextFont(1);t.setTextSize(2);t.setTextWrap(false);t.setTextColor(Theme::WHITE,Theme::BG);
-    const char* title="HOLIDAY MODE!";t.setCursor(x+(w-t.textWidth(title))/2,y+10);t.print(title);
-    t.setTextSize(1);const char* sub="Snow, lights and a Santa hat";t.setCursor(x+(w-t.textWidth(sub))/2,y+35);t.print(sub);
-    sub="Until December 26";t.setCursor(x+(w-t.textWidth(sub))/2,y+47);t.print(sub);
-    int bw=(w-18)/2;Theme::drawButton(t,x+6,y+66,bw,26,"TURN OFF",false);Theme::drawButton(t,x+12+bw,y+66,bw,26,"KEEP IT",false);
-    (void)now;
+// The year the card is about; 1 while the clock is unset, so a forced
+// December (XMAS 1) on a board with no time still asks once.
+uint16_t cardYear() {
+    if (!Clock::isSet()) return 1;
+    struct tm tmv;
+    const time_t e = (time_t)Clock::nowEpoch();
+    localtime_r(&e, &tmv);
+    return (uint16_t)(tmv.tm_year + 1900);
 }
-CardHit cardHit(int tx,int ty,int sw,int sh){
-    int x,y,w;cardRect(sw,sh,x,y,w);if(tx<x||tx>=x+w||ty<y||ty>=y+100)return CardHit::NONE;
-    int bw=(w-18)/2;if(ty>=y+66 && ty<y+92){
-        if(tx>=x+6 && tx<x+6+bw)return CardHit::OFF;
-        if(tx>=x+12+bw && tx<x+12+2*bw)return CardHit::KEEP;
-    }return CardHit::CARD;
-}
-void cardAnswer(bool keep){Settings::setSeasonAskedYear(cardYear());if(!keep){Settings::setSeasonal(false);setForce(0);}}
-} // namespace December
+}  // namespace
 
-#endif
+bool cardWanted(uint32_t now) {
+    return !Settings::boringMode() && Settings::seasonal() && active(now) &&
+           Settings::seasonAskedYear() != cardYear();
+}
+
+void cardDraw(TFT_eSPI& t, uint32_t now) {
+    int x, y;
+    cardRect(t.width(), t.height(), x, y);
+    const uint16_t red = 0xD8A3, green = 0x2E8A;
+    t.fillRoundRect(x, y, cardW(), cardH(), 6, Theme::BG);
+    t.drawRoundRect(x, y, cardW(), cardH(), 6, red);
+    t.drawRoundRect(x + 1, y + 1, cardW() - 2, cardH() - 2, 5, green);
+    // A strand of bulbs along the top edge, chasing like the ones outside.
+    static const uint16_t BULB[4] = { 0xD8A3, 0x2E8A, 0xFEA0, 0x4D1F };
+    const int n = cardW() / 16;
+    for (int i = 0; i < n; i++) {
+        const int bx = x + 8 + i * 16;
+        const bool on = ((i + (int)(now / 250U)) % 3) != 0;
+        t.fillRect(bx, y - 2, 3, 1, 0x2945);
+        t.fillRect(bx, y - 1, 3, 4, on ? BULB[i % 4] : 0x3986);
+    }
+    t.setTextWrap(false);
+    t.setTextSize(Theme::upSize(2));
+    const char* head = "HOLIDAY MODE!";
+    t.setTextColor(Theme::WHITE, Theme::BG);
+    int ly = y + 9;
+    t.setCursor(x + (cardW() - t.textWidth(head)) / 2, ly);
+    t.print(head);
+    ly += t.fontHeight() + 5;
+    Theme::bodyFontOn(t);
+    const char* l1 = "Snow, lights and a Santa hat";
+    const char* l2 = "until December 26.";
+    t.setTextColor(Theme::VAPOR_YELLOW, Theme::BG);
+    t.setCursor(x + (cardW() - t.textWidth(l1)) / 2, ly);
+    t.print(l1);
+    ly += t.fontHeight() + 1;
+    t.setCursor(x + (cardW() - t.textWidth(l2)) / 2, ly);
+    t.print(l2);
+    Theme::bodyFontOff(t);
+    int offX, keepX, bw, by;
+    btnRects(x, y, offX, keepX, bw, by);
+    Theme::drawButton(t, offX,  by, bw, btnH(), "TURN OFF", false);
+    Theme::drawButton(t, keepX, by, bw, btnH(), "KEEP IT", false);
+}
+
+CardHit cardHit(int tx, int ty, int sw, int sh) {
+    int x, y;
+    cardRect(sw, sh, x, y);
+    if (tx < x || tx >= x + cardW() || ty < y - 3 || ty >= y + cardH()) return CardHit::NONE;
+    int offX, keepX, bw, by;
+    btnRects(x, y, offX, keepX, bw, by);
+    if (ty < by - 4) return CardHit::CARD;
+    return tx < keepX - 3 ? CardHit::OFF : CardHit::KEEP;
+}
+
+void cardStops(int sw, int sh, int16_t xs[2], int16_t ys[2]) {
+    int x, y;
+    cardRect(sw, sh, x, y);
+    int offX, keepX, bw, by;
+    btnRects(x, y, offX, keepX, bw, by);
+    xs[0] = (int16_t)(offX + bw / 2);  ys[0] = (int16_t)(by + btnH() / 2);
+    xs[1] = (int16_t)(keepX + bw / 2); ys[1] = (int16_t)(by + btnH() / 2);
+}
+
+void cardAnswer(bool keep) {
+    Settings::setSeasonAskedYear(cardYear());
+    if (keep) return;
+    Settings::setSeasonal(false);
+    if (s_force == 1) s_force = 0;      // a forced December goes too
+    Theme::showToast("HOLIDAY MODE OFF", "SETTINGS > APPEARANCE", 0xD8A3, 2500);
+}
+
+}  // namespace December

@@ -43,6 +43,7 @@
 #include <algorithm>
 #include "glcdfont_data.h"
 #include "font16_data.h"
+#include "font32_data.h"
 #include "gfxff/gfxfont.h"
 
 // The GLCD font's cell, matching the real library exactly. Five glyph
@@ -114,6 +115,28 @@ public:
         if (x < 0 || y < 0 || x >= _w || y >= _h) return;
         _buf[(size_t)y * _w + x] = (uint16_t)color;
     }
+    // A run of one colour along a row. Exactly what w drawPixel() calls
+    // would do, in one call: rectangles and lines used to cost a virtual
+    // call per pixel, which was most of the emulator's frame time on a
+    // phone. A class that overrides drawPixel() must override this too.
+    virtual void fillSpan(int32_t x, int32_t y, int32_t w, uint32_t color) {
+        if (y < 0 || y >= _h || w <= 0) return;
+        int64_t lo = x, hi = (int64_t)x + w;      // 64-bit: a huge w must not wrap
+        if (lo < 0) lo = 0;
+        if (hi > _w) hi = _w;
+        if (hi <= lo) return;
+        uint16_t* p = &_buf[(size_t)y * _w + (size_t)lo];
+        for (int64_t i = 0, n = hi - lo; i < n; i++) p[i] = (uint16_t)color;
+    }
+    // A row of ready-made pixels, for pushSprite(). Same contract as above.
+    virtual void copySpan(int32_t x, int32_t y, const uint16_t* src, int32_t w) {
+        if (y < 0 || y >= _h || w <= 0) return;
+        if (x < 0) { src -= x; w += x; x = 0; }
+        if (x + w > _w) w = _w - x;
+        if (w <= 0) return;
+        uint16_t* p = &_buf[(size_t)y * _w + x];
+        for (int32_t i = 0; i < w; i++) p[i] = src[i];
+    }
     virtual uint16_t readPixel(int32_t x, int32_t y) {
         if (x < 0 || y < 0 || x >= _w || y >= _h) return 0;
         return _buf[(size_t)y * _w + x];
@@ -170,6 +193,32 @@ public:
         return width * textsize;
     }
 
+    // Font 4: the library's 26-row run-length face. Each byte is a run, MSB
+    // set for ink: (b & 0x7F) + 1 pixels of text colour, else b + 1 of
+    // background, filling the glyph's width row by row -- TFT_eSPI's own
+    // decoder. Only the Tab5 build loads it (LOAD_FONT4).
+    int16_t drawChar4(uint16_t c, int32_t x, int32_t y) {
+        if (c < 32 || c > 127) return 0;
+        const unsigned char* g = chrtbl_f32[c - 32];
+        const int width = widtbl_f32[c - 32];
+        const int total = width * chr_hgt_f32;
+        int pc = 0;
+        while (pc < total) {
+            const uint8_t line = *g++;
+            const bool on = line & 0x80;
+            int run = (line & 0x7F) + 1;
+            while (run-- && pc < total) {
+                const int col = pc % width, row = pc / width;
+                pc++;
+                if (!on && transparent) continue;
+                const uint16_t col565 = on ? textcolor : textbgcolor;
+                if (textsize == 1) drawPixel(x + col, y + row, col565);
+                else fillRect(x + col * textsize, y + row * textsize, textsize, textsize, col565);
+            }
+        }
+        return width * textsize;
+    }
+
     // An Adafruit GFX face, the way the real library prints one: the cursor
     // is the BASELINE, glyphs sit at (x + xOffset, y + yOffset), bits packed
     // row-major with no padding, and the cursor moves on by xAdvance.
@@ -192,6 +241,7 @@ public:
     virtual int16_t drawChar(uint16_t c, int32_t x, int32_t y, uint8_t /*font*/ = 1) {
         if (gfxFont) return drawCharGfx(c, x, y);
         if (textfont == 2) return drawChar2(c, x, y);
+        if (textfont == 4) return drawChar4(c, x, y);
         if (c > 255) return GLCD_ADVANCE * textsize;
         // GLCD_ADVANCE columns, not GLCD_W. The sixth is always blank and
         // exists to be painted in the background colour: real TFT_eSPI writes
@@ -215,11 +265,31 @@ public:
         }
         return GLCD_ADVANCE * textsize;
     }
+    // The library's other drawChar: one GLCD glyph at (x, y) in `color` over
+    // `bg`, at `size`, leaving the text colour, size and cursor alone. As in
+    // real TFT_eSPI, a bg equal to the colour means NO background -- only the
+    // glyph's own pixels land, and the blank sixth column is not painted.
+    // The LORA page's chat rain draws its glyphs this way.
+    void drawChar(int32_t x, int32_t y, uint16_t c, uint32_t color, uint32_t bg, uint8_t size) {
+        if (c > 255) return;
+        if (size < 1) size = 1;
+        const bool fillbg = bg != color;
+        for (int col = 0; col < (fillbg ? GLCD_ADVANCE : GLCD_W); col++) {
+            const uint8_t bits = (col >= GLCD_W) ? 0x00 : font[(size_t)c * GLCD_W + col];
+            for (int row = 0; row < GLCD_H; row++) {
+                const bool on = (bits >> row) & 1;
+                if (!on && !fillbg) continue;
+                const uint32_t c565 = on ? color : bg;
+                if (size == 1) drawPixel(x + col, y + row, c565);
+                else           fillRect(x + col * size, y + row * size, size, size, c565);
+            }
+        }
+    }
 
     // ---- shape primitives, built on the virtuals above (same split
     // real TFT_eSPI uses) ------------------------------------------
     void drawFastHLine(int32_t x, int32_t y, int32_t w, uint32_t color) {
-        for (int32_t i = 0; i < w; i++) drawPixel(x + i, y, color);
+        fillSpan(x, y, w, color);
     }
     void drawFastVLine(int32_t x, int32_t y, int32_t h, uint32_t color) {
         for (int32_t i = 0; i < h; i++) drawPixel(x, y + i, color);
@@ -360,6 +430,8 @@ public:
 
     // ---- text ------------------------------------------------------
     void setCursor(int32_t x, int32_t y) { cursor_x = x; cursor_y = y; }
+    int16_t getCursorX() const { return (int16_t)cursor_x; }
+    int16_t getCursorY() const { return (int16_t)cursor_y; }
     void setTextColor(uint16_t fg) { textcolor = fg; textbgcolor = fg; transparent = true; }
     void setTextColor(uint16_t fg, uint16_t bg) { textcolor = fg; textbgcolor = bg; transparent = false; }
     void setTextSize(uint8_t s) { textsize = s ? s : 1; }
@@ -372,9 +444,9 @@ public:
     // (not "helpfully" treating the argument as a size) is deliberate:
     // it's what would surface a real latent bug in the caller instead
     // of hiding it.
-    int16_t fontHeight(int font) const { return font == 1 ? GLCD_H * textsize : (font == 2 ? 16 * textsize : 0); }
+    int16_t fontHeight(int font) const { return font == 1 ? GLCD_H * textsize : font == 2 ? 16 * textsize : font == 4 ? chr_hgt_f32 * textsize : 0; }
     int16_t fontHeight() const { return gfxFont ? gfxFont->yAdvance * textsize : fontHeight(textfont); }
-    void setTextFont(uint8_t f) { textfont = (f == 2) ? 2 : 1; gfxFont = nullptr; }
+    void setTextFont(uint8_t f) { textfont = (f == 2 || f == 4) ? f : 1; gfxFont = nullptr; }
     void setFreeFont(const GFXfont* f) { gfxFont = f; textfont = 1; }
     int16_t textWidth(const char* s) const {
         int16_t w = 0;
@@ -390,6 +462,10 @@ public:
         }
         if (textfont == 2) {
             for (; *s; s++) { const unsigned char c = (unsigned char)*s; if (c >= 32 && c <= 127) w += widtbl_f16[c - 32] * textsize; }
+            return w;
+        }
+        if (textfont == 4) {
+            for (; *s; s++) { const unsigned char c = (unsigned char)*s; if (c >= 32 && c <= 127) w += widtbl_f32[c - 32] * textsize; }
             return w;
         }
         for (; *s; s++) w += GLCD_ADVANCE * textsize;
@@ -413,6 +489,11 @@ public:
     uint16_t color565(uint8_t r, uint8_t g, uint8_t b) const {
         return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
     }
+    // The library's RGB332 -> RGB565, for the Cardputer's EXT SCREEN table.
+    uint16_t color8to16(uint8_t c) const {
+        static const uint8_t blue[] = {0, 11, 21, 31};
+        return (uint16_t)(((c & 0xE0) << 8) | ((c & 0xC0) << 5) | ((c & 0x1C) << 6) | ((c & 0x1C) << 3) | blue[c & 3]);
+    }
 
     // ---- touch/SPI: inert, there's no touchscreen to simulate -------
     bool getTouch(uint16_t*, uint16_t*, uint16_t = 600) { return false; }
@@ -427,6 +508,11 @@ public:
     // ---- sim-only access for the render harness ---------------------
     const std::vector<uint16_t>& pixelsRGB565() const { return _buf; }
 
+    // Public in the real library too (TFT_eSPI.h keeps its text state in the
+    // public section), and read by Theme::drawWin95Button to put back the
+    // caller's font after drawing a label in its own.
+    uint8_t textfont = 1;
+
 protected:
     int _w, _h;
     uint8_t _rotation = 0;
@@ -436,7 +522,6 @@ protected:
     int32_t cursor_x = 0, cursor_y = 0;
     uint16_t textcolor = 0xFFFF, textbgcolor = 0x0000;
     uint8_t textsize = 1;
-    uint8_t textfont = 1;
     const GFXfont* gfxFont = nullptr;
     bool transparent = false;
 
@@ -491,10 +576,8 @@ private:
 // TFT_eSprite: overrides the same 6 virtuals to target its own buffer
 // instead of the parent TFT_eSPI's, and inherits every shape/text method
 // above unchanged -- exactly the mechanism real TFT_eSPI/TFT_eSprite use.
-// Count accepted sprite pixel writes only while the solo-costume benchmark
-// is running. Normal screenshot and live emulator paths keep their speed.
+// Pixels written into any sprite, for the `solo` screen's bench.
 inline unsigned long long g_simPix = 0;
-inline bool g_simPixActive = false;
 
 class TFT_eSprite : public TFT_eSPI {
 public:
@@ -519,9 +602,7 @@ public:
     // which is exactly what the sim harness reads out to PNG.
     void pushSprite(int32_t x, int32_t y) {
         if (!_parent || !_created) return;
-        for (int32_t j = 0; j < _h; j++)
-            for (int32_t i = 0; i < _w; i++)
-                _parent->drawPixel(x + i, y + j, _buf[(size_t)j * _w + i]);
+        for (int32_t j = 0; j < _h; j++) _parent->copySpan(x, y + j, &_buf[(size_t)j * _w], _w);
     }
 
     // Viewport support: main.cpp's CYD35 two-pass half-height render
@@ -560,6 +641,16 @@ public:
     // TFT_eSPI's own 8bpp path: RGB565 in, RGB332 stored, expanded back
     // on read. Reproduced here so what the emulator shows is what the
     // panel can actually display.
+    // Looked up rather than worked out: every pixel drawn at 8 bpp goes
+    // through it. 128 KB, built once from quantise332() itself.
+    static uint16_t q332(uint16_t c) {
+        static uint16_t* lut = nullptr;
+        if (!lut) {
+            lut = new uint16_t[65536];
+            for (uint32_t i = 0; i < 65536; i++) lut[i] = quantise332((uint16_t)i);
+        }
+        return lut[c];
+    }
     static uint16_t quantise332(uint16_t c) {
         const uint8_t r = (uint8_t)((c >> 11) & 0x1F);
         const uint8_t g = (uint8_t)((c >>  5) & 0x3F);
@@ -584,9 +675,37 @@ public:
             if (x >= _vpW + _vpX || y >= _vpH + _vpY) return;
         }
         if (x < 0 || y < 0 || x >= _w || y >= _h) return;
-        if (g_simPixActive) ++g_simPix;
+        g_simPix++;
         _buf[(size_t)y * _w + x] =
-            (_depth == 8) ? quantise332((uint16_t)color) : (uint16_t)color;
+            (_depth == 8) ? q332((uint16_t)color) : (uint16_t)color;
+    }
+    // drawPixel()'s clipping, worked out once for the whole run.
+    void fillSpan(int32_t x, int32_t y, int32_t w, uint32_t color) override {
+        if (w <= 0) return;
+        int64_t lo = x, hi = (int64_t)x + w;      // [lo, hi) in the caller's coordinates; 64-bit so it can't wrap
+        if (_vpActive) {
+            if (_vpDatum) {
+                x += _vpX; y += _vpY; lo += _vpX; hi += _vpX;
+                if (y < 0) return;
+                if (lo < 0) lo = 0;
+            } else {
+                if (y < _vpY) return;
+                if (lo < _vpX) lo = _vpX;
+            }
+            if (y >= _vpH + _vpY) return;
+            if (hi > _vpW + _vpX) hi = _vpW + _vpX;
+        }
+        if (y < 0 || y >= _h) return;
+        if (lo < 0) lo = 0;
+        if (hi > _w) hi = _w;
+        if (hi <= lo) return;
+        g_simPix += (unsigned long long)(hi - lo);
+        const uint16_t c = (_depth == 8) ? q332((uint16_t)color) : (uint16_t)color;
+        uint16_t* p = &_buf[(size_t)y * _w + (size_t)lo];
+        for (int64_t i = 0, n = hi - lo; i < n; i++) p[i] = c;
+    }
+    void copySpan(int32_t x, int32_t y, const uint16_t* src, int32_t w) override {
+        for (int32_t i = 0; i < w; i++) drawPixel(x + i, y, src[i]);
     }
     uint16_t readPixel(int32_t x, int32_t y) override {
         if (x < 0 || y < 0 || x >= _w || y >= _h) return 0;

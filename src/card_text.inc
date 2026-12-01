@@ -39,11 +39,14 @@ static const CardType CARD_TYPES[] = {
     { "A store or venue beacon.", "AN IBEACON BROADCAST", "Only apps you installed can use it. Check app permissions.", 0x05B5, 0x6EDF },
     // HACKER
     { "A wireless hacking tool.", "A KNOWN TOOL NAME OR ADDRESS", "Usually a hobbyist. Watch for odd popups or WiFi drops.", 0x27F5, 0x05BF },
+    // LORAWAN
+    { "A long-range sensor network.", "A LORAWAN NETWORK PREFIX", "Meters and sensors report over it. Nothing to do.", 0x05B5, 0x27F5 },
+    // MINE
+    { "A WiFi name you watch for.", "MATCHES ONE OF MY ALERTS", "Anyone can name a network this. Check where it is.", 0xB37F, 0xDEDF },
     // LISTENER
     { "A smart speaker with mics.", "A SMART-SPEAKER RADIO", "In a rental? Ask the host about it, or unplug it.", 0xB37F, 0xFB75 },
 };
 
-#if SQW_CARD_DEVICE_LINES
 static const CardPage CARD_PAGES[] = {
     { "FLIPPER ZERO", "A Flipper Zero.", "ITS OWN BLUETOOTH NAME", "Phone popping up fake pairing alerts? This may be why." },
     { "PWNAGOTCHI", "A Pwnagotchi WiFi catcher.", "IT BROADCASTS ITS NAME", "A strong WiFi password is what beats it." },
@@ -55,12 +58,17 @@ static const CardPage CARD_PAGES[] = {
     { "FLOCK CAMERA", "Plate-reader camera on a pole.", "REGISTERED TO FLOCK SAFETY", "Police use it to find and follow people, not just cars." },
     { "FLOCK BLE", "Bluetooth from Flock gear.", "FLOCK'S RADIO SUPPLIER", "A lead, not proof. Look for a pole camera." },
     { "FLOCK HOTSPOT", "A Flock camera's own WiFi.", "A NETWORK FLOCK CAMS PUT UP", "Near a pole camera, it is almost surely that one." },
+    { "LITEON CHIP", "A chip Flock sometimes uses.", "A SHARED LITEON MODULE", "Millions of laptops use it too. A maybe." },
+    { "WIFI MODULE", "A chip Flock sometimes uses.", "A SHARED WIFI MODULE", "Plenty of gadgets use it. A maybe." },
+    { "FACTORY MAC", "A chip on its factory settings.", "A QUALCOMM DEFAULT ADDRESS", "Flock cameras ship like this; so do some others." },
+    { "FLOCK MAYBE", "Possibly Flock gear.", "LISTED BY OTHER DETECTORS", "Not proven. Look for a pole camera." },
     { "AXON BODY 2", "An Axon body camera.", "ITS OWN WIFI NAME", "A camera is near, not necessarily pointed at you." },
     { "AXON BODY 3", "An Axon body camera.", "ITS OWN WIFI NAME", "A camera is near, not necessarily pointed at you." },
     { "AXON BODY 4", "An Axon body camera.", "ITS OWN WIFI NAME", "A camera is near, not necessarily pointed at you." },
     { "AXON NETWORK", "Police field equipment.", "AN AXON- NETWORK NAME", "A camera, a charging dock or a car system is nearby." },
     { "AXON TASER", "An Axon body cam or TASER.", "REGISTERED TO AXON", "Police gear is nearby." },
     { "AXON BODYCAM", "Maybe an Axon body camera.", "LISTED BY OTHER DETECTORS", "A lead, not proof." },
+    { "FLEET ROUTER", "A vehicle's WiFi router.", "A RUGGED FLEET ROUTER", "Patrol cars use them, and so do buses and trucks." },
     { "AXON SIGNAL", "A body-cam trigger sensor.", "AXON SIGNAL BLUETOOTH", "It tells nearby body cams to start recording." },
     { "AXON BODY CAM", "An Axon body camera.", "ITS BWCDEVICE TAG", "If a camera is recording here, it is this." },
     { "BODYWORN", "A body-cam start button.", "ITS BLUETOOTH NAME", "An officer's camera is nearby." },
@@ -95,10 +103,4 @@ static const CardPage CARD_PAGES[] = {
     { "SPECTACLES", "Snap Spectacles.", "SNAP'S BLUETOOTH ID", "Camera glasses that record short clips." },
     { "ROKID", "Maybe Rokid glasses.", "ROKID'S PARENT COMPANY BLOCK", "Some models have cameras; some don't." },
     { "VUZIX", "Vuzix smart glasses.", "REGISTERED TO VUZIX", "Many models have a camera." },
-    { "FLOCK FIELD", "Possibly Flock gear.", "A FIELD-SEEN FLOCK ADDRESS", "A lead, not proof. An empty-SSID probe makes it stronger." },
-    { "FLOCK QCA", "A Flock camera's WiFi chip.", "QCA DEFAULT + FLOCK PROBES", "Both clues together. Look for a pole camera." },
-    { "SONOS", "A Sonos speaker.", "A SONOS MAKER ADDRESS", "Some models have mics, some don't. Mic likely, not certain." },
-    { "HOMEPOD", "An Apple HomePod.", "SIRI WAKE-WORD BROADCAST", "It heard its wake word. In a rental? Ask the host." },
-    { "GOOGLE HOME", "A Google speaker, setting up.", "A SETUP-MODE HOTSPOT", "Only shows while being set up. Ask the host about it." },
 };
-#endif  // SQW_CARD_DEVICE_LINES

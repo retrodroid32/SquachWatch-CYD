@@ -38,8 +38,18 @@ Rect     s_send = { 0, 0, 0, 0 };
 Rect     s_rows[ROWS_MAX];
 uint8_t  s_rowN = 0;
 
-const int BW = 68, BH = 26;
+// The corner buttons, a size up on the large panels so their labels can be.
+#if defined(SQW_SMALL)
+// 135 rows: everything has to sit above the BACK/SEND row, so the buttons
+// are shorter and Squachy is about half size.
+int16_t btnW() { return 68; }
+int16_t btnH() { return 20; }
+const float SCALE = 0.7f;
+#else
+int16_t btnW() { return Theme::large() ? 96 : 68; }
+int16_t btnH() { return Theme::large() ? 34 : 26; }
 const float SCALE = 1.5f;
+#endif
 
 const char* memberName(const SquachMesh::Peer& p) {
     return (p.custom && p.name[0]) ? p.name : Squachy::nicknameAt(p.nick);
@@ -131,7 +141,11 @@ void uiSquadTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     t.setTextWrap(false);
     t.setTextSize(2);
     t.setTextColor(Theme::VAPOR_PINK, Theme::BG);
+#if defined(SQW_SMALL)
+    t.setCursor(4, 4);
+#else
     t.setCursor(8, 6);
+#endif
     t.print("SQUAD");
     char cnt[24];
     if (s_roster) {
@@ -141,32 +155,57 @@ void uiSquadTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     } else {
         snprintf(cnt, sizeof cnt, "%u IN RANGE", (unsigned)s_n);
     }
-    t.setTextSize(1);
+    Theme::bodyFontOn(t);
     t.setTextColor(Theme::CYAN, Theme::BG);
-    t.setCursor(80, 12);
+#if defined(SQW_SMALL)
+    t.setCursor(w - 4 - t.textWidth(cnt), 10);   // top right, clear of Squachy
+#else
+    t.setCursor(80, Theme::large() ? 6 : 12);   // level with SQUAD
+#endif
     t.print(cnt);
+    Theme::bodyFontOff(t);
 
     // ---- the carousel ---------------------------------------------------
+#if defined(SQW_SMALL)
+    // Left column: Squachy, name, buttons. Inbox on the right.
+    const int colW  = 152;
+    const int baseY = 62;
+#else
     const int colW  = port ? w : 176;
-    const int cx    = colW / 2;
     const int baseY = 146;
+#endif
+    const int cx    = colW / 2;
     s_prev = s_next = s_invite = s_add = s_forget = s_hunt = { 0, 0, 0, 0 };
     if (s_n == 0) {
         t.setTextColor(Theme::W95_LIGHT, Theme::BG);
-        centred(t, s_roster ? "Nobody in your squad" : "Nobody in range", cx, 84);
-        centred(t, s_roster ? "yet. ADD one nearby." : "right now.", cx, 96);
+#if defined(SQW_SMALL)
+        const int ny = 50;
+#else
+        const int ny = 84;
+#endif
+        centred(t, s_roster ? "Nobody in your squad" : "Nobody in range", cx, ny);
+        centred(t, s_roster ? "yet. ADD one nearby." : "right now.", cx, ny + 12);
     } else {
         const Mesh::SquadMember& m = s_members[s_sel];
         Squachy::setOutfitPreview((int8_t)m.peer.outfit);
         Squachy::setShadesPreview((int8_t)m.peer.shade);
+        Squachy::setAuraPreview(m.peer.aura ? 1 : 0);
         Squachy::drawWaving(t, cx, baseY, now, SCALE, nullptr, false, 0, true);
+        Squachy::setAuraPreview(-1);
         Squachy::setShadesPreview(-1);
         Squachy::setOutfitPreview(-1);
 
+#if defined(SQW_SMALL)
+        t.setTextSize(1);
+        const int nameH = 10;
+#else
         t.setTextSize(2);
+        const int nameH = 18;
+#endif
         t.setTextColor(Theme::WHITE, Theme::BG);
         centred(t, memberName(m.peer), cx, baseY + 4);
-        t.setTextSize(1);
+        Theme::bodyFontOn(t);
+        const int subH = t.fontHeight();
         t.setTextColor(Theme::CYAN, Theme::BG);
         char sub[40];
         if (s_roster)
@@ -175,13 +214,19 @@ void uiSquadTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
         else
             snprintf(sub, sizeof sub, "%s  %u/%u", Squachy::outfitNameAt(m.peer.outfit),
                      (unsigned)(s_sel + 1), (unsigned)s_n);
-        centred(t, sub, cx, baseY + 22);
+        centred(t, sub, cx, baseY + 4 + nameH);
+        Theme::bodyFontOff(t);
 
         if (s_n > 1) {
-            s_prev = { 0, 60, 34, 70 };
-            s_next = { (int16_t)(colW - 34), 60, 34, 70 };
-            t.fillTriangle(22, 84, 8, 95, 22, 106, Theme::VAPOR_PINK);
-            t.fillTriangle(colW - 22, 84, colW - 8, 95, colW - 22, 106, Theme::CYAN);
+#if defined(SQW_SMALL)
+            const int ay = 26, ah = 34, am = ay + ah / 2;
+#else
+            const int ay = 60, ah = 70, am = 95;
+#endif
+            s_prev = { 0, (int16_t)ay, 34, (int16_t)ah };
+            s_next = { (int16_t)(colW - 34), (int16_t)ay, 34, (int16_t)ah };
+            t.fillTriangle(22, am - 11, 8, am, 22, am + 11, Theme::VAPOR_PINK);
+            t.fillTriangle(colW - 22, am - 11, colW - 8, am, colW - 22, am + 11, Theme::CYAN);
         }
         // Three buttons under the name, 56 wide each: INVITE brings this
         // Squachy onto the screen, HUNT aims the signal gauge at their board
@@ -191,10 +236,18 @@ void uiSquadTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
         const bool vis  = visiting(m.mac);
         const bool here = !s_roster || s_here[s_sel];
         const bool hunt = eng.isHunted(m.mac, true);
-        const int  by   = baseY + 34;
+#if defined(SQW_SMALL)
+        // 150 px for three: INVITE's box is the widest, for VISITING.
+        const int by = baseY + 8 + nameH + subH;
+        s_invite = { 2,   (int16_t)by, 54, 18 };
+        s_hunt   = { 58,  (int16_t)by, 46, 18 };
+        s_add    = { 106, (int16_t)by, 46, 18 };
+#else
+        const int  by   = baseY + 26 + subH;   // under the line above: 34 in the system font
         s_invite = { (int16_t)(cx - 88), (int16_t)by, 56, 22 };
         s_hunt   = { (int16_t)(cx - 28), (int16_t)by, 56, 22 };
         s_add    = { (int16_t)(cx + 32), (int16_t)by, 56, 22 };
+#endif
         Theme::drawButton(t, s_invite.x, s_invite.y, s_invite.w, s_invite.h,
                           !here ? "AWAY" : vis ? "VISITING" : "INVITE", vis || !here);
         if (!here) s_invite = { 0, 0, 0, 0 };
@@ -218,28 +271,47 @@ void uiSquadTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
 
     // ---- the inbox ------------------------------------------------------
     const int ix = port ? 4 : colW + 2;
+#if defined(SQW_SMALL)
+    const int iy = 24;
+#else
     const int iy = port ? baseY + 62 : 28;
+#endif
     const int iw = port ? w - 8 : w - colW - 6;
-    const int ih = (h - BH - 12) - iy;
+#if defined(SQW_SMALL)
+    const int ih = (h - btnH() - 4) - iy;
+#else
+    const int ih = (h - btnH() - 12) - iy;
+#endif
     t.fillRect(ix, iy, iw, ih, Theme::BG);
     t.drawRect(ix, iy, iw, ih, Theme::PURPLE);
+    // The inbox in the body font: 16-row lines on the large panels, the
+    // system font's 8 everywhere else, and every step below follows fh.
+    Theme::bodyFontOn(t);
+    const int fh = t.fontHeight();
     t.setTextColor(Theme::VAPOR_PINK, Theme::BG);
     t.setCursor(ix + 4, iy + 3);
     t.print("INBOX");
 
     const uint8_t have = MeshTalk::inboxCount();
-    const int rowH = 32;
-    uint8_t rows = (uint8_t)((ih - 14) / rowH);
+    const int head = fh + 6;                      // 14 in the system font
+    const int rowH = 3 * (fh + 1) + 5;            // 32 in the system font
+    uint8_t rows = (uint8_t)((ih - head) / rowH);
     if (rows > ROWS_MAX) rows = ROWS_MAX;
     s_rowN = 0;
     if (!have) {
         t.setTextColor(Theme::W95_SHADOW, Theme::BG);
-        t.setCursor(ix + 4, iy + 18);
-        t.print("No messages yet.");
+        t.setCursor(ix + 4, iy + fh + 10);
+        if (t.textWidth("No messages yet.") <= iw - 8) {
+            t.print("No messages yet.");
+        } else {
+            t.print("No messages");
+            t.setCursor(ix + 4, iy + 2 * fh + 12);
+            t.print("yet.");
+        }
     }
     for (uint8_t i = 0; i < have && i < rows; i++) {
         const MeshTalk::Message& msg = MeshTalk::inboxAt(i);
-        const int y = iy + 14 + i * rowH;
+        const int y = iy + head + i * rowH;
         s_rows[s_rowN++] = { (int16_t)ix, (int16_t)y, (int16_t)iw, (int16_t)(rowH - 2) };
         if (i) t.drawFastHLine(ix + 3, y - 2, iw - 6, Theme::W95_SHADOW);
         // Who, and how long ago -- red, as every real message is drawn.
@@ -259,26 +331,27 @@ void uiSquadTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
         const uint8_t n = Theme::wrapText(t, MeshTalk::lineText(msg), maxW, lines, 2);
         t.setTextColor(Theme::WHITE, Theme::BG);
         for (uint8_t k = 0; k < n; k++) {
-            t.setCursor(ix + 4, y + 10 + k * 9);
+            t.setCursor(ix + 4, y + fh + 2 + k * (fh + 1));
             t.print(lines[k]);
         }
     }
+    Theme::bodyFontOff(t);
 
-    s_back = { 4, (int16_t)(h - BH - 6), BW, BH };
+#if defined(SQW_SMALL)
+    const int16_t barY = (int16_t)(h - btnH() - 2);
+#else
+    const int16_t barY = (int16_t)(h - btnH() - 6);
+#endif
+    s_back = { 4, barY, btnW(), btnH() };
     Theme::drawButton(t, s_back.x, s_back.y, s_back.w, s_back.h, "[ BACK ]", false);
     // SEND, bottom right under the inbox: write to the squad from here,
     // rather than only by tapping a message to reply to it. The in-range
     // page only; the roster is for managing members, not talking to them.
     s_send = { 0, 0, 0, 0 };
     if (!s_roster) {
-        s_send = { (int16_t)(w - BW - 4), (int16_t)(h - BH - 6), BW, BH };
+        s_send = { (int16_t)(w - btnW() - 4), barY, btnW(), btnH() };
         Theme::drawButton(t, s_send.x, s_send.y, s_send.w, s_send.h, "[ SEND ]", false);
     }
-    // main.cpp reports ADD's missing phrase / TX-off / failed invite via a
-    // toast. SQUAD used to repaint without drawing that toast, making an
-    // actionable failure look like a dead ADD button. Keep the toast atop
-    // the entire card and inbox, in both screen rotations.
-    Theme::drawToast(t, now);
 }
 
 SquadHit uiSquadTouch(int x, int y, uint32_t now) {
@@ -309,5 +382,19 @@ SquadHit uiSquadTouch(int x, int y, uint32_t now) {
 
 const uint8_t* uiSquadSelectedMac()  { return s_n ? s_members[s_sel].mac : nullptr; }
 const char*    uiSquadSelectedName() { return s_n ? memberName(s_members[s_sel].peer) : ""; }
+
+
+uint8_t uiSquadStopRects(int16_t* rx, int16_t* ry, int16_t* rw, int16_t* rh, uint8_t cap) {
+    uint8_t n = 0;
+    auto add = [&](const Rect& r) { if (r.w > 0 && r.h > 0 && n < cap) { rx[n] = r.x; ry[n] = r.y; rw[n] = r.w; rh[n] = r.h; n++; } };
+    for (uint8_t i = 0; i < s_rowN && i < ROWS_MAX; i++) add(s_rows[i]);
+    add(s_prev); add(s_next); add(s_invite); add(s_add); add(s_forget); add(s_hunt); add(s_send); add(s_back);
+    return n;
+}
+
+bool uiSquadBackRect(int16_t& x, int16_t& y, int16_t& w, int16_t& h) {
+    if (s_back.w <= 0) return false;
+    x = s_back.x; y = s_back.y; w = s_back.w; h = s_back.h; return true;
+}
 
 #endif // SQUACH_MESH

@@ -3,7 +3,6 @@
 #include "theme.h"
 #include "squachy.h"
 #include "settings.h"
-#include "draw_band.h"
 
 // Stamped in by extra_script.py from `git describe` at build time --
 // same macro the Diary screen already reads (see its own guard
@@ -24,7 +23,6 @@ static const char* BOOT_LINES[] = {
     "Big Brother's ugly cousin, actually.",
     "I collect MAC addresses, not friends.",
     "They see everything. I see them too.",
-    "Cryptid by trade, snitch by hobby.",
     "Somewhere, a camera just got nervous.",
     "Not paranoid. Just well-informed.",
     "Trust no lens.",
@@ -53,28 +51,18 @@ void uiBootInit(TFT_eSPI& t) {
     s_glitchStage = 0;
 }
 
-void uiBootTick(TFT_eSPI& t, uint32_t now, int physicalW,
-                int physicalH, bool suppressGlitch) {
+void uiBootTick(TFT_eSPI& t, uint32_t now) {
     if (s_bootAt == 0) s_bootAt = now ? now : 1;
     const uint32_t bootEl = now - s_bootAt;
     // Two bursts inside the 3s window: one early enough to be seen, one
     // late enough to feel like the thing is still settling. Intensities
     // stay mild -- 3 and up add a full-screen pixel-shift tear, which
     // on a splash reads as a fault rather than as style.
-    // R8: in classic CYD28 recovery mode, BOOT is now rendered into the
-    // same low-memory stripes as MAIN. The scripted chromatic/CRT bursts
-    // look like the reported screen flashing; suppress them on this board
-    // while leaving every other device's boot artwork unchanged.
-    if (!suppressGlitch) {
-        if (s_glitchStage == 0 && bootEl > 500)  { Theme::triggerGlitchBurst(2); s_glitchStage = 1; }
-        if (s_glitchStage == 1 && bootEl > 1750) { Theme::triggerGlitchBurst(1); s_glitchStage = 2; }
-    }
+    if (s_glitchStage == 0 && bootEl > 500)  { Theme::triggerGlitchBurst(2); s_glitchStage = 1; }
+    if (s_glitchStage == 1 && bootEl > 1750) { Theme::triggerGlitchBurst(1); s_glitchStage = 2; }
 
-    // A band sprite is only 15/30/40px high, but splash geometry and all
-    // absolute draw coordinates must use the whole rotated LCD. The stripe
-    // viewport clips those absolute coordinates to its allocated RAM.
-    const int w = physicalW > 0 ? physicalW : t.width();
-    const int h = physicalH > 0 ? physicalH : t.height();
+    int w = t.width();
+    int h = t.height();
     int yHoriz = (h * 5) / 8;
 
     // The same composed scene the SYNTHWAVE background uses -- sky,
@@ -101,31 +89,18 @@ void uiBootTick(TFT_eSPI& t, uint32_t now, int physicalW,
     // behind it. Drawn as a dilation -- the same glyphs at every offset
     // inside a radius-3 disc -- rather than a rectangular halo, so the
     // stroke follows the letterforms instead of boxing them.
-    // R9: this was 28+ complete glyph scans on EACH of R8's 8/16
-    // recovery stripes, even though the title only spans the top ~50px.
-    // The existing outline helper does the same thick silhouette in one
-    // scan; skip it entirely on stripes that cannot contain the title.
-    // Keep the original 3px circular dilation on every other board.
-    if (DrawBand::has(0, 52)) {
-        if (suppressGlitch) {
-            Theme::drawBangersOutline(t, tx, 8, title, Theme::BLACK,
-                                     Theme::BangersSize::LG, 3);
-        } else {
-            for (int dy = -3; dy <= 3; dy++) {
-                for (int dx = -3; dx <= 3; dx++) {
-                    if (dx * dx + dy * dy > 9 || (dx == 0 && dy == 0)) continue;
-                    Theme::drawBangersText(t, tx + dx, 8 + dy, title, Theme::BLACK,
-                                           Theme::BangersSize::LG);
-                }
-            }
+    for (int dy = -3; dy <= 3; dy++) {
+        for (int dx = -3; dx <= 3; dx++) {
+            if (dx * dx + dy * dy > 9 || (dx == 0 && dy == 0)) continue;
+            Theme::drawBangersText(t, tx + dx, 8 + dy, title, Theme::BLACK, Theme::BangersSize::LG);
         }
-        Theme::drawBangersText(t, tx, 8, title, Theme::VAPOR_PINK, Theme::BangersSize::LG);
     }
+    Theme::drawBangersText(t, tx, 8, title, Theme::VAPOR_PINK, Theme::BangersSize::LG);
 
-    // The gradient divider also lives in only one or two real stripes.
-    if (DrawBand::has(46, 47)) {
-        for (int x = 0; x < w; x++)
-            t.drawFastHLine(x, 46, 1, Theme::titlebarColor(x, w));
+    // gradient line — moved up right under the title (the v1.0 line
+    // used to sit here; removed so Squachy below gets that room too).
+    for (int x = 0; x < w; x++) {
+        t.drawFastHLine(x, 46, 1, Theme::titlebarColor(x, w));
     }
 
     // TALKING SASQUACH subtitle -- the brand line under the product
@@ -156,22 +131,9 @@ void uiBootTick(TFT_eSPI& t, uint32_t now, int physicalW,
     const int sx = (w - sw) / 2;
     const int sy = 54;
 
-    // Subtitle and its shadows occupy ~28px, not an entire panel.
-    // Avoid repeating the text renderer across the other 6-14 stripes.
-    if (DrawBand::has(sy - 4, sy + 27)) {
-    const bool glitch = !suppressGlitch && Theme::glitchActive();
-    // Freeze random displacement across all sprite stripes that constitute
-    // one screen frame, so the subtitle cannot jump between adjacent bands.
-    static uint32_t s_chromaAt = UINT32_MAX;
-    static int s_chromaSplit = 1;
-    static int s_chromaJitter = 0;
-    if (s_chromaAt != now) {
-        s_chromaAt = now;
-        s_chromaSplit = glitch ? 3 + (int)random(0, 3) : 1;
-        s_chromaJitter = glitch ? (int)random(-2, 3) : 0;
-    }
-    const int split = s_chromaSplit;
-    const int jitter = s_chromaJitter;
+    const bool glitch = Theme::glitchActive();
+    const int  split  = glitch ? 3 + (int)random(0, 3) : 1;
+    const int  jitter = glitch ? (int)random(-2, 3) : 0;
 
     // Shadow first, so everything else sits on top of it. Two pixels
     // down and right: enough to lift the word off the sunset without
@@ -206,22 +168,17 @@ void uiBootTick(TFT_eSPI& t, uint32_t now, int physicalW,
 
     // Snow over the subtitle's own box. A no-op while glitchActive() is
     // false, so this is safe to call every frame.
-    if (!suppressGlitch)
-        Theme::drawGlitchStatic(t, sx - 4, sy - 2, sx + sw + 4, sy + 18);
-    } // subtitle's physical band only
+    Theme::drawGlitchStatic(t, sx - 4, sy - 2, sx + sw + 4, sy + 18);
 
     // Squachy himself, standing on the floor just past the horizon,
     // giving a friendly wave (and a little on-brand attitude) while
     // everything spins up. Sized as big as the gap between the
     // subtitle and INITIALIZING... below allows — dropping the v1.0
     // line and tightening the title stack above is what buys him the
-    // extra room to be this big. Skipped in "boring mode" — the rest
-    // of the boot splash (wordmark, subtitle, INITIALIZING...) is
-    // unaffected, this only cuts the mascot cameo.
-    // On CYD28 the cameo and speech bubble are entirely below h/5;
-    // skipping invisible top stripes avoids repeating very costly body
-    // polygons while keeping exactly the same wave pose/time everywhere.
-    if (!Settings::boringMode() && DrawBand::has(h / 5, h)) {
+    // extra room to be this big. Shown in TERMINAL MODE too (asked for
+    // 2026-11-14): the terminal takes his place on the main screen, but
+    // he still clocks in on the boot screen. Old Boring Mode cut him here.
+    {
         // 2.0, up from 1.6, standing on h-19 rather than yHoriz+50.
         //
         // Measured off a render: the subtitle's ink ends at row 67 and
@@ -253,13 +210,40 @@ void uiBootTick(TFT_eSPI& t, uint32_t now, int physicalW,
         // where the constant was chosen against a render, and it still holds
         // there.
         float bootScale = 1.95f;
-        if (w >= 400) {
+        int   gap = 34;                                   // drawWaving's own: one 14-row line
+        // On the big panels his line is set at the 2.8"'s size rather than
+        // double: one short line instead of two or three big ones, so the
+        // room goes to him (asked for on the 3.5", 2026-10-12).
+        Squachy::setBubbleSmall(true);
+        if (Theme::large()) {
+            // The big panels draw his bubble at double size, and a line like
+            // "Surveillance state? Not on my watch." wraps to two or three of
+            // those -- 40 to 60 rows, in a gap sized for one 14-row line, so
+            // the bubble came down over his face (the 3.5", 2026-10-12). The
+            // gap is the bubble he is actually about to say, measured, and
+            // he is sized into whatever band that leaves.
+            // His head anchor is baseY - 58 units, but his hair rises about
+            // ten more above it, so he is 68 units tall for this, and the
+            // bubble sits that hair's height higher again.
+            const int bh   = Squachy::bubbleHeight(t, BOOT_LINES[s_bootLineIdx]);
+            const int band = (h - 21) - (bh + 8) - (sy + 16);   // feet, bubble, subtitle
+            bootScale = (float)(band - 6) / 68.0f;
+            // The cap is the width, not a constant: about 70 units across with
+            // his wave, so a tall portrait screen grows him into its sky
+            // instead of leaving it empty above a small figure.
+            const float widest = (float)(w - 16) / 70.0f;
+            if (bootScale < 1.4f) bootScale = 1.4f;
+            if (bootScale > widest) bootScale = widest;
+            gap = bh + 8 + (int)(10.0f * bootScale);
+        } else if (w >= 400) {
             const int band = (h - 21) - 34 - (sy + 16);   // feet, bubble, subtitle
             bootScale = (float)(band - 10) / 58.0f;       // 10 rows of air at the top
             if (bootScale < 1.95f) bootScale = 1.95f;
             if (bootScale > 3.2f)  bootScale = 3.2f;
         }
-        Squachy::drawWaving(t, w / 2, h - 21, now, bootScale, BOOT_LINES[s_bootLineIdx]);
+        Squachy::drawWaving(t, w / 2, h - 21, now, bootScale, BOOT_LINES[s_bootLineIdx],
+                            false, 0, true, gap);
+        Squachy::setBubbleSmall(false);
     }
 
     // INITIALIZING...  vX.Y.Z -- version tacked onto this line rather
@@ -283,17 +267,18 @@ void uiBootTick(TFT_eSPI& t, uint32_t now, int physicalW,
 #else
     snprintf(init, sizeof(init), "INITIALIZING...  %s", FIRMWARE_VERSION);
 #endif
+    Theme::bodyFontOn(t);
     int iw = t.textWidth(init);
-    t.setCursor((w - iw) / 2, h - 16);
+    t.setCursor((w - iw) / 2, h - t.fontHeight() - 8);
 #if defined(CYD35)
     t.setTextColor(Theme::AMBER);   // not the cyan the rest of the line uses
 #endif
-    if (DrawBand::has(h - 19, h)) t.print(init);
+    t.print(init);
+    Theme::bodyFontOff(t);
 
     // animated scanline sweeping top to bottom every 600 ms
     int phase = (int)((now / 600) % (uint32_t)h);
-    if (DrawBand::has(phase, phase + 1))
-        Theme::drawScanline(t, phase, Theme::VAPOR_PURPLE);
+    Theme::drawScanline(t, phase, Theme::VAPOR_PURPLE);
 }
 
 bool uiBootDone(uint32_t startMs, uint32_t holdMs) {

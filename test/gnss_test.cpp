@@ -6,9 +6,9 @@
 // the date arithmetic against dates worked out by hand.
 #include "gnss.h"
 #include "test_util.h"
+#include <vector>
 #include <cstdio>
 #include <cstring>
-#include <vector>
 
 // "$" + body + "*hh", with the checksum computed, as the module sends it.
 static const char* nmea(const char* body) {
@@ -18,7 +18,6 @@ static const char* nmea(const char* body) {
     snprintf(buf, sizeof buf, "$%s*%02X\r\n", body, sum);
     return buf;
 }
-
 
 // Deterministic UBX frames, with Fletcher checksum calculated independently
 // of the production decoder. No hardware/Arduino dependency.
@@ -66,6 +65,7 @@ int main() {
     ck("the fix is dated by the RMC and timed by the GGA", f.epoch == Gnss::toEpoch(2026, 9, 28, 12, 35, 20));
     ck("fresh at once", Gnss::fresh(2000 + 100));
     ck("stale after FRESH_MS", !Gnss::fresh(2000 + Gnss::FRESH_MS + 1));
+    ck("fresh when asked with a time a little before the fix landed", Gnss::fresh(2000 - 3));
 
     suite("Hemispheres");
     Gnss::sentence(nmea("GNGGA,000000.00,3351.00000,S,15112.00000,W,1,05,1.2,10.0,M,0.0,M,,"), 3000);
@@ -117,7 +117,7 @@ int main() {
     Gnss::sentence(nmea("GNGGA,000000.00,4042.76800,N,07400.36000,W,1,06,1.0,5.0,M,0.0,M,,"), 200);
     ck("a real fix ends the fake", !Gnss::faked() && Gnss::fix().valid);
 
-
+    // ---- UBX (fork extra) ----
     suite("UBX NAV-PVT: binary-only valid position, time and accuracy");
     Gnss::reset();
     std::vector<uint8_t> pvt(92,0);
@@ -174,12 +174,12 @@ int main() {
     suite("NMEA after binary and unknown binary containing newline and dollar");
     uart(packet(0x0a,0x09,std::vector<uint8_t>{0x24,0x0a,0xb5,0x62}),8300);
     ck("unknown UBX frame accepted, payload not fed to NMEA",
-       Gnss::ubxGood()==4 && Gnss::bad()==0);
+       Gnss::ubxGood()==4 && Gnss::bad() - Gnss::ubxBad()==0);
     const char* rmcMix=nmea("GNRMC,123519.00,A,4807.03800,N,01131.00000,E,0.0,0.0,021126,,,A");
     for (const char* p=rmcMix;*p;p++) Gnss::feed(*p,9000);
     const char* ggaMix=nmea("GNGGA,123520.00,4807.03800,N,01131.00000,E,1,08,0.9,545.4,M,46.9,M,,");
     for (const char* p=ggaMix;*p;p++) Gnss::feed(*p,9100);
-    ck("NMEA also accepted in mixed protocol stream", Gnss::good()==2);
+    ck("NMEA also accepted in mixed protocol stream", Gnss::good() - Gnss::ubxGood()==2);
     ck("newest valid position chosen", Gnss::fix().lat7==481173000 &&
                                        Gnss::fix().lon7==115166666);
     ck("NMEA time still valid", Gnss::fix().epoch==

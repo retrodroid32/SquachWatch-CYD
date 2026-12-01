@@ -88,9 +88,7 @@ int main() {
     SdRow::line(row, sizeof row, c, 0, 1, nullptr, false, 0);
     ck("control chars and formula prefix sanitized", strstr(row, ",_a..b\n") != nullptr);
     char name[40];
-    ck("untrusted time file", SdRow::fileName(name, sizeof name, 0) &&
-       !strcmp(name, "/squachwatch-nodate.log"));
-    ck("daily filename", SdRow::fileName(name, sizeof name, 1) &&
-       !strcmp(name, "/squachwatch-19700102.log"));
+    ck("untrusted time file", SdRow::fileName(name, sizeof name, 0) && !strcmp(name, "/squachwatch-nodate.log"));
+    ck("daily filename", SdRow::fileName(name, sizeof name, 1) && !strcmp(name, "/squachwatch-19700102.log"));
     return report();
 }

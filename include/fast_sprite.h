@@ -33,6 +33,12 @@
 #pragma once
 #include <TFT_eSPI.h>
 
+class FastSprite;
+// The frame every screen draws into, so code that is handed a TFT_eSPI& can
+// tell whether it is this one and read its buffer directly (see row8()).
+// nullptr in the emulator and on a board with no frame sprite.
+extern FastSprite* g_frameSprite;
+
 class FastSprite : public TFT_eSprite {
 public:
     explicit FastSprite(TFT_eSPI* tft) : TFT_eSprite(tft) {}
@@ -44,10 +50,8 @@ public:
     // here or it reads straight off the end -- a LoadStoreError panic, found
     // on that board on 2026-09-20 and the reason FramePush::push() takes a
     // buffer and a size rather than a sprite.
-#if defined(CYD35) || (defined(ARDUINO_ARCH_ESP32) && !defined(TWATCH_S3))
-    // The window-write guard. Also required by the ordinary CYD after an
-    // OTA check: its recovery half-sprite uses a full-screen viewport.
-    // Clipping against buffer bounds is safe for full-screen sprites too. TFT_eSprite::setWindow() clamps the window it
+#if defined(CYD35)
+    // The window-write guard. TFT_eSprite::setWindow() clamps the window it
     // is handed to width()/height(), and those report the VIEWPORT, not the
     // buffer -- so on a 480x160 buffer under a 480x320 viewport it will
     // happily accept row 319 and let pushColor() store at _img8[319*480],
@@ -90,6 +94,21 @@ public:
     int32_t  bufW() const { return _dwidth; }
     int32_t  bufH() const { return _dheight; }
     uint8_t* buf()  const { return _img8; }
+    // Swap the 8-bit buffer for another of the same size and return the old
+    // one: the C5's push task reads one while the loop draws into the other.
+    uint8_t* swapBuf(uint8_t* nb) { uint8_t* o = _img8; _img8 = nb; return o; }
+    // One row of the 8-bit buffer to read, in panel coordinates (the datum
+    // applied): byte x is panel column x. nullptr when that row is not in
+    // this pass's buffer, or this is not the plain 8-bit case. Reading
+    // through readPixel() costs a virtual call, the clipping and a colour
+    // conversion per pixel -- half a microsecond, which a loop over a few
+    // thousand pixels a frame turns into milliseconds.
+    const uint8_t* row8(int32_t y) const {
+        if (!_created || _bpp != 8 || _xDatum != 0) return nullptr;
+        y += _yDatum;
+        if (y < 0 || y >= _iheight) return nullptr;
+        return _img8 + y * _iwidth;
+    }
 #else
     // The emulator's sprite is a different class and keeps none of those, but
     // it has no fast push to feed either -- these exist so the one call site

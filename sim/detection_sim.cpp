@@ -17,15 +17,33 @@
 // screen full of detections, but it is NOT exercising the real matching
 // logic that decides what counts as a detection in the first place.
 #include "detection.h"
-#include "hunt_signal.h"
+#include "settings.h"
 #include "ignore_list.h"
+#include "trail.h"
+#include "blackbox.h"
+#include "theme.h"
 #include <cstring>
+#if defined(CYD_GPS)
+#include "wardrive.h"
+#include "wifi_auth.h"
+#include <Arduino.h>
+#include <cstdio>
+#endif
 
 // ---- SdLog: no card, ever -------------------------------------------
-bool SdLog::begin() { _ready = false; return false; }
+bool SdLog::begin() { _ready = false; Theme::setSdStatus(Theme::SdStatus::ABSENT); return false; }
 void SdLog::logEvent(const Detection&) {}
 void SdLog::tick() {}
 void SdLog::wipe() {}
+void SdLog::discardQueuedFile(const char*) {}
+void SdLog::startMonitor() {}
+void SdLog::browseBegin() { _browsing = true; }
+void SdLog::browseEnd() { _browsing = false; }
+bool SdLog::browseLock() { return false; }
+void SdLog::browseUnlock() {}
+void SdLog::browseFault() {}
+bool SdLog::rescan() { return false; }
+bool SdLog::wipeAllFiles() { return false; }
 
 // ---- DetectionEngine -------------------------------------------------
 #if SQUACH_MESH
@@ -43,8 +61,36 @@ namespace MeshProbe {
 // sim/meshsim.cpp stands in for the radio underneath it.
 #endif
 
-bool DetectionEngine::init() { return true; }
-void DetectionEngine::loop() {}
+bool DetectionEngine::init() { _sd.begin(); return true; }   // no card: the SD icon and SD FILES show that
+// The LOG DUMP console command: no SD log here, so nothing to print.
+void logDump() {}
+#if defined(CYD_GPS)
+// The emulator has no radio, so these stand in for what the WiFi and
+// Bluetooth callbacks would report to wardriving: four networks and two
+// tags, once a second of millis().
+void DetectionEngine::loop() {
+    static uint32_t last = 0;
+    const uint32_t now = millis();
+    if (last && now - last < 1000) return;
+    last = now ? now : 1;
+    static const uint8_t CH[4] = { 1, 6, 11, 6 };
+    for (uint8_t i = 0; i < 4; i++) {
+        const uint8_t mac[6] = { 0x02, 0x53, 0x51, 0x00, 0x00, (uint8_t)(i + 1) };
+        char ssid[12];
+        snprintf(ssid, sizeof ssid, "SimNet-%u", (unsigned)(i + 1));
+        // Three WPA2 networks and one open one.
+        const uint16_t auth = i < 3 ? (uint16_t)(WifiAuth::ESS | WifiAuth::PRIV | WifiAuth::RSN | WifiAuth::PSK | WifiAuth::CCMP)
+                                    : (uint16_t)WifiAuth::ESS;
+        Wardrive::noteWifi(mac, ssid, auth, CH[i], (int8_t)(-58 - i));
+    }
+    for (uint8_t i = 0; i < 2; i++) {
+        const uint8_t mac[6] = { 0x02, 0x53, 0x51, 0x00, 0x01, (uint8_t)(i + 1) };
+        Wardrive::noteBle(mac, "SimTag", (int8_t)(-62 - i), true, 0x004C);
+    }
+}
+#else
+void DetectionEngine::loop() { Places::tick(millis()); }
+#endif
 // No radio, so nothing to restart and nothing freed.
 ScanFlushStats scanFlushStats() { return ScanFlushStats{ 0, 0, 0 }; }
 BootHeap bootHeap()             { return BootHeap{ 0, 0, 0, 0 }; }
@@ -76,36 +122,6 @@ const Detection* DetectionEngine::logAt(uint8_t idx) const {
     return &_log[slot];
 }
 
-const Detection* DetectionEngine::findDetection(const uint8_t* mac, DetectionType type) const {
-    if (!mac) return nullptr;
-    for (uint8_t i = 0; i < _logCount; i++) {
-        const Detection* d = logAt(i);
-        if (d && d->type == type && memcmp(d->mac, mac, 6) == 0) return d;
-    }
-    return nullptr;
-}
-
-bool DetectionEngine::alertCooldownReady(const uint8_t* mac, DetectionType type,
-                                         uint16_t cooldownSec, uint32_t now) const {
-    if (!cooldownSec) return true;
-    const Detection* d = findDetection(mac, type);
-    if (!d) return true;
-    return !d->lastAlertMs ||
-           (uint32_t)(now - d->lastAlertMs) >= (uint32_t)cooldownSec * 1000u;
-}
-
-void DetectionEngine::noteAlertRaised(const uint8_t* mac, DetectionType type, uint32_t now) {
-    if (!mac) return;
-    for (uint8_t i = 0; i < _logCount; i++) {
-        const uint8_t slot = (uint8_t)((_logHead + LOG_CAP - 1 - i) % LOG_CAP);
-        Detection& d = _log[slot];
-        if (d.type == type && memcmp(d.mac, mac, 6) == 0) {
-            d.lastAlertMs = now;
-            return;
-        }
-    }
-}
-
 void DetectionEngine::resetLifetime() {
     _lifetimeTotal = 0;
     memset(_typeCounts, 0, sizeof(_typeCounts));
@@ -113,71 +129,136 @@ void DetectionEngine::resetLifetime() {
 
 void DetectionEngine::pushLog(const Detection& d) {
     _log[_logHead] = d;
-    publishAlertOpportunity(&_log[_logHead], millis());
+    _log[_logHead].prevRssi = d.rssi;                 // no trend on a first sight
+    _log[_logHead].prevAt   = (uint8_t)(millis() >> 11);
+    Trail::noteSighting(_log[_logHead], d.rssi, millis());
+    _log[_logHead].repeats = 1;
+    BlackBox::noteDetection(d, false);
+    _latest = &_log[_logHead];
+    _latestNew = true;   // the stand-in only ever pushes; nothing here reactivates
+    _latestSeq = _latestSeq + 1;
     _logHead = (uint8_t)((_logHead + 1) % LOG_CAP);
     if (_logCount < LOG_CAP) _logCount++;
     if ((uint8_t)d.type < (uint8_t)DetectionType::COUNT) {
         _typeCounts[(uint8_t)d.type]++;
         _lifetimeByType[(uint8_t)d.type]++;   // the DEX and the outfits read this
+        _bootByType[(uint8_t)d.type]++;
     }
     _lifetimeTotal++;
 }
 
 // Radio-fed entry points: inert here, nothing calls them in the sim.
-void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel,
-                               const char*, bool, bool, bool, bool) {
-    // The real RX callback queues its packets and processWiFiQ() feeds the
-    // active HUNT target. This host shim has no Wi-Fi radio/queue, so deliver
-    // the same input directly into HUNT for deterministic loss tests.
-    if (mac) checkHuntWifi(mac, rssi, channel);
+// A Wi-Fi frame: nothing is classified here, but WATCH and HUNT hear it as on
+// the board, channel and all.
+void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool, bool) {
+    if (!mac) return;
+    checkWatchWifi(mac, rssi);
+    checkHuntWifi(mac, rssi, channel);
 }
-void DetectionEngine::postDeauth(const uint8_t*, int8_t, uint8_t) {}
-void DetectionEngine::postBle(Detection d) {
-    pushLog(d);
-    checkWatchBle(d.mac, d.rssi);
+void DetectionEngine::postDeauth(const uint8_t*, int8_t, uint8_t, bool) {}
+// Host tests link this file without settings.cpp; these stand in there
+// (every type on, alert on first sighting). The emulator links the real ones,
+// which replace these.
+namespace Settings {
+__attribute__((weak)) uint8_t alertMinRepeats(DetectionType) { return 1; }
+__attribute__((weak)) bool    typeEnabled(DetectionType)     { return true; }
+}
+namespace BlackBox {
+__attribute__((weak)) void noteDetection(const Detection&, bool) {}
+}
+namespace Theme {
+__attribute__((weak)) void setSdStatus(SdStatus) {}
+}
+namespace IgnoreList {
+__attribute__((weak)) bool snoozed(const uint8_t*)     { return false; }
+__attribute__((weak)) bool alwaysAlert(const uint8_t*) { return false; }
+}
+static bool simWatchQuiet(const uint8_t* mac) {
+    return IgnoreList::snoozed(mac) && !IgnoreList::alwaysAlert(mac);
 }
 
-// Not a stub. Everything else in this file is inert because it would need
-// a radio, but the Remote ID decoder is pure arithmetic over a byte
-// buffer -- so the emulator runs the REAL one, and the drone info panel it
-// renders is showing genuinely decoded values rather than a mock-up.
-bool DetectionEngine::mergeRemoteId(const uint8_t* mac, const uint8_t* payload,
-                                    uint8_t len, RemoteId::Info* decoded) {
-    if (!mac || !payload) return false;
-    // The emulator is single-threaded, but it must use the same per-MAC
-    // tracker and return contract as real radio processing.
-    const RemoteId::Tracker::Contact* contact =
-        _ridTracker.ingestBle(mac, payload, len, millis());
-    if (!contact) return false;
-    _rid = contact->info;
-    memcpy(_ridMac, contact->mac, sizeof(_ridMac));
-    if (decoded) *decoded = contact->info;
-    return true;
+// The same address heard again merges into its row, as on the board: the
+// row is updated, counted for MIN REPEATS, and published again when it
+// comes back or reaches its count (so ALERT RULES can be tried here).
+void DetectionEngine::noteRepeat(Detection& row, bool reactivating) {
+    if (reactivating) { row.repeats = 1; return; }
+    const uint8_t before = row.repeats;
+    if (row.repeats < 255) row.repeats++;
+    const uint8_t need = Settings::alertMinRepeats(row.type);
+    if (need > 1 && before < need && row.repeats >= need) {
+        _latest = &row; _latestNew = false; _latestRepeatMs = millis(); _latestSeq = _latestSeq + 1;
+    }
 }
-uint8_t DetectionEngine::remoteIdTrackCount(uint32_t now) const {
-    return _ridTracker.liveCount(now);
+void DetectionEngine::postBle(Detection d) {
+    checkWatchBle(d.mac, d.rssi);   // every advert, known type or not, as on the board
+    checkHuntBle(d.mac, d.rssi);
+    if (!Settings::typeEnabled(d.type)) return;
+    for (uint8_t i = 0; i < _logCount; i++) {
+        const uint8_t slot = (uint8_t)((_logHead + LOG_CAP - 1 - i) % LOG_CAP);
+        Detection& row = _log[slot];
+        if (row.type != d.type || memcmp(row.mac, d.mac, 6) != 0) continue;
+        const bool reactivating = !row.active;
+        const uint8_t nowAt = (uint8_t)(millis() >> 11);
+        if (row.prevAt != nowAt) { row.prevRssi = row.rssi; row.prevAt = nowAt; }
+        row.rssi = d.rssi;
+        row.lastSeen = millis();
+        Trail::noteSighting(row, d.rssi, millis());
+        noteRepeat(row, reactivating);
+        if (reactivating) {
+            BlackBox::noteDetection(row, true);
+            row.active = true; row.restored = 0; row.hits++; row.firstSeen = millis();
+            _typeCounts[(uint8_t)d.type]++;
+            _latest = &row; _latestNew = false; _latestSeq = _latestSeq + 1;
+        }
+        return;
+    }
+    pushLog(d);
 }
-bool DetectionEngine::copyRemoteIdTrack(uint8_t index, uint32_t now,
-                                        RemoteId::Tracker::Contact& out) const {
-    const RemoteId::Tracker::Contact* record = _ridTracker.contactAt(index, now);
-    if (record) out = *record;
-    return record != nullptr;
-}
+
+// mergeRemoteId is not a stub: detection_rid.inl runs the REAL decoder here,
+// so the drone info panel shows genuinely decoded values.
 void DetectionEngine::postBtClassic(Detection d) { pushLog(d); }
+// A LoRaWAN operator (PR #138), on the LoRa builds: main.cpp posts it.
+void DetectionEngine::postLora(Detection d) { pushLog(d); }
 void DetectionEngine::postRawBle(RawBleResult r) {
     if (_rawBleCount < RAW_BLE_CAP) _rawBle[_rawBleCount++] = r;
 }
 
-// Raw scanner: reports "done, nothing found" so the raw-scan screen
-// renders its empty-result state rather than spinning forever.
-void DetectionEngine::startRawBleScan() { _rawBleCount = 0; }
+// Raw scanner: "done" at once, with a room's worth of devices so the list
+// and its phone labels can be seen. Each is made from advert bytes of the
+// kind the real ones send, through the firmware's own rawBleKindOf().
+static RawBleResult simRaw(uint8_t tag, int8_t rssi, const char* name, const uint8_t* adv, size_t n) {
+    RawBleResult r;
+    memset(&r, 0, sizeof r);
+    const uint8_t mac[6] = { 0x5A, 0x11, 0x5C, 0x00, 0x00, tag };
+    memcpy(r.mac, mac, 6);
+    r.rssi = r.prev = rssi;
+    if (name) strncpy(r.name, name, sizeof r.name - 1);
+    r.kind = rawBleKindOf(adv, n);
+    return r;
+}
+void DetectionEngine::startRawBleScan() {
+    _rawBleCount = 0;
+    static const uint8_t IPHONE[]  = { 0x02, 0x01, 0x1A, 0x0A, 0xFF, 0x4C, 0x00, 0x10, 0x05, 0x03, 0x1C, 0x12, 0x34, 0x56 };
+    static const uint8_t AIRPODS[] = { 0x0B, 0xFF, 0x4C, 0x00, 0x07, 0x06, 0x01, 0x0E, 0x20, 0x55, 0xAA, 0x01 };
+    static const uint8_t ANDROID[] = { 0x02, 0x01, 0x06, 0x03, 0x03, 0xF3, 0xFE, 0x05, 0x16, 0xF3, 0xFE, 0x01, 0x02 };
+    static const uint8_t GALAXY[]  = { 0x02, 0x01, 0x06, 0x07, 0xFF, 0x75, 0x00, 0x42, 0x09, 0x01, 0x02 };
+    static const uint8_t FINDMY[]  = { 0x05, 0xFF, 0x4C, 0x00, 0x12, 0x00 };
+    static const uint8_t PLAIN[]   = { 0x02, 0x01, 0x06 };
+    postRawBle(simRaw(1, -54, nullptr, AIRPODS, sizeof AIRPODS));
+    postRawBle(simRaw(2, -61, nullptr, IPHONE, sizeof IPHONE));
+    postRawBle(simRaw(3, -66, "Flip 5", PLAIN, sizeof PLAIN));
+    postRawBle(simRaw(4, -72, nullptr, ANDROID, sizeof ANDROID));
+    postRawBle(simRaw(5, -77, nullptr, GALAXY, sizeof GALAXY));
+    postRawBle(simRaw(6, -81, nullptr, FINDMY, sizeof FINDMY));
+    postRawBle(simRaw(7, -88, nullptr, PLAIN, sizeof PLAIN));
+}
 bool DetectionEngine::rawBleScanDone() const { return true; }
 const RawBleResult* DetectionEngine::rawBleAt(uint8_t idx) const {
     return idx < _rawBleCount ? &_rawBle[idx] : nullptr;
 }
 void DetectionEngine::startRawWifiScan() {}
 bool DetectionEngine::rawWifiScanDone() const { return true; }
-bool DetectionEngine::rawWifiScanFailed() const { return false; }
 uint8_t DetectionEngine::rawWifiCount() const { return 0; }
 const char* DetectionEngine::rawWifiSsid(uint8_t) const { return ""; }
 int8_t DetectionEngine::rawWifiRssi(uint8_t) const { return 0; }
@@ -189,265 +270,48 @@ void DetectionEngine::startUpdateRadio() {}
 void DetectionEngine::stopUpdateRadio() {}
 
 // ---- watch / hunt ----------------------------------------------------
-int8_t DetectionEngine::findWatchTarget(const uint8_t* mac, WatchKind kind) const {
-    if (!mac || kind == WatchKind::NONE) return -1;
-    for (uint8_t i = 0; i < _watchTargetCount; i++)
-        if (_watchTargets[i].kind == kind && memcmp(_watchTargets[i].mac, mac, 6) == 0) return (int8_t)i;
-    return -1;
+// The WATCH list is the board's own (watch_targets.h), snoozes included.
+uint8_t DetectionEngine::watchUnacknowledgedCount() const { return _watch.unacknowledged(simWatchQuiet); }
+bool DetectionEngine::watchHitPending() { return _watch.takeHit(simWatchQuiet); }
+// Heard through the same list the firmware uses, so the emulator's watch
+// alert has a trend to draw.
+void DetectionEngine::checkWatchBle(const uint8_t* mac, int8_t rssi) {
+    if (mac) _watch.hear(mac, TargetKind::BLE, rssi, millis(), simWatchQuiet);
 }
-int8_t DetectionEngine::watchEntryRssiAt(const WatchEntry& e, uint8_t idx) const {
-    if (idx >= e.rssiCount) return 0;
-    const uint8_t first = e.rssiCount < WATCH_RSSI_CAP ? 0 : e.rssiHead;
-    return e.rssiHist[(uint8_t)((first + idx) % WATCH_RSSI_CAP)];
-}
-DetectionEngine::WatchToggle DetectionEngine::toggleWatch(const uint8_t* mac, const char* label, WatchKind kind) {
-    const int8_t found = findWatchTarget(mac, kind);
-    if (found >= 0) {
-        const bool active = _watchKind == kind && memcmp(_watchMac, mac, 6) == 0;
-        for (uint8_t i=(uint8_t)found; i+1<_watchTargetCount; i++) _watchTargets[i]=_watchTargets[i+1];
-        if (_watchTargetCount) { _watchTargetCount--; _watchTargets[_watchTargetCount] = WatchEntry(); }
-        if (active) deactivateWatch();
-        return WatchToggle::REMOVED;
-    }
-    if (_watchTargetCount >= WATCH_TARGET_CAP) return WatchToggle::FULL;
-    WatchEntry& e=_watchTargets[_watchTargetCount++]; e=WatchEntry(); e.kind=kind;
-    if (mac) memcpy(e.mac,mac,6);
-    snprintf(e.label,sizeof e.label,"%s",(label&&label[0])?label:(kind==WatchKind::BLE?"Unnamed device":"(hidden)"));
-    return WatchToggle::ADDED;
-}
-DetectionEngine::WatchToggle DetectionEngine::toggleWatchBle(const uint8_t* mac,const char* name){ return toggleWatch(mac,name,WatchKind::BLE); }
-DetectionEngine::WatchToggle DetectionEngine::toggleWatchWifi(const uint8_t* mac,const char* name){ return toggleWatch(mac,name,WatchKind::WIFI); }
-bool DetectionEngine::isWatched(const uint8_t* mac,bool ble) const { return findWatchTarget(mac,ble?WatchKind::BLE:WatchKind::WIFI)>=0; }
-bool DetectionEngine::watchTargetInfo(uint8_t idx, WatchTargetInfo& out) const {
-    if(idx>=_watchTargetCount) return false;
-    const WatchEntry& e=_watchTargets[idx]; out=WatchTargetInfo();
-    out.kind=e.kind; memcpy(out.mac,e.mac,6); snprintf(out.label,sizeof out.label,"%s",e.label);
-    out.samples=e.rssiCount; out.lastSeenMs=e.lastSeenMs; out.seen=e.rssiCount>0; out.needsAcknowledgement=e.unacknowledged;
-    if(e.rssiCount){ out.rssi=watchEntryRssiAt(e,e.rssiCount-1); out.previousRssi=e.rssiCount>=2?watchEntryRssiAt(e,e.rssiCount-2):out.rssi;
-      out.trend=classifyRssiTrend((int)watchEntryRssiAt(e,0),(int)out.rssi,e.rssiCount); }
-    return true;
-}
-bool DetectionEngine::activateWatchTarget(uint8_t idx){ if(idx>=_watchTargetCount)return false; const WatchEntry&e=_watchTargets[idx]; _watchKind=e.kind; memcpy(_watchMac,e.mac,6); snprintf(_watchLabel,sizeof _watchLabel,"%s",e.label); return true; }
-void DetectionEngine::deactivateWatch(){ _watchKind=WatchKind::NONE; memset(_watchMac,0,sizeof _watchMac); _watchLabel[0]=0; }
-void DetectionEngine::acknowledgeWatch(){ int8_t i=findWatchTarget(_watchMac,_watchKind); if(i>=0){ _watchTargets[i].unacknowledged=false; _watchTargets[i].pending=false; } deactivateWatch(); }
-uint8_t DetectionEngine::watchUnacknowledgedCount() const { uint8_t n=0; for(uint8_t i=0;i<_watchTargetCount;i++){ const WatchEntry&e=_watchTargets[i]; if(e.unacknowledged && (!IgnoreList::snoozed(e.mac)||IgnoreList::alwaysAlert(e.mac))) n++; } return n; }
-void DetectionEngine::clearWatch(){ if(_watchKind==WatchKind::NONE)return; int8_t f=findWatchTarget(_watchMac,_watchKind); if(f>=0){ for(uint8_t i=(uint8_t)f;i+1<_watchTargetCount;i++)_watchTargets[i]=_watchTargets[i+1]; _watchTargetCount--; _watchTargets[_watchTargetCount] = WatchEntry(); } deactivateWatch(); }
-void DetectionEngine::clearWatches(){ for(uint8_t i=0;i<WATCH_TARGET_CAP;i++)_watchTargets[i]=WatchEntry(); _watchTargetCount=0; deactivateWatch(); }
-void DetectionEngine::watchBle(const uint8_t* mac,const char* name){ int8_t i=findWatchTarget(mac,WatchKind::BLE); if(i<0){ if(toggleWatchBle(mac,name)!=WatchToggle::ADDED)return; i=findWatchTarget(mac,WatchKind::BLE);} if(i>=0)activateWatchTarget((uint8_t)i); }
-void DetectionEngine::watchWifi(const uint8_t* mac,const char* name){ int8_t i=findWatchTarget(mac,WatchKind::WIFI); if(i<0){ if(toggleWatchWifi(mac,name)!=WatchToggle::ADDED)return; i=findWatchTarget(mac,WatchKind::WIFI);} if(i>=0)activateWatchTarget((uint8_t)i); }
-void DetectionEngine::noteWatchRssi(WatchEntry& e,int8_t rssi){ e.lastSeenMs=millis(); e.rssiHist[e.rssiHead]=rssi; e.rssiHead=(uint8_t)((e.rssiHead+1)%WATCH_RSSI_CAP); if(e.rssiCount<WATCH_RSSI_CAP)e.rssiCount++; }
-void DetectionEngine::checkWatchBle(const uint8_t* mac,int8_t rssi){ for(uint8_t i=0;i<_watchTargetCount;i++){ WatchEntry&e=_watchTargets[i]; if(e.kind==WatchKind::BLE&&memcmp(e.mac,mac,6)==0){ noteWatchRssi(e,rssi); if(!e.unacknowledged)e.pending=true; return; } } }
-void DetectionEngine::checkWatchWifi(const uint8_t* mac,int8_t rssi){ for(uint8_t i=0;i<_watchTargetCount;i++){ WatchEntry&e=_watchTargets[i]; if(e.kind==WatchKind::WIFI&&memcmp(e.mac,mac,6)==0){ noteWatchRssi(e,rssi); if(!e.unacknowledged)e.pending=true; return; } } }
-bool DetectionEngine::watchHitPending(){
-    for(uint8_t i=0;i<_watchTargetCount;i++){
-        WatchEntry& e=_watchTargets[i];
-        if(IgnoreList::snoozed(e.mac)&&!IgnoreList::alwaysAlert(e.mac)){e.pending=false;e.unacknowledged=false;continue;}
-        if(e.pending&&!e.unacknowledged){e.pending=false;e.unacknowledged=true;return activateWatchTarget(i);}
-    }
-    return false;
-}
-uint8_t DetectionEngine::watchRssiCount() const { int8_t f=findWatchTarget(_watchMac,_watchKind); return f>=0?_watchTargets[(uint8_t)f].rssiCount:0; }
-int8_t DetectionEngine::watchRssiAt(uint8_t idx) const { int8_t f=findWatchTarget(_watchMac,_watchKind); return f>=0?watchEntryRssiAt(_watchTargets[(uint8_t)f],idx):0; }
-
-int8_t DetectionEngine::findHuntTarget(const uint8_t* mac, WatchKind kind) const {
-    if (!mac || kind == WatchKind::NONE) return -1;
-    for (uint8_t i = 0; i < _huntTargetCount; i++) {
-        if (_huntTargets[i].kind == kind && memcmp(_huntTargets[i].mac, mac, 6) == 0)
-            return (int8_t)i;
-    }
-    return -1;
+void DetectionEngine::checkWatchWifi(const uint8_t* mac, int8_t rssi) {
+    if (mac) _watch.hear(mac, TargetKind::WIFI, rssi, millis(), simWatchQuiet);
 }
 
-int8_t DetectionEngine::huntEntryRssiAt(const HuntEntry& e, uint8_t idx) const {
-    if (idx >= e.rssiCount) return 0;
-    const uint8_t first = (e.rssiCount < HUNT_RSSI_CAP) ? 0 : e.rssiHead;
-    return e.rssiHist[(uint8_t)((first + idx) % HUNT_RSSI_CAP)];
-}
-
-DetectionEngine::HuntToggle DetectionEngine::toggleHunt(const uint8_t* mac,
-                                                         const char* label,
-                                                         WatchKind kind) {
-    const int8_t found = findHuntTarget(mac, kind);
-    if (found >= 0) {
-        const bool wasActive = (_huntKind == kind && memcmp(_huntMac, mac, 6) == 0);
-        for (uint8_t i = (uint8_t)found; i + 1 < _huntTargetCount; i++)
-            _huntTargets[i] = _huntTargets[i + 1];
-        if (_huntTargetCount) {
-            _huntTargetCount--;
-            _huntTargets[_huntTargetCount] = HuntEntry{};
-        }
-        if (wasActive) deactivateHunt();
-        return HuntToggle::REMOVED;
-    }
-
-    if (_huntTargetCount >= HUNT_TARGET_CAP) return HuntToggle::FULL;
-    HuntEntry& e = _huntTargets[_huntTargetCount++];
-    e = HuntEntry{};
-    e.kind = kind;
-    if (mac) memcpy(e.mac, mac, 6);
-    const char* fallback = (kind == WatchKind::BLE) ? "Unnamed device" : "(hidden)";
-    snprintf(e.label, sizeof e.label, "%s", (label && label[0]) ? label : fallback);
-    return HuntToggle::ADDED;
-}
-
-DetectionEngine::HuntToggle DetectionEngine::toggleHuntBle(const uint8_t* mac, const char* name) {
-    return toggleHunt(mac, name, WatchKind::BLE);
-}
-
-DetectionEngine::HuntToggle DetectionEngine::toggleHuntWifi(const uint8_t* bssid, const char* ssid) {
-    return toggleHunt(bssid, ssid, WatchKind::WIFI);
-}
-
-bool DetectionEngine::isHunted(const uint8_t* mac, bool ble) const {
-    return findHuntTarget(mac, ble ? WatchKind::BLE : WatchKind::WIFI) >= 0;
-}
-
-bool DetectionEngine::huntTargetInfo(uint8_t idx, HuntTargetInfo& out) const {
-    if (idx >= _huntTargetCount) return false;
-    const HuntEntry& e = _huntTargets[idx];
-    out = HuntTargetInfo();
-    out.kind = e.kind;
-    memcpy(out.mac, e.mac, 6);
-    snprintf(out.label, sizeof out.label, "%s", e.label);
-    out.samples = e.rssiCount;
-    out.lastSeenMs = e.lastSeenMs;
-    out.seen = e.rssiCount > 0;
-    if (e.rssiCount) {
-        out.rssi = huntEntryRssiAt(e, (uint8_t)(e.rssiCount - 1));
-        out.previousRssi = e.rssiCount >= 2
-            ? huntEntryRssiAt(e, (uint8_t)(e.rssiCount - 2))
-            : out.rssi;
-        out.trend = classifyRssiTrend((int)huntEntryRssiAt(e, 0),
-                                     (int)out.rssi, e.rssiCount);
-    }
-    return true;
-}
-
-bool DetectionEngine::activateHuntTarget(uint8_t idx) {
-    if (idx >= _huntTargetCount) return false;
-    const HuntEntry& e = _huntTargets[idx];
-    _huntKind = e.kind;
-    memcpy(_huntMac, e.mac, 6);
-    snprintf(_huntLabel, sizeof _huntLabel, "%s", e.label);
-    return true;
-}
-
-void DetectionEngine::deactivateHunt() {
-    _huntKind = WatchKind::NONE;
-    memset(_huntMac, 0, sizeof _huntMac);
-    _huntLabel[0] = 0;
-}
-
-void DetectionEngine::clearHunt() {
-    if (_huntKind == WatchKind::NONE) return;
-    const int8_t found = findHuntTarget(_huntMac, _huntKind);
-    if (found >= 0) {
-        for (uint8_t i = (uint8_t)found; i + 1 < _huntTargetCount; i++)
-            _huntTargets[i] = _huntTargets[i + 1];
-        _huntTargetCount--;
-        _huntTargets[_huntTargetCount] = HuntEntry{};
-    }
-    deactivateHunt();
-}
-
-void DetectionEngine::clearHunts() {
-    for (HuntEntry& h : _huntTargets) h = HuntEntry{};
-    _huntTargetCount = 0;
-    deactivateHunt();
-}
-
-bool DetectionEngine::huntBle(const uint8_t* mac, const char* name) {
-    int8_t idx = findHuntTarget(mac, WatchKind::BLE);
-    if (idx < 0) {
-        if (toggleHunt(mac, name, WatchKind::BLE) != HuntToggle::ADDED) return false;
-        idx = findHuntTarget(mac, WatchKind::BLE);
-    }
-    return idx >= 0 && activateHuntTarget((uint8_t)idx);
-}
-
-bool DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
-    int8_t idx = findHuntTarget(bssid, WatchKind::WIFI);
-    if (idx < 0) {
-        if (toggleHunt(bssid, ssid, WatchKind::WIFI) != HuntToggle::ADDED) return false;
-        idx = findHuntTarget(bssid, WatchKind::WIFI);
-    }
-    return idx >= 0 && activateHuntTarget((uint8_t)idx);
-}
-
-void DetectionEngine::noteHuntRssi(HuntEntry& e, int8_t rssi) {
-    const uint32_t now = millis();
-    // A new packet after silence starts a new RSSI trend. Never use an old
-    // strong reading as the previous sample for HOT/CAUGHT on reacquisition.
-    if (HuntSignal::restartHistory(e.rssiCount, e.lastSeenMs, now,
-                                   e.kind == WatchKind::WIFI)) {
-        e.rssiHead = 0;
-        e.rssiCount = 0;
-        e.rssiLastMs = 0;
-    }
-    e.lastSeenMs = now;
-    if (e.rssiCount && now - e.rssiLastMs < WATCH_RSSI_SAMPLE_MS) return;
-    e.rssiLastMs = now;
-    e.rssiHist[e.rssiHead] = rssi;
-    e.rssiHead = (uint8_t)((e.rssiHead + 1) % HUNT_RSSI_CAP);
-    if (e.rssiCount < HUNT_RSSI_CAP) e.rssiCount++;
-}
-
+// The HUNT list is the board's own (detection_hunt.inl). A reading fed in
+// here -- by the emulator's scripted hunts and the hunt tests -- goes
+// through the same list, so CAUGHT and NO SIGNAL behave as on the board.
 void DetectionEngine::checkHuntBle(const uint8_t* mac, int8_t rssi) {
-    for (uint8_t i = 0; i < _huntTargetCount; i++) {
-        HuntEntry& e = _huntTargets[i];
-        if (e.kind == WatchKind::BLE && memcmp(e.mac, mac, 6) == 0) {
-            noteHuntRssi(e, rssi);
-            return;
-        }
+    if (!mac) return;
+    const uint32_t now = millis();
+    const bool heard = _hunts.hear(mac, TargetKind::BLE, rssi, 0, now);
+    if (heard && _huntKind == WatchKind::BLE && memcmp(mac, _huntMac, 6) == 0) {
+        _huntSeenMs = now; _huntSeenRssi = rssi;
     }
 }
-
 void DetectionEngine::checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel) {
-    for (uint8_t i = 0; i < _huntTargetCount; i++) {
-        HuntEntry& e = _huntTargets[i];
-        if (e.kind == WatchKind::WIFI && memcmp(e.mac, mac, 6) == 0) {
-            if (channel >= 1 && channel <= 13) e.channel = channel;
-            noteHuntRssi(e, rssi);
-            return;
-        }
-    }
+    if (mac) _hunts.hear(mac, TargetKind::WIFI, rssi, channel, millis());
 }
-
-bool DetectionEngine::huntSignalSnapshot(HuntSignalSnapshot& out) const {
-    out = HuntSignalSnapshot();
-    const int8_t found = findHuntTarget(_huntMac, _huntKind);
-    if (found < 0) return false;
-    const HuntEntry& e = _huntTargets[(uint8_t)found];
-    out.kind = e.kind;
-    out.channel = e.channel;
-    out.samples = e.rssiCount;
-    out.lastSeenMs = e.lastSeenMs;
-    for (uint8_t n = 0; n < out.samples && n < 8; ++n)
-        out.rssi[n] = huntEntryRssiAt(e, n);
-    return true;
-}
-
-uint8_t DetectionEngine::huntRssiCount() const {
-    HuntSignalSnapshot s;
-    return huntSignalSnapshot(s) ? s.samples : 0;
-}
-
-int8_t DetectionEngine::huntRssiAt(uint8_t idx) const {
-    HuntSignalSnapshot s;
-    return huntSignalSnapshot(s) && idx < s.samples ? s.rssi[idx] : 0;
-}
-
-bool DetectionEngine::huntSignalFresh(uint32_t now) const {
-    HuntSignalSnapshot s;
-    return huntSignalSnapshot(s) &&
-           HuntSignal::fresh(s.samples, s.lastSeenMs, now,
-                             s.kind == WatchKind::WIFI);
-}
-
 
 // ---- housekeeping the real engine runs from loop() -------------------
-void DetectionEngine::processWiFiQ(uint32_t, uint8_t) {}
+void DetectionEngine::processWiFiQ() {}
 void DetectionEngine::processDeauthQ() {}
 void DetectionEngine::expireStale() {}
 void DetectionEngine::hopChannel() {}
 void DetectionEngine::decayChannelActivity() {}
+
+// The radios' rest, which the T-Deck build's LoRa duty cycle asks for (and
+// the watch's). Nothing here to rest: they report awake.
+bool DetectionEngine::restRadios(bool) { return false; }
+void DetectionEngine::wakeRadios() {}
+bool DetectionEngine::radiosResting() { return false; }
+
+// The watch build's boot report and its count of new Bluetooth arrivals
+// (detection.cpp has the real ones; no radios here, so none arrive).
+char g_bootRadioLine[192] = "";
+uint32_t bleArrivals() { return 0; }
+void bleArrivalsRoll(uint32_t) {}

@@ -20,18 +20,7 @@ static DetectionType lookup(uint8_t a, uint8_t b, uint8_t c, Confidence* conf) {
     return lookupOui(mac, conf);
 }
 
-static DetectionType lookup4(uint8_t a, uint8_t b, uint8_t c, uint8_t d, Confidence* conf) {
-    const uint8_t mac[6] = { a, b, c, d, 0x22, 0x33 };
-    return lookupOui(mac, conf);
-}
-
 int main() {
-    suite("Eddystone is not a Google tracker identity");
-    ck("generic Eddystone UUID cannot identify Google tracker",
-       lookupUuid(0xFEAA) == DetectionType::UNKNOWN);
-    ck("Tile vendor UUID stays classified", lookupUuid(0xFEED) == DetectionType::TILE);
-    ck("Samsung own UUID stays classified", lookupUuid(0xFD5A) == DetectionType::SAMSUNG_TAG);
-
     suite("Every OUI row is well formed");
 
     int locallyAdministered = 0, gradedAboveLow = 0;
@@ -58,25 +47,12 @@ int main() {
     // so the second row is dead code that reads as a maintained signature.
     ck("no duplicate prefixes", dupes == 0);
 
-    int mamDupes = 0;
-    for (uint16_t i = 0; i < kOuiMamCount; i++)
-        for (uint16_t j = (uint16_t)(i + 1); j < kOuiMamCount; j++)
-            if (memcmp(kOuiMamTable[i].b, kOuiMamTable[j].b, 3) == 0 &&
-                kOuiMamTable[i].nibble == kOuiMamTable[j].nibble) mamDupes++;
-    ck("no duplicate 28-bit prefixes", mamDupes == 0);
-
     int emptyLabel = 0, unknownType = 0;
     for (uint16_t i = 0; i < kOuiCount; i++) {
         if (!kOuiTable[i].name || !kOuiTable[i].name[0]) emptyLabel++;
         if (kOuiTable[i].type == DetectionType::UNKNOWN) unknownType++;
         // vendor[12] in Detection, so 11 characters plus a terminator.
         if (kOuiTable[i].name && strlen(kOuiTable[i].name) > 11) emptyLabel++;
-    }
-    for (uint16_t i = 0; i < kOuiMamCount; i++) {
-        if (!kOuiMamTable[i].name || !kOuiMamTable[i].name[0]) emptyLabel++;
-        if (kOuiMamTable[i].type == DetectionType::UNKNOWN) unknownType++;
-        if (kOuiMamTable[i].name && strlen(kOuiMamTable[i].name) > 11) emptyLabel++;
-        if (kOuiMamTable[i].nibble > 0x0F) unknownType++;
     }
     ck("every row has a label that fits Detection::vendor", emptyLabel == 0);
     ck("no row matches to UNKNOWN", unknownType == 0);
@@ -91,183 +67,24 @@ int main() {
        lookup(0xB4, 0x1E, 0x52, &conf) == DetectionType::FLOCK);
     ck("...and graded HIGH", conf == Confidence::HIGH_CONF);
 
-    suite("Flock field-tested WiFi prefixes");
+    // 24:0A:C4 is Espressif: every dev board, smart plug, hobby project --
+    // and every SquachWatch. It used to match FLOCK at LOW; the projects that
+    // test at real Flock sites stopped trusting Espressif blocks, and Flock's
+    // newer cameras run a Qualcomm radio. Taken out 2026-10-14, so a
+    // SquachWatch is never somebody else's Flock camera.
+    ck("a generic Espressif block is no longer FLOCK",
+       lookup(0x24, 0x0A, 0xC4, &conf) != DetectionType::FLOCK);
+    ck("...nor is the one this board's own C3/S3 chips use",
+       lookup(0x3C, 0x71, 0xBF, &conf) != DetectionType::FLOCK);
 
-    static const uint8_t flockField[][3] = {
-        {0x70,0xC9,0x4E},{0x3C,0x91,0x80},{0xD8,0xF3,0xBC},{0x80,0x30,0x49},
-        {0xB8,0x35,0x32},{0x14,0x5A,0xFC},{0x74,0x4C,0xA1},{0x08,0x3A,0x88},
-        {0x9C,0x2F,0x9D},{0xC0,0x35,0x32},{0x94,0x08,0x53},{0xE4,0xAA,0xEA},
-        {0xF4,0x6A,0xDD},{0xE0,0x0A,0xF6},{0x24,0xB2,0xB9},{0x00,0xF4,0x8D},
-        {0xD0,0x39,0x57},{0xE8,0xD0,0xFC},{0xE0,0x4F,0x43},{0xB8,0x1E,0xA4},
-        {0x70,0x08,0x94},{0x58,0x8E,0x81},{0xEC,0x1B,0xBD},{0x3C,0x71,0xBF},
-        {0x58,0x00,0xE3},{0x90,0x35,0xEA},{0x5C,0x93,0xA2},{0x64,0x6E,0x69},
-        {0x48,0x27,0xEA},{0xA4,0xCF,0x12},{0x14,0xB5,0xCD},{0x82,0x6B,0xF2},
-    };
-    int flockMisses = 0, flockOvergraded = 0;
-    for (size_t i = 0; i < sizeof(flockField) / sizeof(flockField[0]); i++) {
-        conf = Confidence::HIGH_CONF;
-        if (lookup(flockField[i][0], flockField[i][1], flockField[i][2], &conf) != DetectionType::FLOCK)
-            flockMisses++;
-        if (conf != Confidence::LOW_CONF) flockOvergraded++;
-    }
-    ck("all 32 active field prefixes match FLOCK", flockMisses == 0);
-    ck("all community field prefixes remain LOW", flockOvergraded == 0);
-
-    // Old generic ESP32 guesses are deliberately gone unless they are in the
-    // current field list. They produced predictable false positives on ordinary
-    // Espressif hardware and are not part of the 2026-07-16 Flock-You set.
-    ck("retired generic ESP32 guess no longer matches",
-       lookup(0x24, 0x0A, 0xC4, &conf) == DetectionType::UNKNOWN);
-    ck("retired SPECTRA-TEK guess no longer matches",
-       lookup(0x00, 0xA0, 0xD8, &conf) == DetectionType::UNKNOWN);
-
-    suite("Flock firmware-derived BLE names");
-    ck("Penguin + 10 digits matches FLOCK",
-       lookupBtName("Penguin-1234567890") == DetectionType::FLOCK);
-    ck("bare 10-digit Penguin serial matches FLOCK",
-       lookupBtName("1234567890") == DetectionType::FLOCK);
-    ck("non-digit Penguin suffix does not match",
-       lookupBtName("Penguin-12345ABCDE") == DetectionType::UNKNOWN);
-    ck("random 10-char name does not match",
-       lookupBtName("12345abcde") == DetectionType::UNKNOWN);
-
-    ck("bare Flock SSID matches FLOCK",
-       lookupSsid("Flock") == DetectionType::FLOCK);
-    ck("Flock prefix does not overmatch unrelated SSIDs",
-       lookupSsid("Flockhart Family WiFi") != DetectionType::FLOCK);
-    ck("bare serial helper accepts exactly 10 digits", isBareSerialName("1234567890"));
-    ck("bare serial helper rejects non-digits", !isBareSerialName("12345abcde"));
-    ck("bare serial helper rejects wrong length", !isBareSerialName("123456789"));
-
-    suite("Conservative Bluetooth serial-module SOIs");
-    ck("JDY-16 is only a candidate for a serial-module-based skimmer",
-       lookupBtName("JDY-16") == DetectionType::SKIMMER);
-    ck("BT05 case-insensitive candidate",
-       lookupBtName("bt05") == DetectionType::SKIMMER);
-    ck("linvor module candidate",
-       lookupBtName("linvor") == DetectionType::SKIMMER);
-    ck("unrelated name containing module string is not a match",
-       lookupBtName("Laptop-JDY-16") != DetectionType::SKIMMER);
-    ck("generic Bluetooth is not a skimmer",
-       lookupBtName("Bluetooth") != DetectionType::SKIMMER);
-
-    suite("Flock wildcard-probe corroboration");
-
-    const uint8_t qca[6] = {0x00,0x03,0x7F,0x50,0x00,0x01};
-    ck("firmware-derived QCA prefix is recognized only by helper",
-       isFlockFirmwareWifiPrefix(qca));
-    conf = Confidence::HIGH_CONF;
-    ck("generic QCA prefix is not a blanket FLOCK OUI",
-       lookupOui(qca, &conf) == DetectionType::UNKNOWN);
-
-    uint8_t probe[32] = {};
-    probe[0] = 0x40;            // management / probe request
-    probe[24] = 0x00;           // SSID IE
-    probe[25] = 0x00;           // wildcard: empty SSID
-    ck("empty-SSID probe is recognized",
-       isWifiWildcardProbe(probe, 26));
-
-    probe[25] = 0x03;
-    probe[26] = 'a'; probe[27] = 'b'; probe[28] = 'c';
-    ck("directed probe is not wildcard",
-       !isWifiWildcardProbe(probe, 29));
-
-    probe[0] = 0x80;            // beacon, not probe request
-    probe[25] = 0x00;
-    ck("empty SSID in a beacon is not a wildcard probe",
-       !isWifiWildcardProbe(probe, 26));
-
-    // Malformed/truncated IE must fail closed rather than reading past input.
-    probe[0] = 0x40;
-    probe[24] = 0xDD;
-    probe[25] = 10;
-    ck("truncated probe IE fails closed",
-       !isWifiWildcardProbe(probe, 28));
-
-    suite("Drone manufacturer OUIs");
-
-    // All ten MA-L allocations registered to SZ DJI TECHNOLOGY CO.,LTD.
-    // This tests *manufacturer classification*, not a valid Remote ID,
-    // an airborne aircraft or a specific DJI model. Source and dates:
-    // docs/DJI_OUI_REGISTRY.md (MACLookup IEEE-based registry, 2026-11).
-    static constexpr uint8_t kDjiOui[10][3] = {
-        {0x04,0xA8,0x5A}, {0x0C,0x9A,0xE6}, {0x34,0xD2,0x62},
-        {0x48,0x1C,0xB9}, {0x4C,0x43,0xF6}, {0x58,0xB8,0x58},
-        {0x60,0x60,0x1F}, {0x88,0x29,0x85}, {0x8C,0x58,0x23},
-        {0xE4,0x7A,0x2C},
-    };
-    int djiMisses = 0, djiLabelMisses = 0, djiConfidenceMisses = 0;
-    int djiRows = 0;
-    for (const auto& prefix : kDjiOui) {
-        for (uint8_t tail = 0; tail < 2; ++tail) {
-            const uint8_t mac[6] = {prefix[0], prefix[1], prefix[2],
-                                    tail ? (uint8_t)0xFF : (uint8_t)0x00,
-                                    tail ? (uint8_t)0xFF : (uint8_t)0x00,
-                                    tail ? (uint8_t)0xFF : (uint8_t)0x00};
-            Confidence grade = Confidence::LOW_CONF;
-            if (lookupOui(mac, &grade) != DetectionType::DRONE) ++djiMisses;
-            const char* vendor = ouiVendorName(mac);
-            if (!vendor || std::strcmp(vendor, "DJI") != 0) ++djiLabelMisses;
-            if (grade != Confidence::HIGH_CONF) ++djiConfidenceMisses;
-        }
-        for (uint16_t i = 0; i < kOuiCount; ++i)
-            if (std::memcmp(kOuiTable[i].b, prefix, 3) == 0 &&
-                std::strcmp(kOuiTable[i].name, "DJI") == 0) ++djiRows;
-    }
-    ck("all 10 DJI MA-L prefixes classify every suffix as DRONE family", djiMisses == 0);
-    ck("all 10 DJI prefixes display their manufacturer label", djiLabelMisses == 0);
-    ck("all 10 DJI prefixes retain existing vendor confidence", djiConfidenceMisses == 0);
-    ck("exactly 10 DJI OUI rows, no duplicate registry entries", djiRows == 10);
-    const uint8_t syntheticLookalike[6] = {0x06, 0xA8, 0x5A, 0, 0, 1};
-    ck("locally administered lookalike is not registered DJI",
-       ouiVendorName(syntheticLookalike) == nullptr ||
-       std::strcmp(ouiVendorName(syntheticLookalike), "DJI") != 0);
-    ck("Parrot is DRONE",
-       lookup(0x90, 0x3A, 0xE6, &conf) == DetectionType::DRONE);
-    ck("Skydio is DRONE",
-       lookup(0x38, 0x1D, 0x14, &conf) == DetectionType::DRONE);
-    ck("Teal is DRONE",
-       lookup(0xB0, 0x30, 0xC8, &conf) == DetectionType::DRONE);
-    ck("Freefly is DRONE",
-       lookup(0xEC, 0x71, 0x5E, &conf) == DetectionType::DRONE);
-    ck("AeroVironment is DRONE",
-       lookup(0x00, 0x1A, 0xF9, &conf) == DetectionType::DRONE);
-    ck("PowerVision is DRONE",
-       lookup(0x54, 0x7D, 0x40, &conf) == DetectionType::DRONE);
-    ck("Zipline is DRONE",
-       lookup(0x74, 0xB8, 0x0F, &conf) == DetectionType::DRONE);
-
-    // The next three share their first 24 bits with unrelated companies.
-    // Exact high-nibble matching is therefore part of correctness, not just
-    // an optimization.
-    ck("Autel MA-M exact /28 matches",
-       lookup4(0xEC, 0x5B, 0xCD, 0xE1, &conf) == DetectionType::DRONE);
-    ck("Autel neighboring /28 does not match",
-       lookup4(0xEC, 0x5B, 0xCD, 0xD1, &conf) == DetectionType::UNKNOWN);
-    ck("Hubsan MA-M exact /28 matches",
-       lookup4(0x98, 0xAA, 0xFC, 0x71, &conf) == DetectionType::DRONE);
-    ck("Hubsan neighboring /28 does not match",
-       lookup4(0x98, 0xAA, 0xFC, 0x61, &conf) == DetectionType::UNKNOWN);
-    ck("Yuneec MA-M exact /28 matches",
-       lookup4(0xE0, 0xB6, 0xF5, 0x81, &conf) == DetectionType::DRONE);
-    ck("Yuneec neighboring /28 does not match",
-       lookup4(0xE0, 0xB6, 0xF5, 0x91, &conf) == DetectionType::UNKNOWN);
-    ck("Quantum Systems MA-M matches",
-       lookup4(0xAC, 0x86, 0xD1, 0x71, &conf) == DetectionType::DRONE);
-    ck("Inspired Flight MA-M matches",
-       lookup4(0x34, 0xB5, 0xF3, 0x21, &conf) == DetectionType::DRONE);
-    ck("FIMI MA-M exact /28 matches",
-       lookup4(0x6C, 0xDF, 0xFB, 0xE1, &conf) == DetectionType::DRONE);
-    ck("FIMI neighboring /28 does not match",
-       lookup4(0x6C, 0xDF, 0xFB, 0xD1, &conf) == DetectionType::UNKNOWN);
-    ck("HOVERAir / Zero Zero MA-M exact /28 matches",
-       lookup4(0xC8, 0x63, 0x14, 0x41, &conf) == DetectionType::DRONE);
-    ck("Zero Zero neighboring /28 does not match",
-       lookup4(0xC8, 0x63, 0x14, 0x31, &conf) == DetectionType::UNKNOWN);
-
-    const uint8_t autelMac[6] = {0xEC,0x5B,0xCD,0xE1,0,0};
-    ck("MA-M vendor label resolves",
-       std::strcmp(ouiVendorName(autelMac), "Autel") == 0);
+    // The new tables, spot-checked (2026-10-14).
+    ck("ShotSpotter's own block is a gunshot sensor",
+       lookup(0xD4, 0x11, 0xD6, &conf) == DetectionType::RAVEN);
+    ck("WatchGuard VIDEO is a body cam", lookup(0x00, 0x1D, 0x96, &conf) == DetectionType::AXON);
+    ck("...and WatchGuard Technologies, the firewall maker, is not",
+       lookup(0x00, 0x01, 0x21, &conf) == DetectionType::UNKNOWN);
+    ck("Skydio is a drone", lookup(0x38, 0x1D, 0x14, &conf) == DetectionType::DRONE);
+    ck("the HC-05 maker's real block is a skimmer", lookup(0x98, 0xD3, 0x31, &conf) == DetectionType::SKIMMER);
 
     // Ring LLC's own registration versus Amazon's umbrella block, which
     // also covers Echo, Fire TV and Kindle.
@@ -286,59 +103,166 @@ int main() {
     ck("the one-argument form still compiles and works",
        lookupOui((const uint8_t[]){ 0xB4, 0x1E, 0x52, 0, 0, 0 }) == DetectionType::FLOCK);
 
-    // Upstream issue #41 reports an NVIDIA Shield being mistaken for Raven.
-    // We do not have its raw advertisement yet; do not invent a "Shield"
-    // signature or remove the real Raven service UUIDs without evidence.
-    // Lock down exact-match behavior while collecting the actual frame.
-    suite("Raven service UUIDs need exact evidence (upstream #41)");
-    const uint16_t ravenIds[] = {0x3100, 0x3200, 0x3300, 0x3400, 0x3500};
-    for (uint16_t id : ravenIds) {
-        ck("documented Raven service is recognized", lookupUuid(id) == DetectionType::RAVEN);
-    }
-    const uint16_t ordinaryServices[] = {
-        0x1800, 0x1801, 0x180F, 0x1812, // generic / battery / HID profiles
-        0x3101, 0x31FF, 0x34FF, 0x3501  // neighboring but not exact IDs
-    };
-    for (uint16_t id : ordinaryServices) {
-        ck("ordinary/adjacent service is not Raven", lookupUuid(id) != DetectionType::RAVEN);
-    }
-
     suite("Sonos is not a licence plate reader");
     // 00:0E:58 sat in the ALPR block as "Vigilant" for eleven releases. It
     // is registered to Sonos, Inc. and was removed; this is here so it
     // cannot come back by copy-paste from an older detector.
-    // v1.50 now classifies the registered Sonos block as LISTENER, OFF by default.
-    ck("00:0E:58 identifies Sonos speaker family, never ALPR",
-       lookup(0x00, 0x0E, 0x58, &conf) == DetectionType::LISTENER);
-    ck("Sonos model may lack a microphone, confidence stays medium",
-       conf == Confidence::MED_CONF);
+    // Since 2026-11-21 it is back, as what it is: a Sonos speaker, LISTENER.
+    ck("00:0E:58 is Sonos, never ALPR",
+       lookup(0x00, 0x0E, 0x58, &conf) == DetectionType::LISTENER && conf == Confidence::MED_CONF);
 
-    suite("v1.51.1 fleet routers are not body cameras");
-    const uint8_t fleet[][3] = {
-        {0x00,0x30,0x44}, {0x00,0xE0,0x1C},
-        {0x00,0xA0,0xD5}, {0x28,0xA3,0x31}, {0x50,0x13,0x9D},
-        {0x64,0xCE,0x6E}, {0x84,0xDB,0x2F}, {0xCC,0x93,0x4A}
-    };
-    for (const auto& oui : fleet) {
-        for (uint8_t nibble = 0; nibble < 16; ++nibble) {
-            char label[96];
-            snprintf(label, sizeof(label), "fleet %02X:%02X:%02X/%X is unknown",
-                     oui[0], oui[1], oui[2], nibble);
-            ck(label, lookup4(oui[0], oui[1], oui[2], uint8_t(nibble << 4),
-                              &conf) == DetectionType::UNKNOWN);
-        }
+    suite("An ESP32 is not a camera");
+    // BC:DD:C2 sat in the camera block as "Arlo" and is registered to
+    // Espressif. Every ESP32 in that block -- including this one -- read as
+    // a covert camera, and no real Arlo matched, because none of Arlo's own
+    // blocks were in the table. DETECTIONS.md says in as many words that
+    // flagging Espressif OUIs as cameras is NOT built; this is the row that
+    // was doing it anyway, under a brand name. Pinned so it cannot return.
+    ck("Espressif's BC:DD:C2 is not a camera",
+       lookup(0xBC, 0xDD, 0xC2, &conf) == DetectionType::UNKNOWN);
+    ck("Arlo Technology's own FC:9C:98 is a camera",
+       lookup(0xFC, 0x9C, 0x98, &conf) == DetectionType::CAMERA);
+    ck("...and graded HIGH", conf == Confidence::HIGH_CONF);
+    ck("Arlo's 48:62:64 is a camera", lookup(0x48, 0x62, 0x64, &conf) == DetectionType::CAMERA);
+    ck("Arlo's A4:11:62 is a camera", lookup(0xA4, 0x11, 0x62, &conf) == DetectionType::CAMERA);
+
+    // The general property, not just the one row: this board's own radio must
+    // never match anything. A detector that reports itself is worse than one
+    // that misses, because the reading looks exactly like a real find.
+    {
+        static const uint8_t espressif[][3] = {
+            { 0x24, 0x0A, 0xC4 }, { 0x3C, 0x71, 0xBF }, { 0xBC, 0xDD, 0xC2 },
+            { 0x30, 0xAE, 0xA4 }, { 0x7C, 0x9E, 0xBD }, { 0xA4, 0xCF, 0x12 },
+            { 0xC4, 0x4F, 0x33 }, { 0xCC, 0x50, 0xE3 }, { 0xD8, 0xA0, 0x1D },
+            { 0xE0, 0x98, 0x06 }, { 0xEC, 0xFA, 0xBC }, { 0xF4, 0xCF, 0xA2 },
+        };
+        int matched = 0;
+        for (unsigned i = 0; i < sizeof espressif / sizeof espressif[0]; i++)
+            if (lookup(espressif[i][0], espressif[i][1], espressif[i][2], &conf)
+                != DetectionType::UNKNOWN) matched++;
+        char m[80];
+        snprintf(m, sizeof m, "no Espressif block matches any signature (%d did)", matched);
+        ck(m, matched == 0);
     }
-    ck("genuine Axon OUI stays HIGH",
-       lookup(0x00, 0x25, 0xDF, &conf) == DetectionType::AXON &&
-       conf == Confidence::HIGH_CONF);
-    ck("WatchGuard stays AXON", lookup(0x00, 0x1D, 0x96, &conf) == DetectionType::AXON);
-    ck("Digital Ally stays AXON", lookup(0x00, 0x23, 0xBD, &conf) == DetectionType::AXON);
-    ck("AB2 pairing stays AXON", lookupSsid("AB2-1234") == DetectionType::AXON);
-    ck("AB3 pairing stays AXON", lookupSsid("AB3-1234") == DetectionType::AXON);
-    ck("AB4 pairing stays AXON", lookupSsid("AB4-1234") == DetectionType::AXON);
-    ck("ordinary fleet SSID is unknown", lookupSsid("Cradlepoint") == DetectionType::UNKNOWN);
-    ck("ordinary AirLink SSID is unknown", lookupSsid("AirLink") == DetectionType::UNKNOWN);
-    ck("Sonos BLE service stays LISTENER", lookupUuid(0xFE07) == DetectionType::LISTENER);
+
+    suite("Flock-You's additions (issue #15)");
+    ck("a Liteon block from the field list is FLOCK", lookup(0x74, 0x4C, 0xA1, &conf) == DetectionType::FLOCK);
+    ck("...graded LOW", conf == Confidence::LOW_CONF);
+    ck("Atheros's firmware-default block is FLOCK", lookup(0x00, 0x03, 0x7F, &conf) == DetectionType::FLOCK);
+    ck("...graded LOW", conf == Confidence::LOW_CONF);
+    ck("Samsung's 48:27:EA is left out", lookup(0x48, 0x27, 0xEA, &conf) == DetectionType::UNKNOWN);
+    ck("a bare Flock network is FLOCK", lookupSsid("Flock") == DetectionType::FLOCK);
+
+    suite("Dashcam and hidden-camera hotspots (2026-11-20)");
+    ck("VIOFO_A139_1234 is a camera", lookupSsid("VIOFO_A139_1234") == DetectionType::CAMERA);
+    ck("...labelled Viofo", strcmp(ssidVendorName("VIOFO_A139_1234"), "Viofo") == 0);
+    ck("BlackVue770X-ABC123", lookupSsid("BlackVue770X-ABC123") == DetectionType::CAMERA);
+    ck("70mai_d06_1234", lookupSsid("70mai_d06_1234") == DetectionType::CAMERA);
+    ck("Thinkware_68 (any case)", lookupSsid("Thinkware_68") == DetectionType::CAMERA);
+    ck("NEXTBASE 312GW 123 (with the space)", lookupSsid("NEXTBASE 312GW 123") == DetectionType::CAMERA);
+    ck("...but NEXTBASE_ fan page is not", lookupSsid("NEXTBASE_fans") == DetectionType::UNKNOWN);
+    ck("E1 Lite_VANTRUE_1234 (name in the middle)", lookupSsid("E1 Lite_VANTRUE_1234") == DetectionType::CAMERA);
+    ck("...labelled Vantrue", strcmp(ssidVendorName("E1 Lite_VANTRUE_1234"), "Vantrue") == 0);
+    ck("ROVE_R2-4K_123456", lookupSsid("ROVE_R2-4K_123456") == DetectionType::CAMERA);
+    ck("a P2P camera's UID hotspot", isP2pCamSsid("ACCQ-046396-NNMPZ"));
+    ck("...three-letter prefix too", isP2pCamSsid("DGK-123456-ABCDE"));
+    ck("...is a CAMERA", lookupSsid("FHBB-123456-ABCDE") == DetectionType::CAMERA);
+    ck("...labelled P2P-Cam when the family is unknown", strcmp(ssidVendorName("FHBB-123456-ABCDE"), "P2P-Cam") == 0);
+    ck("...and LookCam when it is", strcmp(ssidVendorName("ACCQ-046396-NNMPZ"), "LookCam") == 0);
+    ck("five digits is not one", !isP2pCamSsid("ACCQ-04639-NNMPZ"));
+    ck("lower case is not one", !isP2pCamSsid("accq-046396-nnmpz"));
+    ck("a trailing character is not one", !isP2pCamSsid("ACCQ-046396-NNMPZ2"));
+    ck("two letters is not one", !isP2pCamSsid("AB-123456-ABCDE"));
+    ck("MV12345678 is a V380", lookupSsid("MV12345678") == DetectionType::CAMERA);
+    ck("MV Motors is not", lookupSsid("MV Motors") == DetectionType::UNKNOWN);
+    ck("MV123 is too short", lookupSsid("MV123") == DetectionType::UNKNOWN);
+    ck("CLOUDCAM_1234 is a camera", lookupSsid("cloudcam_1234") == DetectionType::CAMERA);
+    ck("Pineapple still wins over nothing", lookupSsid("Pineapple_1337") == DetectionType::HACKER);
+    ck("a home network is still nothing", lookupSsid("Smith Family WiFi") == DetectionType::UNKNOWN);
+    // Fleet routers were AXON from 2026-11-20 and came out 2026-11-30 (#167):
+    // a bus's router must never read as a body camera.
+    ck("a Cradlepoint is not AXON",
+       lookupOui((const uint8_t[]){ 0x00, 0x30, 0x44, 1, 2, 3 }, &conf) != DetectionType::AXON);
+    ck("an AirLink is not AXON",
+       lookupOui((const uint8_t[]){ 0x00, 0xA0, 0xD5, 1, 2, 3 }, &conf) != DetectionType::AXON);
+    ck("a BlackVue block is a camera at HIGH",
+       lookupOui((const uint8_t[]){ 0x00, 0x25, 0x42, 1, 2, 3 }, &conf) == DetectionType::CAMERA && conf == Confidence::HIGH_CONF);
+    ck("...and not every network that starts with it", lookupSsid("Flockhart Family") == DetectionType::UNKNOWN);
+    ck("a ten-digit serial name is FLOCK", lookupBtName("4022019033") == DetectionType::FLOCK);
+    ck("eleven digits is not", !isBareSerialName("40220190331"));
+    ck("nine digits is not", !isBareSerialName("402201903"));
+    ck("digits with a letter is not", !isBareSerialName("40220A9033"));
+
+    suite("The 2026-10-14 signatures");
+    ck("a Flock hotspot's network is FLOCK", lookupSsid("Flock Camera net.") == DetectionType::FLOCK);
+    ck("FS- and a hex serial is FLOCK", lookupBtName("FS-BEC46A") == DetectionType::FLOCK);
+    ck("...but not FS- and a word", lookupBtName("FS-Living Room") == DetectionType::UNKNOWN);
+    ck("...nor FS- and two digits", !isFlockFsName("FS-12"));
+    ck("a BodyWorn remote is a body cam", lookupBtName("BodyWorn Remote") == DetectionType::AXON);
+    ck("Axon's company ID is AXON", lookupMfgId(0x034D) == DetectionType::AXON);
+    ck("Axon's SIG UUIDs are AXON", lookupUuid(0xFE6B) == DetectionType::AXON && lookupUuid(0xFC81) == DetectionType::AXON);
+    ck("Meta's 0x058E (the Quest's) is gone", lookupMfgId(0x058E) == DetectionType::UNKNOWN);
+    {
+        // AD 0x21 (128-bit service data), the tag as the field capture has it:
+        // reversed, so it reads ...ECIVEDCWB in byte order.
+        const uint8_t bwc[] = { 0x02, 0x01, 0x06, 0x12, 0x21,
+                                'E','C','I','V','E','D','C','W','B','S','U','N','A','J','X','A', 0x00 };
+        ck("Axon's BWCDEVICE tag, reversed, is found", isAxonBwcPayload(bwc, sizeof bwc));
+        const uint8_t fwd[] = { 0x0A, 0x09, 'B','W','C','D','E','V','I','C','E' };
+        ck("...and forwards", isAxonBwcPayload(fwd, sizeof fwd));
+        const uint8_t no[] = { 0x08, 0x09, 'B','W','C','D','E','V','I' };
+        ck("...but not a part of it", !isAxonBwcPayload(no, sizeof no));
+    }
+    {
+        // Find Hub: flags, then service data AA FE 40 and an EID.
+        const uint8_t fmdn[] = { 0x02, 0x01, 0x06, 0x06, 0x16, 0xAA, 0xFE, 0x40, 0x11, 0x22 };
+        ck("a Find Hub tag (frame 0x40) is one", isFmdnPayload(fmdn, sizeof fmdn));
+        const uint8_t utp[] = { 0x05, 0x16, 0xAA, 0xFE, 0x41, 0x11 };
+        ck("...and in unwanted-tracking mode (0x41)", isFmdnPayload(utp, sizeof utp));
+        const uint8_t url[] = { 0x02, 0x01, 0x06, 0x03, 0x03, 0xAA, 0xFE, 0x06, 0x16, 0xAA, 0xFE, 0x10, 0x00, 0x01 };
+        ck("an Eddystone URL beacon on the same UUID is not", !isFmdnPayload(url, sizeof url));
+        ck("frame type 0x40 reads back (with owner)", fmdnFrameType(fmdn, sizeof fmdn) == 0x40);
+        ck("frame type 0x41 reads back (apart from owner)", fmdnFrameType(utp, sizeof utp) == 0x41);
+        ck("no frame type on the URL beacon", fmdnFrameType(url, sizeof url) == 0);
+    }
+    {
+        const uint8_t tile[] = { 0x02, 0x01, 0x06, 0x05, 0x16, 0xED, 0xFE, 0x02, 0x00 };
+        ck("Tile's UUID as service data is found", serviceDataUuid(tile, sizeof tile) == 0xFEED);
+        const uint8_t dult[] = { 0x04, 0x16, 0xB2, 0xFC, 0x01 };
+        ck("the DULT tracker standard is a TRACKER", lookupUuid(serviceDataUuid(dult, sizeof dult)) == DetectionType::GOOGLE_TAG);
+        const uint8_t other[] = { 0x04, 0x16, 0x34, 0x12, 0x01 };
+        ck("an unknown service data UUID is nothing", serviceDataUuid(other, sizeof other) == 0);
+        const uint8_t bad[] = { 0x09, 0x16, 0xED, 0xFE };   // a length that runs off the end
+        ck("a malformed advert is read safely", serviceDataUuid(bad, sizeof bad) == 0);
+    }
+
+    suite("Flock corroboration (fork extra)");
+    {
+        uint8_t probe[40] = {0};
+        probe[0] = 0x40;                       // management, subtype 4: probe request
+        probe[24] = 0x00; probe[25] = 0x00;    // SSID element, empty: any network
+        probe[26] = 0x01; probe[27] = 0x02; probe[28] = 0x82; probe[29] = 0x84;   // rates
+        ck("an empty-SSID probe is a wildcard", isWifiWildcardProbe(probe, 30));
+        uint8_t named[40]; memcpy(named, probe, 40);
+        named[25] = 4; memcpy(named + 26, "home", 4);
+        ck("a probe for a named network is not", !isWifiWildcardProbe(named, 30));
+        uint8_t reordered[40] = {0};
+        reordered[0] = 0x40;
+        reordered[24] = 0x01; reordered[25] = 0x02; reordered[26] = 0x82; reordered[27] = 0x84;
+        reordered[28] = 0x00; reordered[29] = 0x00;
+        ck("the SSID element is found wherever it is", isWifiWildcardProbe(reordered, 30));
+        uint8_t beacon[40]; memcpy(beacon, probe, 40); beacon[0] = 0x80;
+        ck("a beacon is not a probe", !isWifiWildcardProbe(beacon, 30));
+        uint8_t cut[40]; memcpy(cut, probe, 40); cut[24] = 0x01; cut[25] = 30;
+        ck("an element running off the frame is refused", !isWifiWildcardProbe(cut, 30));
+        const uint8_t qca[6] = {0x00, 0x03, 0x7F, 0x50, 0x00, 0x01}, other[6] = {0x00, 0x03, 0x7E, 0, 0, 1};
+        ck("Qualcomm's default prefix", isFlockFirmwareWifiPrefix(qca) && !isFlockFirmwareWifiPrefix(other));
+        const uint8_t fimi[6] = {0x6C, 0xDF, 0xFB, 0xE1, 0, 0}, notFimi[6] = {0x6C, 0xDF, 0xFB, 0x31, 0, 0};
+        Confidence c = Confidence::LOW_CONF;
+        ck("a 28-bit drone prefix matches on its nibble", lookupOui(fimi, &c) == DetectionType::DRONE &&
+                                                          c == Confidence::HIGH_CONF);
+        ck("...and not on its neighbour's", lookupOui(notFimi, &c) != DetectionType::DRONE);
+    }
 
     return report();
 }

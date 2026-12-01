@@ -1,6 +1,8 @@
 // SquachWatch-CYD — the MORE INFO card. See include/info_card.h.
 #include "info_card.h"
 #include "theme.h"
+#include "alert_skin.h"
+#include "settings.h"
 #include <Arduino.h>
 #include <string.h>
 
@@ -23,7 +25,6 @@ void feed(const Card& c, uint32_t now) {
     s_fedAt = now ? now : 1;
 }
 bool fresh(uint32_t now) { return s_fedAt && now - s_fedAt < 500; }
-void clear() { s_fedAt = 0; s_page = 0; }
 
 // ---- sizes per panel (the studio's picks, mapped onto the board's fonts) ----
 // The studio set pixel sizes on a stand-in font; the board has three Bangers
@@ -209,9 +210,7 @@ static uint8_t drawBody(TFT_eSPI& t, int bx, int by, int bw, int bh, const Size&
         t.fillRect(cx + 2, tileY, cw - 4, S.tileH, Theme::blend(Theme::BG, A, 25));
         t.drawFastHLine(cx + 2, tileY, cw - 4, A);
         const int cellW = (cw - 4) / 4;
-        // PLACES and FOLLOWING need trail history, which the classic 4 MB
-        // boards leave out (SQW_TRAIL_ENABLED): dashes there, never a guess.
-        const char* vals[3] = { c.seen, c.trail ? c.places : "--", c.first };
+        const char* vals[3] = { c.seen, c.places, c.first };
         const char* labs[3] = { "SEEN", "PLACES", "FIRST" };
         for (int k = 0; k < 4; k++) {
             const int tx = cx + 2 + k * cellW;
@@ -226,9 +225,9 @@ static uint8_t drawBody(TFT_eSPI& t, int bx, int by, int bw, int bh, const Size&
             } else {
                 font(t, 1);
                 // The long words where the tile has room, the short ones on the watch.
-                const char* st = !c.trail ? "TRAIL --" : c.following ? "FOLLOWING" : "STAYS PUT";
-                if (5 + t.textWidth(st) > cellW - 2) st = !c.trail ? "--" : c.following ? "FOLLOWS" : "STAYS";
-                t.setTextColor(c.trail && c.following ? 0xFA6D : Theme::blend(Theme::BG, TFT_WHITE, 150));   // #ff4d6a
+                const char* st = c.following ? "FOLLOWING" : "STAYS PUT";
+                if (5 + t.textWidth(st) > cellW - 2) st = c.following ? "FOLLOWS" : "STAYS";
+                t.setTextColor(c.following ? 0xFA6D : Theme::blend(Theme::BG, TFT_WHITE, 150));   // #ff4d6a
                 t.setCursor(tx + 5, tileY + S.tileH / 2 - 4);
                 t.print(st);
             }
@@ -269,11 +268,27 @@ static void drawTrail(TFT_eSPI& t, int w, int h, const Size& S) {
     font(t, 1);
 }
 
-// This fork has no alert window skins (upstream's AlertSkin): the card
-// always draws on its own frame.
+// The size the skin's body draws at (the panel's), for the thunk below.
+static Size s_skinSize;
+static uint8_t bodyThunk(TFT_eSPI& t, int x, int y, int w, int h) { return drawBody(t, x, y, w, h, s_skinSize); }
+
 void draw(TFT_eSPI& t, int w, int h, uint32_t now) {
-    (void)now;
-    drawTrail(t, w, h, sizeFor(w, h));
+    const Size S = sizeFor(w, h);
+    const uint8_t skin = Settings::alertSkin();
+    if (skin != AlertSkin::TRAIL && AlertSkin::available(skin) && AlertSkin::fits(w, h)) {
+        s_skinSize = S;
+        AlertSkin::drawInfo(t, skin, s_card.name, s_card.type, bodyThunk, now,
+                            Settings::alertSunset(), Settings::paletteIndex());
+        // The skin's buttons, for the tap and the cursor.
+        s_back = s_more = s_got = { 0, 0, 0, 0 };
+        int x, y, bw, bh;
+        const bool three = s_pages > 1;
+        if (AlertSkin::buttonRect(0, x, y, bw, bh)) s_back = { (int16_t)x, (int16_t)y, (int16_t)bw, (int16_t)bh };
+        if (AlertSkin::buttonRect(1, x, y, bw, bh)) (three ? s_more : s_got) = { (int16_t)x, (int16_t)y, (int16_t)bw, (int16_t)bh };
+        if (three && AlertSkin::buttonRect(2, x, y, bw, bh)) s_got = { (int16_t)x, (int16_t)y, (int16_t)bw, (int16_t)bh };
+        return;
+    }
+    drawTrail(t, w, h, S);
 }
 
 

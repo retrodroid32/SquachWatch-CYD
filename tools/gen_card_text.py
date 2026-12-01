@@ -32,14 +32,12 @@ for t in data['types']:
     L.append(f'    {{ {q(t["head"])}, {q(t["why"])}, {q(t["tip"])}, 0x{a:04X}, 0x{b:04X} }},')
 L.append('};')
 L.append('')
-L.append('#if SQW_CARD_DEVICE_LINES')
 L.append('static const CardPage CARD_PAGES[] = {')
 for d in data['devices']:
     titles = ['AXON BODY 2', 'AXON BODY 3', 'AXON BODY 4'] if d['title'].startswith('AXON BODY 2') else [d['title']]
     for title in titles:
         L.append(f'    {{ {q(title)}, {q(d["head"])}, {q(d["why"])}, {q(d["tip"])} }},')
 L.append('};')
-L.append('#endif  // SQW_CARD_DEVICE_LINES')
 # Every device page in src/device_info.cpp needs its lines here: a page
 # without them would quietly fall back to its type's. And nothing longer
 # than the watch shows on one or two lines.

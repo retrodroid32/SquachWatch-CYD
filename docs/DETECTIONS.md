@@ -11,86 +11,63 @@ Confidence:
 
 ---
 
-## DJI manufacturer OUI reference
+## Flock Safety — `FLOCK` — **one High prefix, the rest Low**
 
-The complete **10-prefix** DJI MA-L registry, dates, source links and the
-crucial distinction between registered-vendor evidence and decoded Remote ID
-are documented in [DJI OUI registry](DJI_OUI_REGISTRY.md).
-The existing signature table classifies these prefixes in the DRONE family;
-an OUI alone is **not** proof that a drone is flying or broadcasting Remote ID.
+**Why it works:** Flock Safety cameras have on-board WiFi modules
+(typically ESP32) that periodically emit probe requests searching for
+available networks. The `addr1` (receiver) trick catches "sleeper"
+cameras that aren't actively transmitting — they still leak their MAC
+when the promiscuous listener sends them a frame.
 
----
+**What the audit found.** Every prefix in this table was checked against
+the IEEE registry. Exactly **one** is registered to Flock Safety:
+`B4:1E:52`, the only High row. The rest (32 rows in all) are the radio
+modules Flock builds on: fourteen Liteon, three Silicon Labs, two USI, a
+Qualcomm Atheros block for the newer cameras, and a handful from
+Flock-You's field list and DeFlock, all Low because other kit uses the
+same modules.
 
-## Flock Safety — `FLOCK` — **path-dependent confidence**
+Seventeen Espressif blocks used to sit here as well. Espressif makes the
+chip in every ESP32, this board and every other SquachWatch included, so
+they named all of those a Flock camera; two SquachWatches in a room
+flagged each other as ALPR cameras. They came out in v1.38.0, after the
+projects that test at real Flock sites stopped trusting them. One prefix
+from Flock-You's list was left out on purpose: `48:27:EA` is registered
+to Samsung Electronics and would call every Samsung TV a Flock camera.
 
-**Current Wi-Fi database:** SquachWatch now tracks the 32 active field prefixes
-in Flock-You's `datasets/NitekryDPaul_wifi_ouis.md` (last synced there
-2026-07-16), plus Flock Safety's own IEEE MA-L block `B4:1E:52`.
+So the rows stay and the *grading* changed. Confidence is now a property
+of the matched signature rather than of the type:
 
-The 32 field-observed prefixes are:
+| Grade | Meaning |
+|---|---|
+| **High** | The block is registered to the company that makes the product. |
+| **Medium** | Registered to a parent whose range is far wider than the product — Amazon owns Ring, and also Echo, Fire TV and Kindle. |
+| **Low** | A module or ODM vendor whose parts are in everything, or a block not in the IEEE registry. |
 
-`70:C9:4E`, `3C:91:80`, `D8:F3:BC`, `80:30:49`,
-`B8:35:32`, `14:5A:FC`, `74:4C:A1`, `08:3A:88`,
-`9C:2F:9D`, `C0:35:32`, `94:08:53`, `E4:AA:EA`,
-`F4:6A:DD`, `E0:0A:F6`, `24:B2:B9`, `00:F4:8D`,
-`D0:39:57`, `E8:D0:FC`, `E0:4F:43`, `B8:1E:A4`,
-`70:08:94`, `58:8E:81`, `EC:1B:BD`, `3C:71:BF`,
-`58:00:E3`, `90:35:EA`, `5C:93:A2`, `64:6E:69`,
-`48:27:EA`, `A4:CF:12`, `14:B5:CD`, `82:6B:F2`.
+Across all 97 OUI rows in the firmware that comes out at 33 High, 4
+Medium, 60 Low.
 
-**Confidence rules:**
+**This is what makes ALERT FILTER work.** It has always been a minimum-
+confidence filter, and until now confidence was constant per type, so it
+had nothing to filter on. Set it to High and a passing ESP32 stays in the
+log without taking over the screen.
 
-- `B4:1E:52` is **High** because the IEEE block is registered directly to
-  Flock Safety.
-- The 32 community/field prefixes are **Low by themselves**. They are observed
-  on Flock infrastructure, but many are module/vendor addresses rather than
-  Flock-owned IEEE registrations. `82:6B:F2` is locally administered and is
-  retained because DeFlockJoplin field-tested a camera using it.
-- A field-prefix hit in a **wildcard probe request** (SSID IE tag 0 with
-  zero length) is promoted to **Medium**. Flock-You documents that behavior as
-  characteristic of deployed cameras; combining address evidence with frame
-  behavior is stronger than either alone.
-- `00:03:7F` is a Qualcomm Atheros prefix found as QCA9377 default MACs
-  directly in the analyzed Flock firmware. It is **not** in the global OUI
-  table because Qualcomm hardware is generic. SquachWatch only classifies it
-  as Flock when the same frame is a wildcard probe, and then grades the result
-  **Medium**.
-- Probe responses are also checked at **addr1 (receiver)**. A camera can be
-  quiet during SquachWatch's dwell but still appear as the destination when
-  a nearby AP answers its earlier wildcard probe. This receiver-only path is
-  intentionally not promoted; community prefixes remain **Low** until direct
-  wildcard-probe evidence is observed.
-- SSIDs beginning `Flock-` / `FLOCK-` remain a separate SSID evidence path.
+**Not only prefixes.** Flock is also matched by a WiFi network called
+exactly `Flock` (exact, not a prefix, so "Flockhart Family WiFi" is
+safe), the `flock-` / `FLOCK-` setup SSIDs, Flock's own Bluetooth
+accessory service (a 128-bit UUID from a camera's firmware), the BLE
+names `Flock`, `Penguin`, `Pigvision`, `Flock_Setup` and `FS Ext
+Battery`, the BLE company ID `0x09C8` (XUNTONG, Flock's radio supplier),
+and a battery pack that names itself with a bare ten-digit serial. That
+last one is a string any gadget could carry, so it is logged Low.
 
-The older generic ESP32 guesses that were not in the current field set were
-removed instead of being carried forever. This avoids flagging ordinary
-Espressif devices simply because Flock has used Espressif modules in some
-hardware generations.
+**Source:** [`colonelpanichacks/flock-you`](https://github.com/colonelpanichacks/flock-you)
+(MIT) — the canonical Flock detector project. OUI research by
+`@NitekryDPaul` and the DeFlockJoplin community. Registrant for every
+prefix verified against the IEEE MA-L registry.
 
-**BLE / battery signatures:** firmware-derived Penguin battery advertisements
-are recognized from `Penguin-` followed by exactly ten digits, a bare
-ten-digit local name, `FS Ext Battery`, and manufacturer company ID
-`0x09C8`. Name-only matches are **Medium** because advertised names are
-user-controlled text; the company-ID path remains stronger.
-
-The firmware dump also contains Flock accessory 128-bit GATT UUIDs and generic
-Qualcomm/Android Bluetooth Classic defaults. SquachWatch does not treat those
-generic classic names as standalone Flock detections, and it does not claim
-that non-advertised GATT services are visible to the passive scanner.
-
-**Sources:** `colonelpanichacks/flock-you`,
-`datasets/NitekryDPaul_wifi_ouis.md`, and
-`datasets/firmware_derived_signatures.md`. The field list credits
-@NitekryDPaul / @nitekry and DeFlockJoplin; the firmware-derived set comes
-from analysis of Flock's MSM8953 + QCA9377 Android 8.1 camera image.
-
-Across the current 109 manufacturer-prefix rules (102 MA-L/24-bit rows plus
-7 exact MA-M/28-bit rows), the grades are 61 High, 4 Medium, and 44 Low.
-
-**This is what makes ALERT FILTER useful:** Low-confidence module/field
-matches can stay in the LOG without necessarily taking over the screen, while
-Flock-owned or independently corroborated evidence can be treated more
-strongly.
+**Note:** Flock has reportedly turned off Bluetooth on newer hardware, so
+BLE-name based detection is opportunistic.
 
 ---
 
@@ -108,12 +85,18 @@ Taser International) and `E4:05:40` (modern Axon) OUIs.
 the camera in pairing mode). **Medium** for the OUI match (depends
 on the camera being powered on and transmitting).
 
-**v1.51.1 correction (2026-11-30):** Cradlepoint (00:30:44,
-00:E0:1C) and Sierra Wireless AirLink (00:A0:D5, 28:A3:31, 50:13:9D,
-64:CE:6E, 84:DB:2F, CC:93:4A) router OUIs are no longer AXON
-signatures. These general-purpose fleet routers are not evidence of a
-body camera. The upstream change is commit 56aa7e1d5633d3018c06c759429c16180a498c37.
-Existing genuine Axon, WatchGuard and Digital Ally signatures remain.
+**Since the OUI audit** the prefixes carry their own grades: `00:25:DF`,
+the legacy Taser International block, is High; `E4:05:40` and
+`28:24:FF` are Low.
+
+**In-vehicle routers: taken out (2026-11-20, removed 2026-11-30).**
+Cradlepoint (`00:30:44`, `00:E0:1C`) and Sierra Wireless AirLink
+(`00:A0:D5`, `28:A3:31`, `50:13:9D`, `64:CE:6E`, `84:DB:2F`,
+`CC:93:4A`) were filed here at **Low** for one release. A user's log
+review (issue #167) found 40 of 45 AXON rows were these routers, from
+buses, ambulances and shops, and every screen, alert and count called
+them body cameras. They are out of AXON; they return under a type of
+their own (FLEET ROUTER) rather than this one.
 
 ---
 
@@ -125,9 +108,10 @@ The specific one is BLE service UUID `0xFD5F`, which Ray-Ban Meta
 glasses advertise. That one is High on its own.
 
 The broad one is the Bluetooth SIG company IDs that the dedicated
-glasses-spotting apps key on: `0x01AB` Meta Platforms, `0x058E` Meta
-Platforms Technologies, `0x0D53` Luxottica (who make Ray-Ban), and
-`0x03C2` Snap, for Spectacles. This is what turns a one-product
+glasses-spotting apps key on: `0x01AB` Meta Platforms, `0x0D53`
+Luxottica (who make Ray-Ban), and `0x03C2` Snap, for Spectacles.
+(`0x058E`, Meta Platforms Technologies, was here and came out: it is
+what Quest headsets send.) This is what turns a one-product
 detection into a category one.
 
 **Source:** [Eye Spy project](https://simeononsecurity.com/articles/eye-spy-passive-surveillance-detector-esp32-2026/),
@@ -135,6 +119,15 @@ the [HN "glasses to detect smart-glasses" project](https://news.ycombinator.com/
 [banrays](https://github.com/NullPxl/banrays), and the company-ID list
 reported for the Nearby Glasses / AntiZuck apps
 ([VR.org](https://vr.org/articles/smart-glasses-bluetooth-detection-apps-antizuck-2026)).
+
+**Two more makers (2026-11-20):** Rokid `28:E8:88`, registered to
+Lingban Technology (Hangzhou), Rokid's legal name, and Vuzix
+`98:DA:92`, both Low: the Rokid link is press and wiki rather than
+Rokid's own site, and one Vuzix block covers the Blade and M400 (with
+cameras) and the Z100 (without). Looked at and left out: Even Realities,
+Echo Frames and Halliday (no camera), Xreal and RayNeo (tethered, rarely
+beacon), Brilliant Labs (a 128-bit service UUID only, which the tables
+do not carry yet).
 
 **Confidence:** **Medium**, and it was High before the company IDs
 were added. Meta puts those same IDs on their other Bluetooth
@@ -159,17 +152,22 @@ serial-port-profile (SPP) UUID `0x1101` is also exposed.
 
 **Confidence in v1.0:** **High** for the BLE name match.
 **Medium** for the SPP UUID (some skimmers use different SPP
-implementations). BT Classic inquiry is **not** enabled in v1.0
-(it conflicts with NimBLE on a single radio — documented as a
-v1.1 task).
+implementations). BT Classic inquiry is **not** enabled (it
+conflicts with NimBLE on a single radio) and still has not been
+switched on, so skimmers are caught by their BLE name. Three module
+OUIs (`20:13:00`, `98:D3:00`, `00:1A:7D`) also match, graded Low.
 
 ---
 
 ## Raven gunshot detector — `RAVEN` — **Medium confidence**
 
-**Why it works:** Raven devices advertise custom service UUIDs in
-the `0x3100`–`0x3500` range (proprietary, not in the Bluetooth
-SIG assigned range).
+**Why it works:** Raven devices advertise five custom service UUIDs,
+`0x3100`, `0x3200`, `0x3300`, `0x3400` and `0x3500` (proprietary, not in
+the Bluetooth SIG assigned range), and only those five match. From
+v1.24.0 to v1.35.0 every value from `0x3100` to `0x3500` matched, on the
+strength of `0x3101` and `0x3102`, the two that hand out a Raven's GPS
+position. Those sit inside its GPS service rather than in its advert,
+and the wide range named an NVIDIA Shield a Raven (issue #41).
 
 **Source:** [Flock You documentation](https://github.com/colonelpanichacks/flock-you/wiki/Detection-Datasets#raven).
 
@@ -203,68 +201,51 @@ frequently, so detection may flicker in and out.
 
 ---
 
-## Drones / OpenDroneID — `DRONE` — **path-dependent confidence**
+## Tile trackers — formerly under `AIRTAG`
 
-**Remote ID protocol detection:** ASTM F3411 Bluetooth Legacy broadcasts
-are recognized from AD type `0x16` Service Data under UUID `0xFFFA`, including
-single-message and Message Pack payloads. Wi-Fi Remote ID is also recognized
-in Beacon vendor IEs (ASD-STAN `FA:0B:BC` / type `0x0D`, plus the Parrot
-`90:3A:E6` form when a structurally valid OpenDroneID Message Pack follows)
-and in OpenDroneID NAN public-action frames.
+In v1.0 Tile's `0xFEED` service UUID (from
+[Eye Spy](https://simeononsecurity.com/articles/eye-spy-passive-surveillance-detector-esp32-2026/))
+was counted as `AIRTAG`. Tile has its own `TILE` type now — see
+[Tile trackers — `TILE`](#tile-trackers--tile--high-confidence) below.
 
-**Manufacturer-prefix detection:** the Wi-Fi promiscuous path also identifies
-radios whose IEEE allocation is registered directly to a drone/UAS
-manufacturer. These are **High-confidence vendor matches**, but they mean
-"radio registered to this manufacturer," not necessarily "aircraft currently
-in flight" — the same companies may also ship controllers, docks and related
-equipment.
+---
 
-Current full 24-bit MA-L set:
-- **DJI (10):** `04:A8:5A`, `0C:9A:E6`, `34:D2:62`, `48:1C:B9`,
-  `4C:43:F6`, `58:B8:58`, `60:60:1F`, `88:29:85`, `8C:58:23`,
-  `E4:7A:2C`
-- **Parrot (5):** `00:12:1C`, `00:26:7E`, `90:03:B7`, `90:3A:E6`,
-  `A0:14:3D`
-- **Skydio:** `38:1D:14`
-- **Teal Drones:** `B0:30:C8`
-- **Freefly Systems:** `EC:71:5E`
-- **AeroVironment:** `00:1A:F9`
-- **PowerVision:** `54:7D:40`
-- **Zipline International:** `74:B8:0F`
+## OpenDroneID drones — `DRONE` — **Medium confidence**
 
-Current exact 28-bit MA-M set:
-- **Autel Robotics:** `EC:5B:CD:E/28`
-- **Hubsan:** `98:AA:FC:7/28`
-- **Yuneec:** `E0:B6:F5:8/28`
-- **Quantum-Systems:** `AC:86:D1:7/28`
-- **Inspired Flight:** `34:B5:F3:2/28`
-- **FIMI:** `6C:DF:FB:E/28`
-- **HOVERAir / Zero Zero Robotics:** `C8:63:14:4/28`
+**Why it works:** ASTM F3411 Remote ID broadcasts over BLE in the
+advert's **service data** under UUID `0xFFFA`. The message fills the
+whole advert, so a real drone has no room left to list `0xFFFA` among
+its services — which is where the check looked until v1.24.0, and why
+no real drone was ever reported before then. It reads the service data
+now. Drones also put Remote ID in their **WiFi beacons**, as an
+ASD-STAN vendor element (`FA:0B:BC`, type `0x0D`) carrying a pack of
+messages; since v1.24.0 those are logged as `DRONE` too, named by the
+serial in the pack.
 
-The 28-bit distinction is deliberate. Those manufacturers share their first
-24 bits with unrelated IEEE MA-M registrants; treating `EC:5B:CD`,
-`98:AA:FC`, `E0:B6:F5`, `6C:DF:FB`, `C8:63:14`, etc. as ordinary
-OUIs would create predictable false positives.
+**Source:** [ASTM F3411 spec](https://www.astm.org/f3411-22.html) +
+[Eye Spy](https://simeononsecurity.com/articles/eye-spy-passive-surveillance-detector-esp32-2026/).
 
-Additional brands reviewed but not added yet include Walkera, EHang, Wingtra,
-Flyability, BRINC, Holy Stone, and senseFly/AgEagle. No manufacturer-owned
-IEEE prefix was verified for those names in this audit, so the table does not
-guess from commodity Wi-Fi module vendors.
+**What it reports:** the payload is decoded now, not just flagged.
+An ASTM F3411 advert carries a 25-byte message, and three of the types
+are worth reading: Basic ID gives the aircraft serial and airframe
+type, Location gives its position and altitude, and System gives the
+**operator's** position — where the pilot is standing. A drone sends
+those as separate adverts, so the decoder accumulates them per MAC.
+Offsets and scaling taken from
+[opendroneid-core-c](https://github.com/opendroneid/opendroneid-core-c);
+coordinates are degrees x 10^7, altitude is half-metres offset by 1000.
 
-**Sources:** OpenDroneID reference implementation
-([opendroneid-core-c](https://github.com/opendroneid/opendroneid-core-c)),
-[Sky-Spy](https://github.com/colonelpanichacks/Sky-Spy), and current public
-IEEE-registry mirrors (maclookup.app / MAC Address Vendor Lookup), cross-checked
-per registrant. OUI-SPY's curated drone list was also used as a comparison,
-then extended with newer DJI registrations and exact MA-M allocations.
+The full decode — position, altitude, the operator — comes from the
+Bluetooth form. A WiFi beacon names the drone by its serial in the log.
 
-**What the decoder reports:** Basic ID gives the aircraft serial and airframe
-type, Location gives aircraft position and altitude, and System gives operator
-position. These messages are accumulated across BLE advertisements.
+**What it cannot reach:** Bluetooth 5 Long Range. That is out of scope
+permanently on the original board — the ESP32-WROOM is BLE 4.2 and
+Espressif document no hardware support for Coded PHY or extended
+advertising — and no build listens for it on the newer chips either.
+Bluetooth *Legacy* and WiFi beacons are both heard.
 
-**Confidence:** Remote ID transport matches retain the type's conservative
-**Medium** base grade; exact IEEE blocks registered directly to the named
-manufacturer are carried as **High** per-signature evidence.
+**Confidence:** **Medium**. Compliance is rolling out so detection is
+opportunistic, and the Long Range transport is unreachable per above.
 
 ---
 
@@ -280,27 +261,32 @@ rather than corrected, because there was nothing to correct it to.
 
 **Why it works:** IEEE MA-L blocks registered to the vendors who
 actually sell these systems. Motorola Solutions, who absorbed
-Vigilant: `00:04:7D`, `00:18:85`, `00:1F:92`, `4C:CC:34`. Genetec,
-whose AutoVu line is an LPR platform: `00:BF:15`, `0C:BF:15`.
+Vigilant: `00:04:7D`, `00:18:85`, `00:1F:92`, `4C:CC:34`, plus
+`B8:E2:8C`, which is registered to Motorola Solutions Malaysia rather
+than the US parent. Genetec, whose AutoVu line is an LPR platform:
+`00:BF:15`, `0C:BF:15`.
 
 **Source:** the IEEE registry itself, read per vendor rather than
 copied from another detector — which is how the Sonos entry got in.
 Vendor list cross-checked against
 [FlipDeFlock](https://github.com/ReconGrunt/FlipDeFlock).
 
-**Confidence:** **Medium**. The blocks are certain; what is not
-certain is that a given device on one is a plate reader rather than
-some other product from a large vendor. That is the same caveat
-`CAMERA` carries, and it is why this is not High.
+**Confidence:** **Medium** for the type. The blocks are certain; what
+is not certain is that a given device on one is a plate reader rather
+than some other product from a large vendor. That is the same caveat
+`CAMERA` carries. Under the per-signature grading at the top of this
+file the seven rows themselves are graded High, because each block
+really is registered to the vendor named.
 
 ---
 
-## Generic / covert IP cameras — `CAMERA` — **High confidence**
+## Generic / covert IP cameras — `CAMERA` — **graded per row**
 
 **Why it works:** Most consumer IP cameras use WiFi modules from a
-small set of manufacturers. We match OUIs from Wyze, Ring, Arlo,
-Blink, Reolink, Hikvision, Amazon, Realtek, and Tuya on the consumer
-side, plus Verkada, Avigilon (Alta), and Axis Communications on the
+small set of manufacturers. We match OUIs from Wyze, SimpliSafe, Arlo,
+Blink, Hikvision, Amazon, Realtek, and Tuya on the consumer side (Ring has
+its own type, below), plus Verkada, Avigilon (Alta), and Axis
+Communications on the
 commercial/institutional side — the brands actually installed in
 offices, stores, and public spaces, not just homes.
 
@@ -318,6 +304,57 @@ discussed (see the note atop `kOuiTable` in `signatures.cpp`) but
 would need a real audit of Espressif's OUI ranges against known false
 positives before shipping — it is **not** built, and the UI does not
 show a Low-confidence camera reading in v1.0.
+
+**Since the OUI audit** the rows carry their own grades: the blocks
+registered to Wyze, Hikvision, Verkada, Avigilon, Axis and Arlo are
+High; Amazon's two are Medium (Amazon makes far more than cameras);
+Realtek, Tuya, Blink and Wyze's module block are Low. Two rows were
+relabelled by the audit: `F0:27:2D` was "Hikvision" and is Amazon's,
+and `28:57:BE` was "Reolink" and is Hikvision's.
+
+**And one the audit graded instead of checking.** `BC:DD:C2` was
+labelled "Arlo" and graded Low. It is registered to **Espressif**, so
+it matched ESP32s -- dev boards, ESPHome sensors, smart plugs, and
+SquachWatch itself -- as covert cameras, while no real Arlo was ever
+matched, because none of Arlo Technology's own three blocks
+(`FC:9C:98`, `48:62:64`, `A4:11:62`) were in the table at all. They are
+now, at High, and the Espressif row is gone. Note that this is the
+fallback the paragraph above says is *not* built: one Espressif OUI was
+flagging cameras regardless, because it did not look like Espressif.
+`tools/check_ouis.py` now reads this table against the IEEE registry so
+the next one is caught by a job rather than by a reader.
+
+**Dashcams (2026-11-20).** A dashcam puts up its own WiFi for its phone
+app, named as its manual says, and most ride a generic Realtek or Ampak
+module, so the name is the handle: `VIOFO_` / `VIOFO-`, `BlackVue`,
+`70mai_`, `thinkware`, `NEXTBASE ` (the older series, with the space),
+`ROVE_R`, `REDTIGER_`, and `_VANTRUE_` anywhere in the name (Vantrue
+puts the model first). The three brands with their own IEEE blocks are
+High on the OUI too: BlackVue `00:25:42` (Pittasoft), 70mai `44:27:F3` /
+`B8:59:C8`, Thinkware `00:1F:4F`. The fleet systems in delivery vans
+and trucks are OUI-only: Lytx `00:16:B2` (DriveCam, its old name),
+`2C:42:05`, `50:DF:95`, `70:E4:6E`, `58:A7:48` at Medium, and Samsara
+`FC:DB:21` / `28:EA:5B` at Low because the block also covers its plain
+vehicle gateways. Left out: Garmin (fifteen blocks shared with every
+watch and GPS, no hotspot name), Rexing (module-default names), and
+Netradyne and Motive, which hold only 28-bit blocks this table cannot
+express yet. Sources: the makers' manuals and support pages, the IEEE
+registry.
+
+**Hidden and mini cameras (2026-11-20).** The cheap WiFi cameras sold
+for "home security" sit in access-point mode until paired, under a name
+from their app's firmware. The biggest family (LookCam, HDWifiCamPro,
+JXLCAM, TinyCam Pro and the other CS2/PPPP apps) names the hotspot after
+the camera's own UID, `ABCD-123456-ABCDE`: three or four capitals, six
+digits, five capitals. That shape is a rule (`isP2pCamSsid`), not a
+word list, and no home router is named like it. Prefix rows put the
+family on the label (`DGK-` HDWifiCam, `ACCQ-`/`BCCQ-`/`XCCQ-` LookCam,
+`HCAM-` TinyCam) plus `CLOUDCAM_` (YCC365), `MEYE_` (Sricam), `GW_IPC`
+(Yoosee), `IPC_AP_` (Zosi) and V380's `MV` + six or more digits.
+Rejected as too generic: `CAM-`, `A9`, `HD-`, `Camera-`, `IPCAM-`, and
+Tuya's `SmartLife-`, which every unpaired plug and bulb also uses.
+Sources: the Warwick hidden-camera paper, hacked.camera's prefix table,
+the apps' own pairing instructions and manuals.
 
 ---
 
@@ -375,36 +412,6 @@ devices) rather than getting its own type — it's split out here.
 **Confidence in v1.0:** **High** — SIG-assigned UUIDs specific to this
 product line, same tier as the Samsung SmartTag match above.
 
-### Tracker spam-flood suppression
-
-AirTag, Samsung SmartTag, Google Find My Device tracker and Tile detections
-also feed a flood guard designed for BLE spam tools that rotate to a fresh
-address for every fake tracker burst.
-
-Two independent paths can mark one tracker type as a flood:
-
-- roughly eight short-lived, one-visit tracker identities accumulating faster
-  than a 90-second evidence half-life can decay them;
-- 40 genuinely new tracker identities of the same type within a minute.
-
-A flood gets at most one explanatory alert, then later identities of that
-type continue to be logged without repeatedly taking over the screen. On the
-normal ALERT screen that is the red `SPAM: N TRACKER IDS` banner; DESK mode
-keeps its compact alert and adds a `TRACKER SPAM` toast instead. The state
-clears after five quiet minutes.
-
-This is deliberately **tracker-only**. iBeacon, Meta, cameras, Wi-Fi attack
-types and other BLE categories never feed the flood detector. It is also a
-last-stage suppression gate, not an alert bypass: DETECTION FILTER, per-type
-LOG ONLY, minimum confidence/repeats, cooldown, Device Policies, AUTO SNOOZE,
-WATCH / ALWAYS ALERT and lock-screen rules keep their existing meaning.
-WATCH and ALWAYS ALERT remain explicit per-device exceptions and are never
-silenced by the flood guard.
-
-The host tests cover tracker eligibility, the trip thresholds, evidence
-decay, one announcement per flood, quiet-time reset and the case where new
-evidence arrives after the quiet timeout without an intervening UI query.
-
 ---
 
 ## Ring doorbells / cameras — `RING` — **High confidence**
@@ -422,7 +429,9 @@ independent lookups (netify.ai and maclookup.app) that agree on the
 same 13 prefixes for "Ring LLC" (registered 2019-03-01).
 
 **Confidence in v1.0:** **High** — same evidentiary basis (real MA-L
-registry OUI matches) as the generic `CAMERA` type.
+registry OUI matches) as the generic `CAMERA` type. Since the OUI
+audit, the 13 Ring LLC blocks are High and the two that came over from
+`CAMERA` (`FC:65:DE`, `68:37:E9`) are Medium.
 
 ---
 
@@ -478,14 +487,22 @@ Everything else this device finds is equipment that *watches*. This is
 equipment that transmits at other radios, which is why it shares the red
 of `DEAUTH` and `EVILTWIN` rather than the cyan of the cameras.
 
-### Flipper Zero — four signatures, three of them exact
+### Flipper Zero — two signatures, one of them exact
 
 | Signature | Value | Grade |
 |---|---|---|
 | BLE service UUID | `0x3081` / `0x3082` / `0x3083` — one per case colour | **High** |
-| BLE company ID | `0x0E29`, Flipper Devices Inc. | **High** |
-| MAC OUI | `0C:FA:22`, FLIPPER DEVICES INC | **High** |
 | Advertised name | begins `Flipper ` | **Medium** — the owner can change it |
+
+**Flipper's own company ID and address block are not a Flipper Zero.**
+Both used to be on this list. A Zero never sends Flipper's Bluetooth
+company ID `0x0E29`, and it has no WiFi, so Flipper's IEEE block
+`0C:FA:22` (which only WiFi frames are checked against) can never be one.
+The thing both actually caught was the **BUSY Bar**, Flipper's desk sign:
+its WiFi uses `0C:FA:22`, and until it is paired its Bluetooth advert
+carries `0x0E29` beside its own UUID `0x308A`. Bench, 2026-10-14: a BUSY
+Bar flagged as a hacker tool, three real Zeros beside it advertising
+`0x3082`/`0x3083` from `80:E1:26` addresses and no company ID at all.
 
 **Two constants the ecosystem gets wrong, and we do not.**
 
@@ -496,7 +513,8 @@ project that copied that constant inherited the error.
 
 Wall-of-Flippers checks MAC prefixes `80:E1:26` and `80:E1:27`. Neither
 appears anywhere in the IEEE registry — not under Flipper, not under
-anybody. Only `0C:FA:22` is really theirs.
+anybody. Real Zeros do advertise from `80:E1:26`, but an unregistered
+prefix is anybody's to use, and the service UUIDs already catch every Zero.
 
 Both are the same failure as the `00:0E:58` entry that sat here for eleven
 releases labelled "Vigilant" while belonging to Sonos: a plausible constant
@@ -542,11 +560,10 @@ that no locally-administered row is ever graded above Low.
 ### What is deliberately NOT in this bucket
 
 **Bare Espressif and other generic silicon.** A nyanBOX, an ESP32 Marauder,
-an M5Stack and a SquachWatch are the same chip. Sixteen Espressif prefixes
-already sit under `FLOCK`; adding them here as well would have the two
-types fight over the same evidence and make every SquachWatch flag every
-other one. HACKER takes exact signatures only, and that is what makes it
-worth alerting on.
+an M5Stack and a SquachWatch are the same chip. The Espressif prefixes
+that once sat under `FLOCK` came out for exactly that reason, and they
+are not coming back here. HACKER takes exact signatures only, and that is
+what makes it worth alerting on.
 
 **Receive-only and wired gear**, which no firmware change can reach:
 HackRF, Ubertooth One, RTL-SDR, Proxmark3, Wi-Fi Coconut, any Alfa card in
@@ -575,11 +592,122 @@ plenty of things that are not a Pineapple produce one.
 
 ---
 
+## LoRaWAN operators — `LORAWAN` — **High or Medium, by address type**
+
+Only on a board with a LoRa radio (`SQUACH_LORA`), and only while that radio
+is listening on a LoRaWAN profile: set **LORA** to LORAWAN (WATCH SETTINGS on
+the T-Watch; Settings > SYSTEM, or LORA SETTINGS > LISTEN, on the T-Deck
+Plus). The mesh chats go quiet while it listens there. Everything else on
+this page is WiFi or Bluetooth; this one comes from the sniffer in
+`docs/LORA.md`. Its counter tile reads LWAN.
+
+Every LoRaWAN data frame starts with the device's address in the clear, and
+the front of that address is the operator's NetID. The LoRa Alliance registry
+is in flash (`include/lora_netid_table.h`, 143 rows), so the board can say
+whose network it is hearing without asking anybody: "Oresundskraft", "The
+Things Network", "Netmore".
+
+**One detection per operator, not per device.** A utility's meters share a
+NetID and a street holds hundreds of them. The log row carries an address
+made up from the NetID -- `02:4C:57` and the three NetID bytes -- so IGNORE,
+SNOOZE, WATCH and HUNT work on the operator the way they work on a device.
+HUNT's gauge moves when the operator's next frame lands, which is minutes
+apart, and it is whichever of its devices spoke: a bearing on a network,
+not on one meter.
+
+**It alerts once.** A row in the log goes quiet after a minute, and a network
+that speaks every ten minutes would otherwise come back as news every time.
+The alert returns only after the operator has been unheard for an hour.
+
+| What | Grade |
+|---|---|
+| DevAddr type 0-2 (the whole NetID is in the address) | **High** |
+| DevAddr type 3-7 (11 to 17 bits of a 21-bit NetID) | **Medium** -- the registry row it lands on is the likeliest owner |
+
+### What is deliberately NOT counted
+
+- **Join requests, join accepts and Class B beacons.** None carries a
+  DevAddr. A join request names the device's maker and stays in NODES.
+- **NetID 0 and 1**, "private/experimental". Not an operator, and where an
+  all-zero or garbage header lands.
+- **A single downlink.** Gateways send downlinks without a payload CRC, so
+  one frame off RX2 is only as good as its header checksum. The same
+  operator has to be heard twice within the hour. An uplink whose CRC held
+  counts at once.
+
+The payload is encrypted and is never touched. `test/lora_opalert_test.cpp`
+pins all of the above.
+
+---
+
+## Your own WiFi names — `MINE` (shown as `MY ALERT`) — **High confidence**
+
+Not a signature table: Settings → MY ALERTS lets the owner type up to eight
+network names to alert on, because some of the most useful patterns are
+local. It was asked for by a tester whose city's patrol cars run in-car
+routers named `veh` plus the unit number, and whose county does the same.
+
+- Checked against every beacon's SSID, after the evil-twin check and ahead
+  of the OUI and SSID tables, so a name the owner asked about wins over a
+  vendor guess for the same router.
+- Plain text is a prefix (the built-in SSID table's rule). `*` and `?` make
+  it a whole-name glob, case-insensitive. Under two fixed characters is
+  refused; under three is saved with a warning.
+- High confidence because the match is exact. What it means is the owner's
+  call: anyone can name a router anything.
+- No DEX card, not on the BINGO card and not in TYPE FILTER: the list is
+  its own switch. While the list has anything in it, MINE takes the main
+  screen's twelfth counter and beacons (if on) fold into TRACKER.
+- Never shared with the squad: the label is the owner's own words.
+
+---
+
+## Smart speakers — `LISTENER` (shown in the CAM column) — **Medium; HomePod High**, off by default
+
+Microphones in the room: the hotel or rental check, beside the hidden
+cameras. Off by default in TYPE FILTER, because a speaker at home is not
+news; on the main screen it counts in the CAM column.
+
+- **Sonos**, Medium. Fifteen MA-L blocks registered to Sonos, Inc. (IEEE
+  registry, 2026-11-21): `00:0E:58`, `34:7E:5C`, `38:42:0B`, `48:A6:B8`,
+  `54:2A:1B`, `5C:AA:FD`, `60:F6:20`, `74:CA:60`, `78:28:CA`, `80:4A:F2`,
+  `94:9F:3E`, `B8:E9:37`, `C4:38:75`, `F0:F6:C1`, `F8:5C:24`. Plus Sonos's
+  Bluetooth company ID `0x05A7` and service UUID `0xFE07` (Bluetooth SIG;
+  ESPresense keys Sonos on the same two). Medium rather than High because
+  the maker is certain and the microphone is not: One SL, Five, Sub, Amp,
+  Port, Play:1, Play:3, Playbar, Playbase, Connect and IKEA's Symfonisk line
+  have none. One, Beam, Arc, Move, Roam and Era do. `00:04:3C` ("SONOS Co.
+  Ltd") is a different company and is not matched.
+- **HomePod**, High. Apple's Continuity "Hey Siri" message (type `0x08`,
+  seven bytes) carries a device class, and `0x0007` is a HomePod
+  ([furiousMAC/continuity](https://github.com/furiousMAC/continuity/blob/master/messages/hey_siri.md)).
+  It is sent only when somebody nearby says "Hey Siri", so it is rare and
+  certain.
+- **Google Home / Nest speakers in setup**, Medium. The setup hotspot is
+  `GoogleHome` and four digits (Google's own setup help). Once the speaker
+  is on the room's WiFi it is a client, and that hotspot is gone.
+
+### What is deliberately NOT matched
+
+- **Amazon Echo.** Amazon's 205 MA-L blocks are every Kindle, Fire TV,
+  Ring and Blink too. Company ID `0x0171` is what Amazon tells third-party
+  Alexa Gadgets to send; `0xFE03` is the gadgets' UUID, not the Echo's. No
+  public capture ties Amazon's other UUIDs to an Echo. Its `Amazon-XXXX`
+  setup hotspot is used by other Amazon gear as well.
+- **Google speakers on WiFi.** Google's 114 blocks are Pixels and
+  Chromecasts too, and Fast Pair (`0xFE2C`) is every Android phone.
+- **Nest Labs prefixes** (`64:16:66`, `18:B4:30`): thermostats, smoke alarms
+  and cameras. Nest speakers use Google's blocks.
+- **Bose, JBL / Harman**: their prefixes and IDs are mostly headphones, car
+  audio and speakers with no microphone.
+
+---
+
 ## License / attribution
 
 | Source | License | Used for |
 |---|---|---|
-| flock-you (NitekryDPaul) | MIT (project) | Flock OUI list |
+| flock-you (NitekryDPaul) | MIT (project) | Flock OUI list; v1.24.0's Flock SSID, GATT service, serial-name rule and Raven range |
 | ESP32Marauder | GPL-2 | AirTag / skimmer pattern references |
 | Eye Spy (simeononsecurity) | (article code) | UUID table and scoring |
 | Cardputer-CSI-Human-Detector | MIT | Generic camera OUI list |
@@ -591,6 +719,73 @@ plenty of things that are not a Pineapple produce one.
 | maclookup.app (IEEE MA-L registry) | public data | Verkada / Avigilon / Axis / Ring OUIs |
 | netify.ai (IEEE MA-L registry) | public data | Ring OUI cross-check |
 | Bluetooth SIG assigned numbers registry | public | Tile service UUIDs |
+| OUI-SPY AXEOFF (colonelpanichacks) | MIT | Axon company ID `0x034D` and service UUIDs `0xFC81` / `0xFE6B` / `0xFE6C` |
+| all-cameras-are-beacons (soyboi1312) | Apache-2.0 | Axon `BWCDEVICE` tag, `FS-` Flock names, BodyWorn name, the false-positive work that retired the Espressif Flock rows |
+| AirGuard (seemoo-lab) | Apache-2.0 | Tracker service-data matching, DULT, Chipolo |
+| Google Fast Pair FMDN spec | public | Find Hub frame types `0x40` / `0x41` |
+| furiousMAC/continuity | public research | HomePod "Hey Siri" device class `0x0007` |
+| ESPresense | MIT | Sonos company ID `0x05A7` / UUID `0xFE07` cross-check |
 
 We use signature *data* (OUIs, UUIDs, names) as facts; we don't
 copy GPL code into this project.
+
+---
+
+## 2026-11-20 additions
+
+Dashcams, fleet cameras and hidden cameras in setup mode under `CAMERA`,
+in-vehicle routers under `AXON` at Low, two glasses makers under `META`
+(the sections above have the rows and the reasoning). Every OUI was read
+against the IEEE registry the same day (`tools/check_ouis.py`); every
+hotspot name comes from the maker's manual or support page, or from the
+hidden-camera research cited above. Also new: Google Find Hub frame
+`0x41` now reads as the tag being away from its owner (`0x40` with), the
+same owner state the AirTag status byte gives.
+
+## 2026-10-14 additions and fixes
+
+Every value below was checked against the IEEE MA-L registry or the Bluetooth
+SIG's assigned numbers, except where a row says it comes from field captures.
+
+**Added**
+
+| Type | Signature | Value | Grade | Source |
+|---|---|---|---|---|
+| `AXON` | BLE company ID | `0x034D` (TASER International) | High | SIG; OUI-SPY AXEOFF |
+| `AXON` | BLE service UUIDs | `0xFC81`, `0xFE6B`, `0xFE6C` (Axon / TASER) | High | SIG; OUI-SPY AXEOFF |
+| `AXON` | Advert payload | ASCII `BWCDEVICE`, either byte order | High | Field captures, five owner-confirmed (all-cameras-are-beacons) |
+| `AXON` | BLE name | contains `BodyWorn` (Utility's body cam remote) | High | Field capture (nite-oui-collection) |
+| `AXON` | WiFi OUI | `00:1D:96` WatchGuard Video, `00:23:BD` Digital Ally | Medium | IEEE |
+| `RAVEN` | WiFi OUI | `D4:11:D6` ShotSpotter, Inc. | High | IEEE |
+| `FLOCK` | SSID prefix | `Flock Camera` (a camera's own hotspot, "Flock Camera net.") | High | Flock-You issue #43 |
+| `FLOCK` | BLE name | `FS-` and 4-12 hex digits | High | Field capture at Flock sites |
+| `META` | WiFi OUI | `98:59:49` Luxottica Group | Medium | IEEE |
+| `META` | BLE UUIDs / company ID | `0xFEB7`, `0xFEB8` (Meta), `0xFE45` (Snap), `0x060C` (Vuzix) | Medium | SIG |
+| `GOOGLE_TAG` | Find Hub | service data `0xFEAA` with frame `0x40` or `0x41` | Medium | Google FMDN spec |
+| `GOOGLE_TAG` | DULT | UUID `0xFCB2`, the cross-maker unwanted-tracker standard | Medium | SIG; AirGuard |
+| `GOOGLE_TAG` | Chipolo | UUIDs `0xFE33`, `0xFE65`; company ID `0x08C3` | Medium | SIG |
+| `TILE` | BLE UUID | `0xFD84` | High | SIG |
+| `CAMERA` | WiFi OUI | Blink: `3C:A0:70`, `70:AD:43`, `74:13:48`, `74:AB:93`, `C8:19:D8`, `F0:74:C1` (Medium); i-PRO `D4:2D:C5` (High) | | IEEE |
+| `DRONE` | WiFi OUI | DJI (10 blocks, Medium; 4 Baiwang blocks, Low), Skydio `38:1D:14` (High), Parrot (3 Medium, 2 Low) | | IEEE |
+
+Service UUIDs now also match when they arrive as **service data** (AD `0x16`),
+which is how most trackers advertise, not only in the UUID list.
+
+**Fixed**
+
+- The seventeen Espressif blocks filed as "Flock-ESP32" are gone. They named
+  every ESP32 a Flock camera, every SquachWatch included; field-tested projects
+  no longer trust them.
+- `0xFEAA` on its own was any Eddystone shop beacon. Google trackers are now
+  matched on Find Hub's own frame types instead.
+- Skimmer prefix `98:D3:00` (held by nobody) is now `98:D3:31`, Shenzhen
+  Bolutek, the HC-05 module's maker.
+- Company ID `0x058E` (Meta Platforms Technologies) is gone: it is what Quest
+  headsets send, and real Ray-Ban Meta glasses send `0x01AB` with `0xFD5F`.
+
+**Considered and left out:** Samsung `0xFD59` / `0xFD69` (Galaxy phones send
+them for their own offline finding), the circulating "Meta glasses" OUIs
+`7C:2A:9E` / `CC:66:0A` / `F4:03:43` / `5C:E9:1E` (Apple, HPE and nobody),
+WatchGuard Technologies' `00:01:21` / `00:90:7F` (a firewall maker), and
+Axon's `D8:1F:65`, which field captures support but the registry lists as
+"Private".

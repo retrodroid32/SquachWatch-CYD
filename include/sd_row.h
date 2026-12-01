@@ -31,7 +31,6 @@ int degreesText(char* out, size_t n, int32_t v7, uint8_t decimals);
 // One CSV row with its newline. utcEpoch 0 writes `ms` in the first column.
 // fix null writes no position columns; otherwise three, filled only when the
 // fix is valid and no older than Gnss::FRESH_MS at nowMs. Returns the length.
-void safeCopy(char* out, size_t n, const char* in);
 int line(char* out, size_t n, const Detection& d, uint32_t utcEpoch, uint32_t ms,
          const Gnss::Fix* fix, bool fake, uint32_t nowMs);
 

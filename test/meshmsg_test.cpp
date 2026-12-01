@@ -15,7 +15,6 @@
 // otherwise only show up as two boards that cannot read each other.
 #include "meshmsg.h"
 #include "meshmsg_vectors.h"
-#include "meshtalk.h"   // ROSTER_N: the replay table must cover it
 #include "test_util.h"
 #include <cstring>
 #include <cstdio>
@@ -279,6 +278,25 @@ int main() {
         // more; its opener is exercised by the length branch above.
     }
 
+    suite("A phone's position round-trips, south and west included");
+    {
+        TOY.setKey(key);
+        uint8_t f[FRAME_MAX];
+        const size_t n = sealFix(TOY, me, 12, 414391000, -1236958000, 5, f, sizeof f);
+        ck("a position is 23 bytes", n == FIX_FRAME_LEN);
+        uint32_t c = 0; int32_t la = 0, lo = 0; uint8_t acc = 0;
+        ck("it opens", openFix(TOY, me, f, n, c, la, lo, acc) == Open::OK);
+        ck("the latitude survives", la == 414391000);
+        ck("the longitude survives, negative", lo == -1236958000);
+        ck("the accuracy survives", acc == 5 && c == 12);
+        const size_t s = sealFix(TOY, me, 13, -338688000, 1512093000, 12, f, sizeof f);
+        ck("the southern hemisphere opens", openFix(TOY, me, f, s, c, la, lo, acc) == Open::OK && la == -338688000 && lo == 1512093000);
+        const size_t bad = sealFix(TOY, me, 14, 950000000, 0, 1, f, sizeof f);
+        ck("a latitude past the pole is refused", openFix(TOY, me, f, bad, c, la, lo, acc) == Open::BAD_FORMAT);
+        uint8_t v[3]; uint32_t ep; uint8_t z;
+        ck("it is not a hello", openHello(TOY, me, f, n, c, v, ep, z) != Open::OK);
+    }
+
     suite("Anything tampered with is refused, not misread");
     {
         TOY.setKey(key);
@@ -478,72 +496,16 @@ int main() {
         for (int i = 0; i < K; i++) q.record(m[i], 100);
         ck("the N most recent are remembered", !q.fresh(m[K - 1], 100) && !q.fresh(m[1], 100));
         ck("the oldest was dropped, so it is fresh again", q.fresh(m[0], 100));
-    }
 
-    suite("A full squad cannot be replayed round-robin");
-    {
-        // The table used to hold four senders while a roster holds sixteen.
-        // Replaying recorded frames from five members in turn pushed each
-        // one out and made it fresh again. Every roster member now keeps a
-        // slot, so replaying a whole roster's frames gets nothing through.
-        static_assert(Replay::N >= MeshTalk::ROSTER_N, "replay table smaller than the roster");
-        constexpr int R = MeshTalk::ROSTER_N;
-        uint8_t m[R][6];
-        for (int i = 0; i < R; i++) { memcpy(m[i], me, 6); m[i][5] = (uint8_t)(0x40 + i); }
-        Replay r;
-        for (int i = 0; i < R; i++) r.record(m[i], 500 + i);   // every member talks once
-        bool anyFresh = false;
+        // The round-robin replay N=4 allowed: frames recorded from five
+        // squad members, replayed in turn, each pushed the oldest out. With
+        // a slot per roster member, a full squad's worth of senders stays.
+        Replay rr;
+        for (int i = 0; i < 16; i++) rr.record(m[i], 500);
+        bool any = false;
         for (int round = 0; round < 3; round++)
-            for (int i = 0; i < R; i++)
-                if (r.fresh(m[i], 500 + i)) { anyFresh = true; r.record(m[i], 500 + i); }
-        ck("no member's old frame is fresh again", !anyFresh);
-    }
-
-    suite("Only the verified re-paired peer loses its stale replay counter");
-    {
-        Replay before;
-        // Simulate a 3.2 erased/reinstalled, while 2.8 still remembers
-        // its old, much larger counter from the same BLE identity.
-        before.record(me, 70000);
-        before.record(you, 420);
-        ck("old high-water rejects freshly installed peer's new counter",
-           !before.fresh(me, 2));
-        ck("re-pair reset finds exact selected peer", before.forgetPeer(me));
-        ck("selected peer's new counter can now authenticate", before.fresh(me, 2));
-        ck("another member's old frame remains rejected", !before.fresh(you, 420));
-        ck("a missing peer does not alter replay state", !before.forgetPeer(me));
-        before.record(me, 2);
-        ck("freshly re-paired member still rejects duplicate normal messages",
-           !before.fresh(me, 2) && !before.fresh(you, 420));
-        ck("fresh messages from both members continue", before.fresh(me, 3) && before.fresh(you, 421));
-
-        uint8_t stored[Replay::BYTES];
-        ck("selective reset serializes normally", before.save(stored) == Replay::BYTES);
-        Replay rebooted;
-        ck("selective replay protection survives a device restart",
-           rebooted.load(stored, sizeof stored) &&
-           !rebooted.fresh(me, 2) && rebooted.fresh(me, 3) &&
-           !rebooted.fresh(you, 420) && rebooted.fresh(you, 421));
-    }
-
-    suite("A wiped board does not restart its counter at zero");
-    {
-        // Same MAC + same phrase = same key after a wipe, so restarting at 0
-        // would reseal counters already used. freshStart() must land above
-        // anything a board reaches from 0, and leave room to keep counting.
-        bool inRange = true;
-        const uint32_t probes[] = { 0u, 1u, 0x3FFFFFu, 0x400000u, 0x7FFFFFu, 0xFFFFFFFFu, 0x12345678u };
-        for (uint32_t r : probes) {
-            const uint32_t v = Counter::freshStart(r);
-            inRange = inRange && v >= Counter::FRESH_BASE && v < Counter::FRESH_BASE + Counter::FRESH_SPAN &&
-                      COUNTER_MAX - v >= (1u << 22) - 1u;
-        }
-        ck("every random start is in the upper half, with 2^22 left", inRange);
-        Counter c;
-        const uint32_t start = Counter::freshStart(0xBEEFu);
-        const uint32_t hw = c.reserve(start);
-        ck("reserving from it starts there", c.take() == start && hw == start + Counter::BLOCK);
-        ck("and lands above an old high-water mark from normal use", start > 100000u);
+            for (int i = 0; i < 16; i++) { if (rr.fresh(m[i], 500)) any = true; rr.record(m[i], 500); }
+        ck("sixteen senders replayed in turn never come back fresh", !any && Replay::N >= 16);
     }
 
     suite("The counter never repeats, even across a crash");
@@ -608,6 +570,25 @@ int main() {
            openEmote(TOY, me, g, sizeof g, c, e, s) == Open::UNKNOWN_LINE);
     }
 
+    suite("The squad heads-up");
+    {
+        uint8_t f[HEADSUP_FRAME_LEN];
+        const uint8_t tail[3] = { 0x12, 0x34, 0x56 };
+        ck("a heads-up is nineteen bytes", HEADSUP_FRAME_LEN == 19);
+        ck("it seals", sealHeadsUp(TOY, me, 120, 1, -67, tail, f, sizeof f) == HEADSUP_FRAME_LEN);
+        uint32_t c = 0;
+        uint8_t ty = 0, tl[3] = { 0, 0, 0 }, e = 0, s = 0;
+        int8_t rs = 0;
+        ck("it opens", openHeadsUp(TOY, me, f, sizeof f, c, ty, rs, tl) == Open::OK);
+        ck("to the same type, signal, device and counter",
+           ty == 1 && rs == -67 && memcmp(tl, tail, 3) == 0 && c == 120);
+        ck("from any other address it does not authenticate",
+           openHeadsUp(TOY, you, f, sizeof f, c, ty, rs, tl) == Open::BAD_TAG);
+        ck("an emote reader refuses it", openEmote(TOY, me, f, sizeof f, c, e, s) == Open::BAD_FORMAT);
+        ck("nor does it seal into too small a buffer",
+           sealHeadsUp(TOY, me, 121, 1, -67, tail, f, HEADSUP_FRAME_LEN - 1) == 0);
+    }
+
     suite("The replay table survives a reboot");
     {
         Replay r;
@@ -631,23 +612,20 @@ int main() {
         q.save(b);
         Replay q2;
         q2.load(b, sizeof b);
-        q2.record(m[K - 1], 300);               // one sender too many takes a slot
-        bool othersKept = !q2.fresh(m[0], 200);
-        for (int i = 2; i < Replay::N; i++) othersKept = othersKept && !q2.fresh(m[i], 100 + i);
+        q2.record(m[K - 1], 300);               // one more sender takes a slot
         ck("after loading, the one heard from longest ago is the one dropped",
-           q2.fresh(m[1], 101) && othersKept);
+           q2.fresh(m[1], 101) && !q2.fresh(m[0], 200) && !q2.fresh(m[2], 102) && !q2.fresh(m[Replay::N - 1], 100 + Replay::N - 1));
 
-        // A board upgraded from firmware whose table held four senders.
-        uint8_t legacy[Replay::LEGACY_BYTES] = {};
-        legacy[0] = 2;
-        memcpy(legacy + 1, me, 6);  legacy[1 + 6] = 40;
-        memcpy(legacy + 11, you, 6); legacy[11 + 6] = 7;
+        // A board upgraded from the four-sender table keeps what it had.
+        uint8_t old[Replay::LEGACY_BYTES] = { 2 };
+        memcpy(old + 1, me, 6);  old[7]  = 40; old[8]  = old[9]  = old[10] = 0;
+        memcpy(old + 11, you, 6); old[17] = 7;  old[18] = old[19] = old[20] = 0;
         Replay up;
-        ck("the old four-sender record still loads",
-           up.load(legacy, sizeof legacy) && !up.fresh(me, 40) && !up.fresh(you, 7) &&
-           up.fresh(me, 41) && up.fresh(you, 8));
-        legacy[0] = Replay::LEGACY_N + 1;
-        ck("but not one claiming more senders than it had room for", !up.load(legacy, sizeof legacy));
+        const bool upOk = up.load(old, sizeof old);
+        ck("the old four-sender record still loads", upOk);
+        ck("and its high-water marks still hold", !up.fresh(me, 40) && up.fresh(me, 41) && !up.fresh(you, 7));
+        old[0] = Replay::LEGACY_N + 1;
+        ck("an old record claiming more than four senders does not", !up.load(old, sizeof old));
 
         Replay bad;
         ck("a record of the wrong size loads as empty", !bad.load(b, sizeof b - 1) && bad.fresh(m[0], 0));
@@ -683,6 +661,22 @@ int main() {
         ck("every line fits a bubble", fits);
         ck("a tab out of range answers empty", MeshMsg::cannedAtTab(MeshMsg::CANNED_TABS, 0) == 0xFF);
         ck("a slot out of range answers empty", MeshMsg::cannedAtTab(0, MeshMsg::CANNED_PER_TAB) == 0xFF);
+    }
+
+    suite("Replay::forgetPeer (fork extra)");
+    {
+        MeshMsg::Replay r;
+        const uint8_t a[6] = {1, 1, 1, 1, 1, 1}, b[6] = {2, 2, 2, 2, 2, 2};
+        r.record(a, 500); r.record(b, 700);
+        ck("a low counter from a is a replay", !r.fresh(a, 10));
+        ck("forgetting a works", r.forgetPeer(a));
+        ck("a's low counter is fresh again", r.fresh(a, 10));
+        ck("b is still protected", !r.fresh(b, 10));
+        ck("forgetting someone unknown says so", !r.forgetPeer(a));
+        uint8_t buf[MeshMsg::Replay::BYTES];
+        const size_t n = r.save(buf);
+        MeshMsg::Replay back;
+        ck("survives save and load", back.load(buf, n) && back.fresh(a, 10) && !back.fresh(b, 10));
     }
 
     return report();

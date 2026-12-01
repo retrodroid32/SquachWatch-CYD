@@ -41,9 +41,11 @@ bool isSet();
 // for a real answer. Any real set replaces the guess.
 bool trusted();
 bool guessed();
-#if defined(FREENOVE35_N)
+// Cold boots that started from the note since a real source last set the
+// clock: each one hides an unknown stretch with the power off. 0 once a real
+// time arrives. (The December look stops believing a guess after a week of
+// them; see december.cpp.)
 uint8_t guessBoots();
-#endif
 // From loop(): writes the note when it is due.
 void tick(uint32_t now);
 
@@ -93,7 +95,7 @@ void formatTime(char* out, size_t n, bool twelveHour, bool* pm = nullptr);
 // ---- the zone ---------------------------------------------------------
 uint8_t     zoneCount();
 const char* zoneName(uint8_t i);
-uint8_t     zoneStep(uint8_t i, int dir);   // previous/next display zone, west to east
+uint8_t     zoneStep(uint8_t i, int dir);   // the zone before (-1) or after (+1) i, west to east
 void        applyZone(uint8_t i);   // Settings calls this at boot and on change
 
 // ---- network time -----------------------------------------------------

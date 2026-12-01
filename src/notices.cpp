@@ -4,9 +4,6 @@
 #include "detection.h"
 #include "blackbox.h"
 #include "clock.h"
-#if defined(FREENOVE35_N)
-#include "december.h"
-#endif
 #include <Arduino.h>
 #include <string.h>
 #include <stdio.h>
@@ -147,24 +144,6 @@ const char* idleLine(const DetectionEngine& eng) {
     // The calendar first, since it only ever speaks on its day; then the
     // rest by dice.
     if (const char* c = calendarLine()) return c;
-#if defined(FREENOVE35_N)
-    // Seasonal banter shares the regular idle provider and its cadence.
-    // One greeting per local day, then an occasional rotating line.
-    if(December::active(millis())){
-        if(once(11)) return "Snow day. Still on watch.";
-        if(random(0,5)==0){
-            static const char* const winter[]={
-                "All I want for Christmas is a clear scan.",
-                "The snow's falling. My guard isn't.",
-                "Those lights are on watch duty too.",
-                "Warm hat. Cold toes. Radios ready.",
-                "Even Santa has to check his list.",
-                "Snowflakes don't need Bluetooth."
-            };
-            return winter[random(0,sizeof winter/sizeof winter[0])];
-        }
-    }
-#endif
     switch (random(0, 6)) {
         case 0: case 1: return loreLine(eng);
         case 2:         return nudgeLine(eng);

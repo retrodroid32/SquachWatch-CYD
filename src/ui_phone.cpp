@@ -157,12 +157,13 @@ void saveAndClose() {
     }
     s_done = true;
 }
-void deleteLast() { commitPending(); if (s_len) s_buf[--s_len] = '\0'; }
+void deleteLast() { commitPending(); if (s_len) s_buf[--s_len] = '\0'; Squachy::noteBackspace(); }
 // The name board's SHUFFLE: whatever was typed goes, and the curated name
 // steps to the next one. OK from here keeps it -- an empty board means
 // "the curated one", which is what the readout shows.
 void shuffleName() { commitPending(); s_len = 0; s_buf[0] = '\0'; Squachy::cycleNickname(); }
 void appendChar(char c) {
+    Squachy::noteTyped();
     commitPending();
     if (s_len < s_max) { s_buf[s_len++] = c; s_buf[s_len] = '\0'; }
 }
@@ -440,13 +441,31 @@ static void drawPinPad(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bo
         const char* lab = (i == 9) ? "DEL" : (i <= 8) ? KEY_D[i] : (i == 10) ? "0" : "";
         if (!lab[0]) continue;                       // * and # left blank
         bevel(t, kx, ky, KW, KH, Theme::TASKBAR, STEEL_LT, STEEL, STEEL_DK, STEEL_SH, false);
-        Theme::drawButtonLabel(t,kx,ky,KW,KH,lab,Theme::WHITE,Theme::TASKBAR);
+        t.setTextSize(2);
+        if (t.textWidth(lab) > KW - 6) t.setTextSize(1);
+        t.setTextColor(Theme::WHITE);
+        t.setCursor(kx + (KW - t.textWidth(lab)) / 2, ky + (KH - t.fontHeight()) / 2);
+        t.print(lab);
     }
 
     if (s_pinBack)
         Theme::drawButton(t, BX, s_backY, BW_(), BH, "[ BACK ]", false);
     else if (s_pinForgot)
         Theme::drawButton(t, BX, s_backY, BW_(), BH, armed ? "[ WIPE? ]" : "[ FORGOT ]", armed);
+}
+
+// A key from a real keyboard (the T-Deck's), on whichever board is up: the
+// same dispatch as a QWERTY release. The boards are upper-case, so letters
+// go up; the name board takes letters and space only, the PIN pad digits
+// only, and the message board whatever it draws.
+void uiPhoneKey(char c) {
+    if (c == '\r') c = Qwerty::OK;
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    if      (c == Qwerty::BKSP) deleteLast();
+    else if (c == Qwerty::OK)   saveAndClose();
+    else if (pin())             { if (c >= '0' && c <= '9') appendChar(c); }
+    else if (msg())             { if (c >= ' ' && c < 0x7F) appendChar(c); }
+    else                        { if ((c >= 'A' && c <= 'Z') || c == ' ') appendChar(c); }
 }
 
 void uiPhoneTouch(int x, int y, uint32_t now, PhoneTouch phase) {
@@ -495,6 +514,7 @@ void uiPhoneTouch(int x, int y, uint32_t now, PhoneTouch phase) {
         if (i == 9) {                                   // DEL
             commitPending();
             if (s_len) s_buf[--s_len] = '\0';
+            Squachy::noteBackspace();
             return;
         }
         if (i == 11) {                                  // OK
@@ -524,6 +544,7 @@ void uiPhoneTouch(int x, int y, uint32_t now, PhoneTouch phase) {
             // is what lets you type two letters off one key by waiting, and
             // two off different keys without waiting at all.
             if (s_len >= s_max) return;
+            Squachy::noteTyped();
             s_tapIx = 0;
             s_buf[s_len++] = letters[0];
             s_buf[s_len] = '\0';
@@ -655,8 +676,11 @@ void uiPhoneTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
             const bool lit = (s_armed == (int8_t)i);
             Theme::drawSteelKey(t, k.x, k.y, k.w, k.h, lit);
             const char* lab = keyLabel(k.ch);
-            Theme::drawButtonLabel(t,k.x,k.y,k.w,k.h,lab,
-                                   lit ? Theme::VAPOR_YELLOW : Theme::WHITE,STEEL);
+            t.setTextSize(2);
+            if (t.textWidth(lab) > k.w - 6) t.setTextSize(1);
+            t.setTextColor(lit ? Theme::VAPOR_YELLOW : Theme::WHITE);
+            t.setCursor(k.x + (k.w - t.textWidth(lab)) / 2, k.y + (k.h - t.fontHeight()) / 2);
+            t.print(lab);
         }
     } else {
         if (msg()) {
@@ -672,13 +696,16 @@ void uiPhoneTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
             const bool lit = (s_liveKey == i);
             bevel(t, kx, ky, KW, KH, lit ? Theme::PURPLE : Theme::TASKBAR,
                   STEEL_LT, STEEL, STEEL_DK, STEEL_SH, false);
-            Theme::drawButtonLabel(t,kx,ky+2,KW,19,KEY_D[i],Theme::WHITE,Theme::TASKBAR);
+            t.setTextSize(2);
+            t.setTextColor(Theme::WHITE);
+            t.setCursor(kx + (KW - t.textWidth(KEY_D[i])) / 2, ky + 5);
+            t.print(KEY_D[i]);
             const char* small = padLabel(i);
             if (small[0]) {
-                // Sub-labels remain bounded by the narrow 12px strip.
-                Theme::drawButtonLabel(t,kx,ky+KH-12,KW,12,small,
-                                      lit ? Theme::VAPOR_YELLOW : STEEL_LT,
-                                      lit ? Theme::PURPLE : Theme::TASKBAR);
+                t.setTextSize(1);
+                t.setTextColor(lit ? Theme::VAPOR_YELLOW : STEEL_LT);
+                t.setCursor(kx + (KW - t.textWidth(small)) / 2, ky + KH - 9);
+                t.print(small);
             }
         }
 
@@ -701,3 +728,11 @@ void uiPhoneTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
 }
 
 #endif // SQUACH_MESH
+
+// BACK's rectangle, when the screen shows BACK. Never the lock screen's
+// FORGOT / WIPE? in the same place: false there, so ESC never wipes.
+bool uiPhoneBackRect(int16_t& x, int16_t& y, int16_t& w, int16_t& h) {
+    if (pin() && !s_pinBack) return false;
+    x = BX; y = (int16_t)s_backY; w = (int16_t)BW_(); h = BH;
+    return s_backY > 0;
+}

@@ -3,6 +3,7 @@
 // are enabled explicitly by SQW_SD_DETAILED_DIAG; recovery remains active.
 #include "sd_recovery.h"
 #include "sd_card_backend.h"
+#if SQW_SD_RETAIN_CLASSIC
 #include <sd_diskio.h>
 #include <ff.h>
 #include <diskio.h>
@@ -11,17 +12,14 @@
 #include <esp_heap_caps.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
 #ifdef SQW_SD_DETAILED_DIAG
 #define SD_DIAG(...) Serial.printf(__VA_ARGS__)
 #else
 #define SD_DIAG(...) ((void)0)
 #endif
 namespace SdRecovery {
-#if defined(CYD) && !defined(AWOK) && !defined(CYD35) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(TWATCH_S3) && !defined(NM_CYD_C5)
-#define SQW_RETAIN_FAT 1
-#else
-#define SQW_RETAIN_FAT 0
-#endif
+#define SQW_RETAIN_FAT SQW_SD_RETAIN_CLASSIC
 bool capture(uint8_t& drive, void*& saved) {
 #if SQW_RETAIN_FAT
     if (saved) return true;

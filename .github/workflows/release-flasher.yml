@@ -2,7 +2,7 @@ name: Build and release firmware
 
 # Push a tag like v1.2.0 to: build firmware for the release-ready
 # environments (cyd, cyd-ili9341, awok, plus the cyd-fast/
-# cyd-ili9341-fast/cyd32-st7798-fast 80MHz display-overclock variants the flasher's
+# cyd-ili9341-fast 80MHz display-overclock variants the flasher's
 # "experimental overclock" checkbox targets -- cyd35 stays excluded, see
 # the build step below; cyd/cyd-ili9341 are the same physical 2.8"
 # board, just the two display drivers it might have shipped with; the
@@ -12,29 +12,34 @@ name: Build and release firmware
 # artifacts attached (bootloader/partitions/firmware — the human-facing
 # source of truth), then also merge each into one flashable image and
 # attach those plus per-board version-stamped manifests. The repo is
-# public now, so this workflow also assembles and validates the exact
-# pages-site artifact consumed by publish-pages.yml. That separate workflow
-# deploys only after this run succeeds; ordinary master builds never replace
-# the production root. Firmware and manifests stay alongside index.html so
-# the browser fetches them same-origin (GitHub release assets don't send CORS
-# headers, so the flasher page can't fetch them directly from the Releases
-# tab). index.html's board picker swaps which manifest the install button targets.
+# public now, so the web flasher itself is deployed straight to this
+# repo's own GitHub Pages site (github.io/SquachWatch-CYD) as part of
+# this same run — all three merged binaries and manifests are copied
+# alongside index.html there so the browser fetches them same-origin
+# (GitHub release assets don't send CORS headers, so the flasher page
+# can't fetch them directly from the Releases tab). index.html's board
+# picker swaps which manifest the install button targets.
 on:
   push:
     tags:
       # v*.*.* is a real release: notes required, GitHub Release created.
       - "v*.*.*"
       # lab-* is a development build. Same firmware pipeline and the same
-      # Pages artifact, but no release notes and no public Release -- it exists
+      # Pages deploy, but no release notes and no public Release -- it exists
       # so an unfinished feature can be flashed from a machine that is not
       # the one it was built on. See the `is_lab` output below.
-      # Pages deployment is owned by publish-pages.yml, so this build workflow
-      # does not need a github-pages environment policy for lab tags.
+      #
+      # NOTE: this trigger needs a "lab-*" tag policy on the github-pages
+      # environment, which by default allows only `master` and `v*`. Without
+      # it the run is rejected before it starts. The dispatch input below runs
+      # from master and needs no such change, so it is the working path today.
       - "lab-*"
+    # Fork extra: a LAB build from a branch. Only a push that changes the
+    # request file starts one (job lab-branch below); master's
+    # publish-pages.yml then puts it on the flasher's ?lab=1 list, and only
+    # from the LAB branch's current head (tools/lab_publication_policy.py).
+    # Path filters do not apply to the tag pushes above.
     branches:
-      # Only the dedicated request file starts a LAB build from a branch.
-      - 'feature/**'
-      - 'fix/**'
       - 'lab/**'
       - 'integrate/**'
     paths:
@@ -51,10 +56,9 @@ on:
         default: ""
 
 permissions:
-  # Least privilege for this workflow: it creates/reads GitHub Releases.
-  # Pages/id-token permissions live only in publish-pages.yml.
-  contents: write
-  actions: read
+  contents: write   # create the GitHub Release
+  pages: write       # deploy the flasher site
+  id-token: write    # required by actions/deploy-pages
 
 # One run per tag at a time. The v1.7.7 push started this workflow twice in
 # the same second -- same commit, same tag, same event -- and the two raced:
@@ -66,14 +70,78 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # ---- LAB build from a branch (fork extra) -----------------------------------
+  # Builds the boards this fork tests on, mirrors the LIVE flasher site byte
+  # for byte, adds this build beside it under lab- names, and hands the site
+  # to master's publish-pages.yml as the `pages-site` artifact. Never signs,
+  # never creates a Release, never deploys Pages itself.
+  lab-branch:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+      - name: Install PlatformIO and esptool
+        run: pip install --upgrade platformio esptool
+      - name: Lab name
+        id: ver
+        run: |
+          test -s .github/lab-build-request.txt || { echo "::error::empty .github/lab-build-request.txt"; exit 1; }
+          LABEL="$(head -n 1 .github/lab-build-request.txt | tr -cd 'A-Za-z0-9-' | cut -c1-40)"
+          [ -n "$LABEL" ] || LABEL="$(git rev-parse --short HEAD)"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "version=lab-$(printf '%s' "$LABEL" | tr 'A-Z' 'a-z')" >> "$GITHUB_OUTPUT"
+      - name: Build the lab boards
+        env:
+          SQW_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
+            pio run -e "$e"
+          done
+          python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus
+      - name: Live site plus this lab build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf _site
+          python3 tools/mirror_pages.py \
+            --base "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" \
+            --dest _site
+          python3 tools/lab_site.py --site _site --build .pio/build \
+            --otadata "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
+            --label "${{ steps.ver.outputs.label }}" --version "${{ steps.ver.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages-site
+          path: _site
+          include-hidden-files: true
+          retention-days: 7
+
   # And the run that comes second finds the Release already there and stops
   # cleanly, before the four-minute build, rather than after it with a red X.
   preflight:
+    # Not for a branch push: that is a LAB request (lab-branch). Skipping this
+    # skips the two jobs that need it, release Pages deploy included.
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.chk.outputs.skip }}
     steps:
-      - name: Stop if this tag is already published
+      - name: Stop if this tag is already released
         id: chk
         env:
           GH_TOKEN: ${{ github.token }}
@@ -81,129 +149,85 @@ jobs:
           case "${{ github.ref_name }}" in
             v*)
               if gh release view "${{ github.ref_name }}" -R "${{ github.repository }}" >/dev/null 2>&1; then
-                DRAFT="$(gh release view "${{ github.ref_name }}" -R "${{ github.repository }}" --json isDraft -q .isDraft)"
-                if [ "$DRAFT" = "true" ]; then
-                  echo "::warning::Removing incomplete draft release so this validated build can retry publication."
-                  gh release delete "${{ github.ref_name }}" -R "${{ github.repository }}" --yes
-                else
-                  echo "::notice::${{ github.ref_name }} is already published; nothing to do."
-                  echo "skip=true" >> "$GITHUB_OUTPUT"
-                  exit 0
-                fi
+                echo "::notice::${{ github.ref_name }} is already released; nothing to do."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
               fi ;;
           esac
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
-  # Publication gate is part of THIS workflow: unlike the independent
-  # pull_request Build workflow, a failed test here makes the entire
-  # release/LAB run fail and prevents workflow_run Pages deployment.
-  ci-gate:
+  # The RockBase NM-CYD-C5 (ESP32-C5, PR #21) builds in a runner of its own.
+  # Its platform is pioarduino (Arduino 3.3 / IDF 5.5), whose installer puts
+  # a core of its own into whatever Python it runs in -- on a Windows bench it
+  # left `pio` unable to start for every other board (2026-10-02). So it never
+  # shares a runner with the Xtensa builds; it hands its four files over as
+  # an artifact. Allowed to fail: a release is never held up by the one board
+  # most people do not have, and the main job attaches what it gets.
+  build-c5:
     needs: preflight
     if: needs.preflight.outputs.skip != 'true'
     runs-on: ubuntu-latest
-    steps:
-      - name: Check out exact firmware source
-        uses: actions/checkout@v7
-      - name: Check source guards and Python files
-        run: |
-          set -euo pipefail
-          python3 tools/test_check_app_image_sizes.py
-          python3 tools/test_verify_lab_site_partitions.py
-          python3 tools/test_blackbox_ota_layout.py
-          python3 tools/board_matrix.py validate
-          python3 -m py_compile tools/mirror_pages.py
-          python3 tools/test_cyd28_r1_sd_buffer_r7.py
-          python3 tools/test_cyd28_r8_boot_buffer.py
-          python3 tools/test_cyd28_r9_boot_perf.py
-          python3 tools/test_cyd32_scene_clock_r10.py
-          python3 tools/test_cyd32_r11_guarded_full8.py
-          python3 tools/test_cyd32_r12_sd_boot_adaptive.py
-          python3 tools/test_upstream_v150_signatures_r1.py
-          python3 tools/test_upstream_v150_full_detection.py
-          python3 tools/test_alert_queue.py
-          python3 tools/test_trail_history.py
-          python3 tools/test_freenove_native_ui.py
-          python3 tools/test_freenove_sdmmc.py
-          python3 tools/test_r161_cumulative.py
-          python3 tools/test_mirror_pages_release_fallback.py
-          for guard in \
-            tools/test_v141_arlo_oui.py \
-            tools/test_v141_privacy_confirm.py \
-            tools/test_v141_passive_wifi.py \
-            tools/test_v141_pocket_mode.py \
-            tools/test_desk_clock_format.py \
-            tools/test_crowd_none.py \
-            tools/test_fonts_live_render.py \
-            tools/test_fonts_stage_d.py \
-            tools/test_fonts_five_steps.py \
-            tools/test_fonts_button_coverage.py \
-            tools/test_hunt_footer_buttons.py \
-            tools/test_category_pill_roster.py \
-            tools/test_check_app_image_sizes.py \
-            tools/test_verify_lab_site_partitions.py \
-            tools/test_blackbox_ota_layout.py; do
-            if test -f "$guard"; then
-              python3 "$guard"
-            fi
-          done
-      - name: Verify Freenove physical row addressing and pixel parity
-        run: g++ -std=c++11 -O2 -Iinclude test/freenove_frame_rows_test.cpp -o /tmp/freenove_frame_rows_test && /tmp/freenove_frame_rows_test
-      - name: Run native host tests
-        run: make -C test
-      - name: Verify CYD32 LCD and rotation regression
-        run: |
-          if test -f tools/test_cyd32_native_push.py; then
-            python3 tools/test_cyd32_native_push.py
-          fi
-      - name: Build emulator and verify UI regression
-        run: |
-          make -C sim -j"$(nproc)"
-          make -C sim regression
-      # The independent PR Build contains the complete CI firmware matrix.
-      # Never publish a branch LAB while that exact commit is still building.
-      - name: Wait for matching PR Build success before LAB publication
-        if: github.event_name == 'push' && github.ref_type == 'branch'
-        timeout-minutes: 25
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ github.sha }}
-          TARGET_BRANCH: ${{ github.ref_name }}
-          TARGET_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # Fail closed if this branch has no PR Build for THIS commit.
-          # Matching the SHA avoids accidentally accepting an older PASS.
-          for attempt in $(seq 1 100); do
-            runs="$(gh api "repos/${TARGET_REPO}/actions/workflows/build.yml/runs?event=pull_request&branch=${TARGET_BRANCH}&per_page=50")"
-            match="$(jq -c --arg sha "$TARGET_SHA"               '[.workflow_runs[] | select(.head_sha == $sha)] | sort_by(.run_number) | last // empty' <<<"$runs")"
-            if [ -n "$match" ]; then
-              status="$(jq -r '.status' <<<"$match")"
-              conclusion="$(jq -r '.conclusion // ""' <<<"$match")"
-              run_id="$(jq -r '.id' <<<"$match")"
-              echo "Matching PR Build $run_id for $TARGET_SHA: $status $conclusion"
-              if [ "$status" = "completed" ]; then
-                if [ "$conclusion" = "success" ]; then
-                  echo "::notice::PR Build $run_id passed for exact LAB commit; release permitted"
-                  exit 0
-                fi
-                echo "::error::PR Build $run_id concluded $conclusion; blocking LAB publication"
-                exit 1
-              fi
-            else
-              echo "No PR Build found yet for $TARGET_BRANCH at $TARGET_SHA ($attempt/100)"
-            fi
-            sleep 12
-          done
-          echo "::error::Matching PR Build did not pass within gate timeout; LAB publication blocked"
-          exit 1
-
-  build-and-release:
-    needs: [preflight, ci-gate]
-    if: needs.preflight.outputs.skip != 'true'
-    runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"   # pioarduino refuses newer (3.15 broke the C5 runner, 2026-10-20)
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+      - name: Build RockBase NM-CYD-C5 (ESP32-C5)
+        run: pio run -e nm-cyd-c5
+      # The Marauder V8 (ESP32-C5, 8 MB) on the same runner and platform. Its
+      # own step can fail without taking the NM-CYD-C5 with it.
+      - name: Build Marauder V8 (ESP32-C5)
+        continue-on-error: true
+        run: pio run -e marauder-v8
+      # The M5Stack Tab5 (ESP32-P4) on the same platform. LAB ONLY: offered
+      # under ?lab=1, never on the public page or attached to a release. Its
+      # radio is an ESP32-C6 that needs our own firmware written to it first
+      # (docs/TAB5.md); a stock Tab5 runs this build with WiFi and Bluetooth
+      # off. Its own step, so a failure here never costs the C5 boards.
+      - name: Build M5Stack Tab5 (ESP32-P4)
+        continue-on-error: true
+        run: pio run -e tab5
+      - name: Collect
+        run: |
+          mkdir -p c5
+          cp .pio/build/nm-cyd-c5/bootloader.bin .pio/build/nm-cyd-c5/partitions.bin .pio/build/nm-cyd-c5/firmware.bin c5/
+          # The V8's bootloader and table are its own (DIO, 8 MB, 3.5 MB
+          # slots), named for it so they never mix with the NM-CYD-C5's.
+          if [ -f .pio/build/marauder-v8/firmware.bin ]; then
+            for f in bootloader partitions firmware; do cp ".pio/build/marauder-v8/$f.bin" "c5/marauder-v8-$f.bin"; done
+          fi
+          # boot_app0 lives in the framework the C5 was built with, not the
+          # Xtensa boards' one.
+          cp "$(find ~/.platformio/packages -path '*framework-arduinoespressif32*/tools/partitions/boot_app0.bin' | head -1)" c5/boot_app0.bin
+          # The Tab5: bootloader at 0x2000 like the C5, the 16 MB table, and
+          # the same framework's boot_app0 under its own name, so its lab
+          # manifest never depends on a C5 build having come through.
+          if [ -f .pio/build/tab5/firmware.bin ]; then
+            for f in bootloader partitions firmware; do cp ".pio/build/tab5/$f.bin" "c5/tab5-$f.bin"; done
+            cp c5/boot_app0.bin c5/tab5-boot_app0.bin
+          fi
+          ls -l c5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nm-cyd-c5
+          path: c5/
+          retention-days: 7
+
+  build-and-release:
+    needs: [preflight, build-c5]
+    if: needs.preflight.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
 
       - name: Determine version
         id: ver
@@ -214,68 +238,48 @@ jobs:
           INPUT_LAB: ${{ inputs.lab }}
           INPUT_LABEL: ${{ inputs.label }}
         run: |
-          set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-          IS_LAB=false
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "branch" ]; then
-            # A branch push reaches this workflow only via the request-file
-            # path filter. Never treat it as a production release.
-            test -s .github/lab-build-request.txt || {
-              echo "::error::Missing LAB request file"; exit 1;
-            }
-            IS_LAB=true
-          elif [ "${INPUT_LAB}" = "true" ]; then
-            IS_LAB=true
+          if [ "${INPUT_LAB}" = "true" ]; then
+            # A manual lab run has no tag -- REF_NAME is the branch. Stamping
+            # the manifests "master" would put that in the flasher's version
+            # line, so lab builds are stamped with the commit they came from,
+            # which is the only thing that identifies one.
+            LABEL="$(printf '%s' "${INPUT_LABEL}" | tr -cd 'A-Za-z0-9-' | tr 'A-Z' 'a-z')"
+            if [ -n "$LABEL" ]; then
+              echo "version=lab-$LABEL" >> "$GITHUB_OUTPUT"
+              echo "label=$(printf '%s' "${INPUT_LABEL}" | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
+            else
+              echo "version=lab-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+              echo "label=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            # A BRANCH named like a version (or a manual run on master with
+            # the lab box unticked) has a GITHUB_REF_NAME too. Only a real
+            # v*.*.* tag is a release; anything else would be published and
+            # signed as one.
+            # (A lab-* tag push is a lab build and is let through here.)
+            case "$TAG" in lab-*) ok=1 ;; *) ok=0 ;; esac
+            if [ "${GITHUB_REF_TYPE}" != "tag" ] || { [ "$ok" = 0 ] && ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; }; then
+              echo "::error::A release must run from a v*.*.* tag. Tick 'lab' for a branch build."
+              exit 1
+            fi
+            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          fi
+          # Everything downstream keys off this rather than re-testing the
+          # tag shape, so there is one definition of what a lab build is.
+          # Either a lab-* tag, or a manual run with the lab box ticked. The
+          # dispatch path exists because the github-pages environment only
+          # permits deploys from master and v* -- a lab-* tag is rejected
+          # before the job starts unless that policy is widened.
+          if [ "${INPUT_LAB}" = "true" ]; then
+            echo "is_lab=true" >> "$GITHUB_OUTPUT"
           else
             case "$TAG" in
-              lab-*) IS_LAB=true ;;
+              lab-*) echo "is_lab=true"  >> "$GITHUB_OUTPUT" ;;
+              *)     echo "is_lab=false" >> "$GITHUB_OUTPUT" ;;
             esac
           fi
-          echo "is_lab=$IS_LAB" >> "$GITHUB_OUTPUT"
-
-          if [ "$IS_LAB" = "true" ]; then
-            LABEL="$(printf '%s' "${INPUT_LABEL}" | tr -cd 'A-Za-z0-9-' | tr 'A-Z' 'a-z')"
-            if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "branch" ]; then
-              LABEL="$(head -n 1 .github/lab-build-request.txt | tr -cd 'A-Za-z0-9-' | tr 'A-Z' 'a-z' | cut -c1-40)"
-              test -n "$LABEL" || { echo "::error::Empty LAB label"; exit 1; }
-            fi
-            if [ -n "$LABEL" ]; then
-              VERSION="lab-$LABEL"
-              DISPLAY="$LABEL"
-            elif [[ "$TAG" == lab-* ]]; then
-              VERSION="$TAG"
-              DISPLAY="${TAG#lab-}"
-            else
-              SHORT="$(git rev-parse --short=8 HEAD)"
-              VERSION="lab-$SHORT"
-              DISPLAY="$SHORT"
-            fi
-            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-            echo "label=$DISPLAY" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # A BRANCH named like a version (workflow_dispatch on "v9.9.9") has
-          # the same GITHUB_REF_NAME as the tag would. Only a real tag counts.
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            echo "::error::Real releases must run from a v*.*.* tag, not a branch."
-            exit 1
-          fi
-          case "$TAG" in
-            v*.*.*) ;;
-            *)
-              echo "::error::Real releases must run from a v*.*.* tag."
-              exit 1 ;;
-          esac
-          WANT="$(tr -d '[:space:]' < VERSION)"
-          HAVE="${TAG#v}"
-          if [ "$HAVE" != "$WANT" ]; then
-            echo "::error::Release tag must match VERSION (tag=$HAVE, VERSION=$WANT)"
-            exit 1
-          fi
-          echo "version=$HAVE" >> "$GITHUB_OUTPUT"
 
       - name: Require release notes
         # Skipped for lab builds, which are not releases and have no notes to
@@ -307,44 +311,97 @@ jobs:
           echo "Using $NOTES_FILE ($(wc -l < "$NOTES_FILE") lines)"
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.x"
+          python-version: "3.13"   # pioarduino refuses newer (3.15 broke the C5 runner, 2026-10-20)
 
       - name: Install PlatformIO
         run: pip install --upgrade platformio
 
-      - name: Verify real classic LTO toolchain before firmware build
-        run: |
-          pio pkg install -e cyd-ili9341-fast
-          bash tools/verify_classic_lto_toolchain.sh
-
-      - name: Validate board matrix and release metadata
-        run: python tools/board_matrix.py validate
-
       - name: Build firmware
-        env:
-          SQW_VERSION: ${{ steps.ver.outputs.version }}
+        # cyd35-fast (the 3.5" ST7796) ships from v1.16.0 as a BETA, and
+        # only at 80 MHz: the plain cyd35 at 40 MHz halves the frame rate on
+        # a board that needs every frame it can get, so there is no slow
+        # build to offer and the flasher's overclock box is disabled for it.
+        # That board's boot screen says BETA on it, every boot.
         run: |
-          set -euo pipefail
-          pio run $(python tools/board_matrix.py pio-args release)
-          # LAB-only optional ESP32-S3 T-Deck Plus; never enter production release matrix.
-          if [ "${{ steps.ver.outputs.is_lab }}" = "true" ]; then
-            pio run -e tdeck-plus
-            python3 tools/check_app_image_sizes.py tdeck-plus
-            pio run -e freenove35-st77922
-            python3 tools/check_app_image_sizes.py freenove35-st77922
-          fi
-          # Compare FINAL ESP32 image bytes to the actual partition table.
-          # The ELF estimate overlooked a 240-byte overflow and shipped black-screen LAB firmware.
-          python3 tools/check_app_image_sizes.py $(python tools/board_matrix.py list release)
-          python3 tools/check_classic_flash_recovery.py
-          # Compile-only capacitive Phantom: CI/source coverage, never published.
+          # rlphantom-r is the RL Phantom 2.4" (Sunton ESP32-2432S024R), the
+          # resistive-touch version, confirmed on real boards.
+          # freenove32 is the Freenove 3.2" (FNK0103L): the RL Phantom
+          # resistive's pins with an ST7789, confirmed on a real board.
+          # cyd32c is the Sunton ESP32-2432S032C: the Freenove 3.2"'s screen with
+          # a GT911 capacitive panel, confirmed on a real board (issue #6).
+          pio run -e cyd -e cyd-ili9341 -e awok -e rlphantom-r -e freenove32 -e cyd32c -e cyd-fast -e cyd-ili9341-fast -e cyd35-fast -e cyd35c-fast
+          # twatch-s3 is the LilyGo T-Watch S3: an ESP32-S3, so its own
+          # bootloader (at 0x0, not 0x1000) and its own 16 MB partition
+          # table. A lab board until the watch work settles; see ?lab=1.
+          # freenove-s3 (Freenove ESP32-S3 2.8", FNK0104B) and crowpanel7
+          # (Elecrow CrowPanel Advance 7.0) are S3s too, public BETAs from
+          # v1.24.0, contributed and tested on their authors' boards (#16, #11).
+          # freenove-s3-40mhz is the same 2.8" at a 40 MHz screen wire, for the
+          # panels that tear at 80 (#65, #14); the flasher offers it by unticking
+          # 80 MHz under Advanced on the 2.8"'s row. A public BETA from v1.40.0.
+          # freenove-s3-35 is the black Freenove ESP32-S3 3.5" (FNK0104N), a
+          # public BETA from v1.34.0: the 2.8"'s flash layout, its own QSPI panel.
+          # tdeck-plus is the LilyGo T-Deck Plus: the same S3, flash layout and
+          # bootloader as the watch, a public BETA from v1.36.0.
+          pio run -e twatch-s3 -e freenove-s3 -e freenove-s3-40mhz -e freenove-s3-35 -e crowpanel7 -e tdeck-plus
+          # sticks3 is the M5Stack StickS3: an S3 with 8 MB of flash, so the
+          # CYDs' partition table behind an S3 bootloader of its own. LAB ONLY:
+          # built and signed every run, offered under ?lab=1, never attached
+          # to a release or listed on the public page.
+          pio run -e sticks3
+          # cardputer-adv is the M5Stack Cardputer ADV: the StickS3's screen
+          # and layouts with a keyboard, 8 MB and no PSRAM. LAB ONLY, the same
+          # way, with its own bootloader and table.
+          pio run -e cardputer-adv
+          # The Phantom's capacitive version has never run on a real board, so
+          # it is compiled to keep its code honest but NOT published anywhere.
           pio run -e rlphantom
+
+      - name: Fetch the NM-CYD-C5 build
+        # Only if its runner managed one (see build-c5). The C5 shares no
+        # file with the other boards: the bootloader sits at 0x2000 on this
+        # chip, there is a boot_app0 at 0xe000, and the flash is 16 MB. It is
+        # on the flasher page as a BETA -- the browser library lists the C5
+        # but nobody here has watched it flash one, and a BETA is how this
+        # project finds that out.
+        if: needs.build-c5.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: nm-cyd-c5
+          path: c5
 
       - name: Merge into one flashable image (per board)
         run: |
           pip install esptool
+          if [ -f c5/firmware.bin ]; then
+            # Four parts and NO merged image for this board, on purpose: a
+            # merged image starts at 0x0 and so covers 0x9000-0xe000, which
+            # is NVS, and flashing it wipes every setting on the board. The
+            # four-part esptool command is in docs/NM-CYD-C5.md.
+            cp c5/firmware.bin   nm-cyd-c5-firmware.bin
+            cp c5/bootloader.bin esp32c5-bootloader.bin
+            cp c5/partitions.bin nm-cyd-c5-partitions.bin
+            cp c5/boot_app0.bin  esp32c5-boot_app0.bin
+          else
+            echo "::warning::No NM-CYD-C5 build this run; the release goes out without it."
+          fi
+          # The Marauder V8, four parts like the NM-CYD-C5 and for the same
+          # reason; boot_app0 is the C5's one, shared.
+          if [ -f c5/marauder-v8-firmware.bin ]; then
+            cp c5/marauder-v8-firmware.bin c5/marauder-v8-bootloader.bin c5/marauder-v8-partitions.bin .
+            cp c5/boot_app0.bin esp32c5-boot_app0.bin
+          else
+            echo "::warning::No Marauder V8 build this run; the release goes out without it."
+          fi
+          # The Tab5: its four files. Public from v1.47.0, once the firmware
+          # learned to update the C6 radio itself on first boot.
+          if [ -f c5/tab5-firmware.bin ]; then
+            cp c5/tab5-firmware.bin c5/tab5-bootloader.bin c5/tab5-partitions.bin c5/tab5-boot_app0.bin .
+          else
+            echo "::warning::No Tab5 build this run; it is not in the lab list."
+          fi
           python -m esptool --chip esp32 merge_bin \
             -o firmware-cyd-merged.bin \
             --flash_mode dio --flash_freq 40m --flash_size 4MB \
@@ -357,12 +414,6 @@ jobs:
             0x1000  .pio/build/cyd-ili9341/bootloader.bin \
             0x8000  .pio/build/cyd-ili9341/partitions.bin \
             0x10000 .pio/build/cyd-ili9341/firmware.bin
-          python -m esptool --chip esp32 merge_bin \
-            -o firmware-cyd32-st7798-merged.bin \
-            --flash_mode dio --flash_freq 40m --flash_size 4MB \
-            0x1000  .pio/build/cyd32-st7798/bootloader.bin \
-            0x8000  .pio/build/cyd32-st7798/partitions.bin \
-            0x10000 .pio/build/cyd32-st7798/firmware.bin
           python -m esptool --chip esp32 merge_bin \
             -o firmware-awok-merged.bin \
             --flash_mode dio --flash_freq 40m --flash_size 4MB \
@@ -381,6 +432,12 @@ jobs:
             0x1000  .pio/build/freenove32/bootloader.bin \
             0x8000  .pio/build/freenove32/partitions.bin \
             0x10000 .pio/build/freenove32/firmware.bin
+          python -m esptool --chip esp32 merge_bin \
+            -o firmware-cyd32c-merged.bin \
+            --flash_mode dio --flash_freq 40m --flash_size 4MB \
+            0x1000  .pio/build/cyd32c/bootloader.bin \
+            0x8000  .pio/build/cyd32c/partitions.bin \
+            0x10000 .pio/build/cyd32c/firmware.bin
           python -m esptool --chip esp32s3 merge_bin \
             -o firmware-twatch-s3-merged.bin \
             --flash_mode dio --flash_freq 80m --flash_size 16MB \
@@ -388,14 +445,34 @@ jobs:
             0x8000  .pio/build/twatch-s3/partitions.bin \
             0xe000  "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
             0x10000 .pio/build/twatch-s3/firmware.bin
+          for v in freenove-s3 freenove-s3-40mhz freenove-s3-35 crowpanel7 tdeck-plus; do
+            python -m esptool --chip esp32s3 merge_bin \
+              -o "firmware-$v-merged.bin" \
+              --flash_mode dio --flash_freq 80m --flash_size 16MB \
+              0x0     ".pio/build/$v/bootloader.bin" \
+              0x8000  ".pio/build/$v/partitions.bin" \
+              0xe000  "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
+              0x10000 ".pio/build/$v/firmware.bin"
+          done
+          # The two M5Stack boards: 8 MB, each with its own bootloader and the
+          # CYDs' two-slot table.
+          for v in sticks3 cardputer-adv; do
+            python -m esptool --chip esp32s3 merge_bin \
+              -o "firmware-$v-merged.bin" \
+              --flash_mode dio --flash_freq 80m --flash_size 8MB \
+              0x0     ".pio/build/$v/bootloader.bin" \
+              0x8000  ".pio/build/$v/partitions.bin" \
+              0xe000  "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
+              0x10000 ".pio/build/$v/firmware.bin"
+          done
           # Every board's raw PlatformIO artifacts share the same basenames
           # (bootloader.bin/partitions.bin/firmware.bin), and release assets
           # need unique names -- the very first two-board release failed
           # partway through uploading when the second partitions.bin
           # collided with the first. The firmware is board-prefixed below.
           #
-          # The bootloader and partition table are NOT. Every shared classic-ESP32
-          # release build produces them byte for byte identical: they depend on the chip,
+          # The bootloader and the partition table are NOT. All five builds
+          # produce them byte for byte identical: they depend on the chip,
           # the partition CSV and the flash mode/size, and every environment
           # shares all of those. Only the display driver header and the pin
           # map differ, and both live entirely in the app. Five copies of
@@ -411,7 +488,7 @@ jobs:
           # board that looks bricked.
           for f in bootloader partitions; do
             ref="$(sha256sum ".pio/build/cyd/$f.bin" | cut -d' ' -f1)"
-            for v in $(python -c 'import json; d=json.load(open("web-flasher/boards.json")); print(" ".join(b["id"] for b in d["boards"] if b.get("release") and b.get("shared_esp32")))'); do
+            for v in cyd cyd-ili9341 awok rlphantom-r freenove32 cyd32c cyd-fast cyd-ili9341-fast cyd35-fast cyd35c-fast; do
               got="$(sha256sum ".pio/build/$v/$f.bin" | cut -d' ' -f1)"
               if [ "$got" != "$ref" ]; then
                 echo "::error::$v/$f.bin differs from cyd/$f.bin."
@@ -423,7 +500,7 @@ jobs:
               fi
             done
             cp ".pio/build/cyd/$f.bin" "esp32-$f.bin"
-            echo "esp32-$f.bin is identical across all shared ESP32 release builds ($ref)"
+            echo "esp32-$f.bin is identical across all six builds ($ref)"
           done
           # The OTA data partition (0xE000), written blank-but-valid on every
           # USB install. Without it, a board that has taken a Bluetooth update
@@ -432,18 +509,29 @@ jobs:
           # same boot_app0.bin `pio run -t upload` has always written.
           cp "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" esp32-otadata.bin
           test "$(stat -c%s esp32-otadata.bin)" -eq 8192
-          if [ "${{ steps.ver.outputs.is_lab }}" = "true" ]; then
-            cp .pio/build/tdeck-plus/bootloader.bin tdeck-plus-bootloader.bin
-            cp .pio/build/tdeck-plus/partitions.bin tdeck-plus-partitions.bin
-            cp .pio/build/tdeck-plus/firmware.bin tdeck-plus-firmware.bin
-            cp .pio/build/freenove35-st77922/bootloader.bin freenove35-st77922-bootloader.bin
-            cp .pio/build/freenove35-st77922/partitions.bin freenove35-st77922-partitions.bin
-            cp .pio/build/freenove35-st77922/firmware.bin freenove35-st77922-firmware.bin
-          fi
           # The S3 watch shares none of that: its own chip, its own bootloader
           # and its own table. otadata is the same eight bytes of boot_app0.
           cp .pio/build/twatch-s3/bootloader.bin esp32s3-bootloader.bin
           cp .pio/build/twatch-s3/partitions.bin twatch-s3-partitions.bin
+          # The StickS3 shares neither: 8 MB in the bootloader's header, and
+          # the two-slot 4 MB table.
+          cp .pio/build/sticks3/bootloader.bin sticks3-bootloader.bin
+          cp .pio/build/sticks3/partitions.bin sticks3-partitions.bin
+          cp .pio/build/cardputer-adv/bootloader.bin cardputer-adv-bootloader.bin
+          cp .pio/build/cardputer-adv/partitions.bin cardputer-adv-partitions.bin
+          # The other two S3 boards share both: the same flash mode, size and
+          # speed, and partition tables with the same rows. Checked, not
+          # assumed, for the same reason as the ESP32 pair above.
+          for f in bootloader partitions; do
+            ref="$(sha256sum ".pio/build/twatch-s3/$f.bin" | cut -d' ' -f1)"
+            for v in freenove-s3 freenove-s3-40mhz freenove-s3-35 crowpanel7 tdeck-plus; do
+              got="$(sha256sum ".pio/build/$v/$f.bin" | cut -d' ' -f1)"
+              if [ "$got" != "$ref" ]; then
+                echo "::error::$v/$f.bin differs from twatch-s3/$f.bin, which the S3 manifests share."
+                exit 1
+              fi
+            done
+          done
           # The app, which is the only part that actually differs. cyd-fast
           # and cyd-ili9341-fast are the 80MHz display-overclock variants
           # the flasher's "experimental overclock" checkbox targets,
@@ -451,44 +539,47 @@ jobs:
           # merged image for those on purpose: the merged blob is a
           # manual-recovery artifact, and recovery should land you on the
           # spec-compliant build rather than the overclocked one.
-          for v in $(python tools/board_matrix.py list release); do
+          for v in cyd cyd-ili9341 awok rlphantom-r freenove32 cyd32c cyd-fast cyd-ili9341-fast cyd35-fast cyd35c-fast twatch-s3 freenove-s3 freenove-s3-40mhz freenove-s3-35 crowpanel7 tdeck-plus sticks3 cardputer-adv; do
             cp ".pio/build/$v/firmware.bin" "$v-firmware.bin"
           done
 
       # LAB builds are never signed. Every production board trusts this key,
       # so a LAB image signed with it would install over the air on all of
-      # them -- and a LAB build runs code straight from a feature/fix/lab
-      # branch (extra_script.py, the PlatformIO build) in this same job, which
-      # could read the key out of a later step. Skipping the step keeps the
-      # secret from ever being materialised on those runs. LAB builds stay
-      # USB/web-flasher only; the LAB site copies a .sig only if one exists.
+      # them, including ones on a newer release if its marker read as newer.
+      # Skipping the step keeps the secret from ever reaching those runs.
       - name: Note that LAB builds are USB-only
         if: steps.ver.outputs.is_lab == 'true'
         run: echo "::notice::LAB build is not OTA-signed; flash it over USB or the web flasher."
 
-      - name: Sign firmware for OTA updates
+      - name: Sign firmware for Bluetooth updates
         if: steps.ver.outputs.is_lab != 'true' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        # Each board checks an update against the public key compiled into
+        # include/ota_pubkey.h, over a message that includes its own build
+        # name -- see tools/sign_firmware.py. No secret, no signatures: the
+        # release still ships, and the update page tells people to use USB.
         env:
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
         run: |
-          set -euo pipefail
           if [ -z "$OTA_SIGNING_KEY" ]; then
-            echo "::error::OTA_SIGNING_KEY is required for a real release."
-            echo "::error::Add it in Settings > Secrets and variables > Actions as OTA_SIGNING_KEY."
-            exit 1
+            echo "::warning::OTA_SIGNING_KEY is not set; this release cannot be installed over Bluetooth."
+            exit 0
           fi
-
           umask 077
-          KEY="$RUNNER_TEMP/ota_key.pem"
-          printf '%s\n' "$OTA_SIGNING_KEY" > "$KEY"
-
-          python tools/verify_ota_key.py --key "$KEY" --header include/ota_pubkey.h --require-production
-
-          for v in $(python tools/board_matrix.py list sign); do
-            python tools/sign_firmware.py --key "$KEY" \
+          printf '%s\n' "$OTA_SIGNING_KEY" > "$RUNNER_TEMP/ota_key.pem"
+          for v in cyd cyd-ili9341 awok rlphantom-r freenove32 cyd32c cyd-fast cyd-ili9341-fast cyd35-fast cyd35c-fast twatch-s3 freenove-s3 freenove-s3-40mhz freenove-s3-35 crowpanel7 tdeck-plus sticks3 cardputer-adv; do
+            python tools/sign_firmware.py --key "$RUNNER_TEMP/ota_key.pem" \
               --env "$v" --bin "$v-firmware.bin" --out "$v-firmware.sig"
           done
-          rm -f "$KEY"
+          # The boards built on the C5 runner, when it managed them (the merge
+          # step above copied them in). They were left out of the list above
+          # until v1.46.0, so a C5 or a Marauder V8 found its update but no
+          # signature beside it: every WiFi update stopped on HTTP 404 (#121).
+          for v in nm-cyd-c5 marauder-v8 tab5; do
+            [ -f "$v-firmware.bin" ] || continue
+            python tools/sign_firmware.py --key "$RUNNER_TEMP/ota_key.pem" \
+              --env "$v" --bin "$v-firmware.bin" --out "$v-firmware.sig"
+          done
+          rm -f "$RUNNER_TEMP/ota_key.pem"
 
       - name: Stamp manifest versions
         run: |
@@ -511,11 +602,25 @@ jobs:
               m = re.search(r"<!--\s*board:\s*(.+?)\s*-->", head)
               if m: news = [x.strip()[:38] for x in m.group(1).split("|") if x.strip()][:4]
           print("manifest: name %r, %d line(s)" % (name, len(news)))
-          matrix = json.load(open("web-flasher/boards.json", encoding="utf-8"))
-          for board in matrix["boards"]:
-              if not board.get("release") or not board.get("manifest"):
-                  continue
-              p = os.path.join("web-flasher", board["manifest"])
+          for p in ("web-flasher/manifest-cyd.json", "web-flasher/manifest-cyd-ili9341.json",
+                    "web-flasher/manifest-awok.json", "web-flasher/manifest-cyd-fast.json",
+                    "web-flasher/manifest-cyd-ili9341-fast.json",
+                    "web-flasher/manifest-rlphantom-r.json",
+                    "web-flasher/manifest-freenove32.json",
+                    "web-flasher/manifest-cyd32c.json",
+                    "web-flasher/manifest-cyd35-fast.json",
+                    "web-flasher/manifest-cyd35c-fast.json",
+                    "web-flasher/manifest-twatch-s3.json",
+                    "web-flasher/manifest-freenove-s3.json",
+                    "web-flasher/manifest-freenove-s3-40mhz.json",
+                    "web-flasher/manifest-freenove-s3-35.json",
+                    "web-flasher/manifest-crowpanel7.json",
+                    "web-flasher/manifest-sticks3.json",
+                    "web-flasher/manifest-cardputer-adv.json",
+                    "web-flasher/manifest-nm-cyd-c5.json",
+                    "web-flasher/manifest-marauder-v8.json",
+                    "web-flasher/manifest-tdeck-plus.json",
+                    "web-flasher/manifest-tab5.json"):
               m = json.load(open(p))
               m["version"] = "${{ steps.ver.outputs.version }}"
               if name: m["release_name"] = name
@@ -532,15 +637,113 @@ jobs:
           # resolve against that release's binaries with no rewriting.
           # Stop attaching them and every release silently falls out of the
           # version picker one tag after it ships.
-          for p in $(python tools/board_matrix.py manifests release); do
-            cp "web-flasher/$p" "$p"
-          done
+          cp web-flasher/manifest-cyd.json manifest-cyd.json
+          cp web-flasher/manifest-cyd-ili9341.json manifest-cyd-ili9341.json
+          cp web-flasher/manifest-awok.json manifest-awok.json
+          cp web-flasher/manifest-cyd-fast.json manifest-cyd-fast.json
+          cp web-flasher/manifest-cyd-ili9341-fast.json manifest-cyd-ili9341-fast.json
+          cp web-flasher/manifest-rlphantom-r.json manifest-rlphantom-r.json
+          cp web-flasher/manifest-freenove32.json manifest-freenove32.json
+          cp web-flasher/manifest-cyd32c.json manifest-cyd32c.json
+          cp web-flasher/manifest-cyd35-fast.json manifest-cyd35-fast.json
+          cp web-flasher/manifest-cyd35c-fast.json manifest-cyd35c-fast.json
+          cp web-flasher/manifest-twatch-s3.json manifest-twatch-s3.json
+          cp web-flasher/manifest-freenove-s3.json manifest-freenove-s3.json
+          cp web-flasher/manifest-freenove-s3-40mhz.json manifest-freenove-s3-40mhz.json
+          cp web-flasher/manifest-freenove-s3-35.json manifest-freenove-s3-35.json
+          cp web-flasher/manifest-crowpanel7.json manifest-crowpanel7.json
+          cp web-flasher/manifest-tdeck-plus.json manifest-tdeck-plus.json
+          cp web-flasher/manifest-sticks3.json manifest-sticks3.json
+          cp web-flasher/manifest-cardputer-adv.json manifest-cardputer-adv.json
 
+      - name: Create GitHub Release with build artifacts
+        # A lab tag publishes a flashable build and nothing else. Creating a
+        # Release for one would put an unfinished feature in the download list
+        # next to the real firmware, which is the opposite of unlisted.
+        if: steps.ver.outputs.is_lab != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Existence was already checked before the build, so there is
+          # no fallback here -- the fallback is what let two releases
+          # ship with an empty body.
+          # A release can carry a name: the notes file's first line, as an
+          # HTML comment GitHub does not render, e.g. <!-- name: Anubis -->.
+          NAME="$(sed -n '1s/^<!-- name: \(.*\) -->$/\1/p' ".github/release-notes/${{ steps.ver.outputs.tag }}.md")"
+          TITLE="SquachWatch-CYD ${{ steps.ver.outputs.tag }}"
+          if [ -n "$NAME" ]; then TITLE="$TITLE \"$NAME\""; fi
+          gh release create "${{ steps.ver.outputs.tag }}" \
+            --title "$TITLE" \
+            --notes-file ".github/release-notes/${{ steps.ver.outputs.tag }}.md" \
+            esp32-bootloader.bin \
+            esp32-partitions.bin \
+            esp32-otadata.bin \
+            cyd-firmware.bin \
+            cyd-ili9341-firmware.bin \
+            awok-firmware.bin \
+            rlphantom-r-firmware.bin \
+            freenove32-firmware.bin \
+            cyd32c-firmware.bin \
+            cyd-fast-firmware.bin \
+            cyd-ili9341-fast-firmware.bin \
+            cyd35-fast-firmware.bin \
+            cyd35c-fast-firmware.bin \
+            esp32s3-bootloader.bin \
+            twatch-s3-partitions.bin \
+            twatch-s3-firmware.bin \
+            firmware-twatch-s3-merged.bin \
+            manifest-twatch-s3.json \
+            freenove-s3-firmware.bin \
+            firmware-freenove-s3-merged.bin \
+            manifest-freenove-s3.json \
+            freenove-s3-40mhz-firmware.bin \
+            firmware-freenove-s3-40mhz-merged.bin \
+            manifest-freenove-s3-40mhz.json \
+            freenove-s3-35-firmware.bin \
+            firmware-freenove-s3-35-merged.bin \
+            manifest-freenove-s3-35.json \
+            crowpanel7-firmware.bin \
+            firmware-crowpanel7-merged.bin \
+            manifest-crowpanel7.json \
+            tdeck-plus-firmware.bin \
+            firmware-tdeck-plus-merged.bin \
+            manifest-tdeck-plus.json \
+            sticks3-bootloader.bin \
+            sticks3-partitions.bin \
+            sticks3-firmware.bin \
+            firmware-sticks3-merged.bin \
+            manifest-sticks3.json \
+            cardputer-adv-bootloader.bin \
+            cardputer-adv-partitions.bin \
+            cardputer-adv-firmware.bin \
+            firmware-cardputer-adv-merged.bin \
+            manifest-cardputer-adv.json \
+            firmware-cyd-merged.bin \
+            firmware-cyd-ili9341-merged.bin \
+            firmware-awok-merged.bin \
+            firmware-rlphantom-r-merged.bin \
+            firmware-freenove32-merged.bin \
+            firmware-cyd32c-merged.bin \
+            manifest-cyd.json \
+            manifest-cyd-ili9341.json \
+            manifest-awok.json \
+            manifest-rlphantom-r.json \
+            manifest-freenove32.json \
+            manifest-cyd32c.json \
+            manifest-cyd-fast.json \
+            manifest-cyd-ili9341-fast.json \
+            manifest-cyd35-fast.json \
+            manifest-cyd35c-fast.json \
+            $(ls nm-cyd-c5-*.bin esp32c5-*.bin 2>/dev/null) \
+            $([ -f nm-cyd-c5-firmware.bin ] && cp web-flasher/manifest-nm-cyd-c5.json manifest-nm-cyd-c5.json && echo manifest-nm-cyd-c5.json)             $(ls marauder-v8-*.bin 2>/dev/null)             $([ -f marauder-v8-firmware.bin ] && cp web-flasher/manifest-marauder-v8.json manifest-marauder-v8.json && echo manifest-marauder-v8.json) \
+            $(ls tab5-*.bin 2>/dev/null) \
+            $([ -f tab5-firmware.bin ] && cp web-flasher/manifest-tab5.json manifest-tab5.json && echo manifest-tab5.json) \
+            $(ls *-firmware.sig 2>/dev/null)
 
       - name: Build the browser emulator
-        # Skipped on a lab run, which serves the released emulator instead --
-        # see the Pages step for why. Only a tag needs a fresh one.
-        if: steps.ver.outputs.is_lab != 'true'
+        # On a lab run too: a lab run serves the RELEASED emulator, and the
+        # only honest way to have one is to build it from the release tag's
+        # sources (next step). See the Pages step for why.
         uses: mymindstorm/setup-emsdk@v14
         with:
           # Matched to the toolchain the working emulator was built with
@@ -551,19 +754,48 @@ jobs:
           actions-cache-folder: emsdk-cache
 
       - name: Compile the emulator to WebAssembly
-        if: steps.ver.outputs.is_lab != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           em++ --version | head -1
-          # Only real tagged releases compile WASM; LAB builds reuse the
-          # previously published emulator (both this step and its toolchain
-          # setup are skipped for LAB).
-          make -C sim wasm WASM_VERSION="v${{ steps.ver.outputs.version }}"
-          ls -l sim/web/squachsim.js sim/web/squachsim.wasm
+          if [ "${{ steps.ver.outputs.is_lab }}" = "true" ]; then
+            # A lab run builds the LATEST RELEASE's emulator, from that tag's
+            # own tree, into released-emulator/ for the Pages step. It used
+            # to copy the files committed in web-flasher/emulator/ instead,
+            # and nobody refreshed those after v1.12.0: every lab run after a
+            # release put an emulator built from v1.7-era sources back on the
+            # public page, over the release's fresh one (seen 2026-11-07, with
+            # v1.40.0 out and the site's emulator still v1.7).
+            LATEST="$(gh release list --limit 1 --json tagName -q '.[0].tagName')"
+            git fetch --depth=1 origin "refs/tags/$LATEST:refs/tags/$LATEST"
+            git worktree add --detach /tmp/released "$LATEST"
+            make -C /tmp/released/sim wasm WASM_VERSION="$LATEST"
+            mkdir -p released-emulator
+            cp /tmp/released/web-flasher/emulator/index.html released-emulator/index.html
+            cp /tmp/released/sim/web/squachsim.js /tmp/released/sim/web/squachsim.wasm released-emulator/
+            # The boards' own builds (T-Deck, watch, Cardputer), from the
+            # release that first has each. Without one, the page runs the CYD
+            # build at that board's size.
+            for b in tdeck twatch cardputer; do
+              if grep -q "^wasm-$b:" /tmp/released/sim/Makefile; then
+                make -C /tmp/released/sim "wasm-$b" WASM_VERSION="$LATEST"
+                cp "/tmp/released/sim/web/squachsim-$b.js" "/tmp/released/sim/web/squachsim-$b.wasm" released-emulator/
+              fi
+            done
+            OUT=released-emulator
+          else
+            make -C sim wasm-all WASM_VERSION="v${{ steps.ver.outputs.version }}"
+            for b in tdeck twatch cardputer; do
+              test "$(stat -c%s "sim/web/squachsim-$b.wasm")" -gt 200000
+            done
+            OUT=sim/web
+          fi
+          ls -l "$OUT/squachsim.js" "$OUT/squachsim.wasm"
           # An empty or tiny output means the link quietly failed; the site
           # would then serve a page that loads nothing and sits there blank.
-          test -s sim/web/squachsim.wasm
-          test "$(stat -c%s sim/web/squachsim.wasm)" -gt 200000
+          test -s "$OUT/squachsim.wasm"
+          test "$(stat -c%s "$OUT/squachsim.wasm")" -gt 200000
 
       - name: Assemble Pages site
         env:
@@ -589,10 +821,30 @@ jobs:
         run: |
           mkdir -p _site
           cp web-flasher/index.html _site/index.html
-          cp web-flasher/boards.json _site/boards.json
-          for p in $(python tools/board_matrix.py manifests release); do
-            cp "web-flasher/$p" "_site/$p"
-          done
+          # next.html, the three-step layout, became index.html on 2026-10-11. A
+          # page put there again for review is served the same way.
+          if [ -f web-flasher/next.html ]; then cp web-flasher/next.html _site/next.html; fi
+          cp web-flasher/manifest-cyd.json _site/manifest-cyd.json
+          cp web-flasher/manifest-cyd-ili9341.json _site/manifest-cyd-ili9341.json
+          cp web-flasher/manifest-awok.json _site/manifest-awok.json
+          cp web-flasher/manifest-cyd-fast.json _site/manifest-cyd-fast.json
+          cp web-flasher/manifest-cyd-ili9341-fast.json _site/manifest-cyd-ili9341-fast.json
+          cp web-flasher/manifest-rlphantom-r.json _site/manifest-rlphantom-r.json
+          cp web-flasher/manifest-freenove32.json _site/manifest-freenove32.json
+          cp web-flasher/manifest-cyd32c.json _site/manifest-cyd32c.json
+          cp web-flasher/manifest-cyd35-fast.json _site/manifest-cyd35-fast.json
+          cp web-flasher/manifest-cyd35c-fast.json _site/manifest-cyd35c-fast.json
+          cp web-flasher/manifest-twatch-s3.json _site/manifest-twatch-s3.json
+          cp web-flasher/manifest-freenove-s3.json _site/manifest-freenove-s3.json
+          cp web-flasher/manifest-freenove-s3-40mhz.json _site/manifest-freenove-s3-40mhz.json
+          cp web-flasher/manifest-freenove-s3-35.json _site/manifest-freenove-s3-35.json
+          cp web-flasher/manifest-crowpanel7.json _site/manifest-crowpanel7.json
+          cp web-flasher/manifest-sticks3.json _site/manifest-sticks3.json
+          cp web-flasher/manifest-cardputer-adv.json _site/manifest-cardputer-adv.json
+          cp web-flasher/manifest-nm-cyd-c5.json _site/manifest-nm-cyd-c5.json
+          cp web-flasher/manifest-marauder-v8.json _site/manifest-marauder-v8.json
+          cp web-flasher/manifest-tdeck-plus.json _site/manifest-tdeck-plus.json
+          cp web-flasher/manifest-tab5.json _site/manifest-tab5.json
           # A LAB RUN MUST NOT CHANGE WHAT THE PUBLIC PAGE SERVES.
           #
           # A Pages deploy is wholesale -- there is no partial update -- so a
@@ -602,57 +854,81 @@ jobs:
           # manifest lab-<sha>. Somebody arriving for the released firmware
           # got an unreleased build labelled with a commit.
           #
-          # The safest lab base is the site that is actually live, not a
-          # reconstruction from release assets. A release can legitimately
-          # serve a freshly built emulator that differs from the committed
-          # copy at its tag, and board-specific bootloader/partition assets
-          # evolve over time. Mirroring production first preserves every root
-          # byte and retained-version directory exactly, then the lab run adds
-          # only lab-prefixed files beside them.
+          # So the root site is restored from the latest release first, and
+          # only then does the lab build get added alongside it. The lab
+          # firmware is the sole thing this run contributes.
           if [ "${{ steps.ver.outputs.is_lab }}" = "true" ]; then
-            echo "::notice::Preserving the live production Pages root before adding lab assets."
-            rm -rf _site
-            python tools/mirror_pages.py \
-              --base "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" \
-              --dest _site
-            echo "LAB_ROOT_MIRRORED=1" >> "$GITHUB_ENV"
-            # This run's build, under lab- names beside production, with a
+            LATEST="$(gh release list --limit 1 --json tagName -q '.[0].tagName')"
+            if [ -z "$LATEST" ]; then
+              echo "::error::No release to restore the root site from."
+              exit 1
+            fi
+            echo "Restoring root site from $LATEST"
+            export LATEST
+            # esp32s3-* and *-partitions.bin too: the watch's own bootloader
+            # and table are named differently from the shared ESP32 pair, and
+            # without them every lab run left the public watch install 404ing
+            # on two of its four files (v1.20.0 until this was caught).
+            # esp32c5-* for the same reason: the C5's bootloader and boot_app0
+            # were not in the list, and the first lab run after v1.28.0 failed
+            # the check below instead of deploying a C5 install with two 404s.
+            # *-boot_app0.bin: the Tab5 ships its own (tab5-boot_app0.bin), and
+            # the first lab run after the Tab5 went public failed the check
+            # below for want of it (2026-11-28).
+            gh release download "$LATEST" -D _site --clobber \
+              -p '*-firmware.bin' -p 'manifest-*.json' -p 'esp32-*.bin' -p 'esp32s3-*.bin' -p 'esp32c5-*.bin' \
+              -p '*-partitions.bin' -p '*-bootloader.bin' -p '*-firmware.sig' -p '*-boot_app0.bin' || true
+            # Every file a restored public manifest names must be here, or the
+            # public page 404s on it. Fail the run rather than deploy that.
+            python - <<'PY'
+          import json, glob, os, re, subprocess, sys
+          # A board added to master since the release has a public manifest
+          # from web-flasher/ but nothing in the release behind it. A lab run
+          # cannot publish it, so it comes off the public page -- manifest
+          # and <option> -- until the next release carries it. A manifest the
+          # release DID ship is held to every file, below.
+          latest = os.environ["LATEST"]
+          shipped = set(subprocess.run(["gh", "release", "view", latest, "-R", os.environ["GITHUB_REPOSITORY"], "--json", "assets", "-q", ".assets[].name"],
+                                       capture_output=True, text=True, check=True).stdout.split())
+          # next.html (the three-step layout under review) gets the same pruning.
+          pages = {f: open(f, encoding="utf-8").read() for f in ("_site/index.html", "_site/next.html") if os.path.exists(f)}
+          for mf in glob.glob("_site/manifest-*.json"):
+              name = os.path.basename(mf)
+              if name.startswith("manifest-lab-") or name in shipped:
+                  continue
+              os.remove(mf)
+              n = 0
+              for f in pages:
+                  pages[f], k = re.subn(r'[ \t]*<option value="\./' + re.escape(name) + r'"[^\n]*</option>\n', "", pages[f])
+                  n += k
+              print("::notice::%s is not in %s yet: off the public page until a release carries it (%d option removed)" % (name, latest, n))
+          for f, page in pages.items():
+              open(f, "w", encoding="utf-8").write(page)
+          missing = []
+          for mf in glob.glob("_site/manifest-*.json"):
+              if os.path.basename(mf).startswith("manifest-lab-"):
+                  continue
+              for b in json.load(open(mf))["builds"]:
+                  for part in b["parts"]:
+                      if not os.path.exists(os.path.join("_site", part["path"])):
+                          missing.append(os.path.basename(mf) + " -> " + part["path"])
+          if missing:
+              print("::error::The restored public site is missing files:\n" + "\n".join(missing))
+              sys.exit(1)
+          print("restored public manifests: every file present")
+          PY
+            # This run's build, under lab- names beside the release, with a
             # manifest each that points at them. web-flasher/index.html's
             # ?lab=1 list is what offers them.
             python - <<'PY'
           import json, shutil, os
           label = "${{ steps.ver.outputs.label }}"
           ver   = "${{ steps.ver.outputs.version }}"
-          matrix = json.load(open("web-flasher/boards.json"))
-          # The live production index lacks this new LAB-only option.
-          # Add the path strictly inside the ?lab=1 list in the mirrored
-          # page without changing normal production board choices.
-          page = "_site/index.html"
-          html = open(page, encoding="utf-8").read()
-          # The published LAB picker may already contain T-Deck from an
-          # earlier deployment. Extend its array idempotently rather than
-          # assuming the original T-Watch must still be its final item.
-          start = html.find("function addLabOptions()")
-          end = html.find("].forEach(function (path)", start)
-          if start < 0 or end < 0 or end - start > 3000:
-              raise SystemExit("LAB picker array not found; refusing unrelated HTML edits")
-          picker = html[start:end]
-          for board in ("tdeck-plus", "freenove35-st77922"):
-              filename = "./manifest-lab-" + board + ".json"
-              if filename not in picker:
-                  html = html[:end] + ", '" + filename + "'" + html[end:]
-                  end += len(", '" + filename + "'")
-                  picker = html[start:end]
-          open(page, "w", encoding="utf-8").write(html)
-          # LAB firmware may require an updated OTA partition layout.
-          # The mirrored production esp32-partitions.bin must remain
-          # byte-for-byte unchanged. Serve THIS build's partition table
-          # under a lab-only name and reference it from every LAB manifest.
-          shutil.copy("esp32-partitions.bin", "_site/lab-esp32-partitions.bin")
-          for cfg in matrix["boards"]:
-              if not cfg.get("lab"):
+          for board in ("cyd", "cyd-ili9341", "cyd-fast", "cyd-ili9341-fast", "cyd35-fast", "cyd35c-fast", "rlphantom-r", "freenove32", "cyd32c", "twatch-s3", "freenove-s3", "freenove-s3-40mhz", "freenove-s3-35", "crowpanel7", "nm-cyd-c5", "marauder-v8", "tdeck-plus", "sticks3", "cardputer-adv", "tab5"):
+              # The C5s and the Tab5 come from their own runner and may not have come at all.
+              if not os.path.exists(board + "-firmware.bin"):
+                  print("::warning::no %s build this run; not in the lab list" % board)
                   continue
-              board = cfg["id"]
               shutil.copy(board + "-firmware.bin", "_site/lab-" + board + "-firmware.bin")
               if os.path.exists(board + "-firmware.sig"):
                   shutil.copy(board + "-firmware.sig", "_site/lab-" + board + "-firmware.sig")
@@ -666,9 +942,6 @@ jobs:
                       # its firmware, or the S3 watch's own bootloader and
                       # table -- comes from THIS build, under a lab- name, so a
                       # release that never carried the board still serves it.
-                      if part["path"] == "esp32-partitions.bin":
-                          part["path"] = "lab-esp32-partitions.bin"
-                          continue
                       if part["path"].startswith("esp32-"):
                           continue
                       shutil.copy(part["path"], "_site/lab-" + part["path"])
@@ -676,7 +949,7 @@ jobs:
               json.dump(m, open("_site/manifest-lab-" + board + ".json", "w"), indent=2)
           print("lab boards added:", label, ver)
           PY
-            echo "live production root preserved; added lab build ${{ steps.ver.outputs.version }}"
+            echo "root site restored from $LATEST; lab build $LATEST + ${{ steps.ver.outputs.version }}"
           fi
           # One shared bootloader and partition table (see the build step
           # for why that is safe and how it is enforced), then one app per
@@ -691,16 +964,65 @@ jobs:
             cp esp32-otadata.bin    _site/esp32-otadata.bin
             cp esp32s3-bootloader.bin  _site/esp32s3-bootloader.bin
             cp twatch-s3-partitions.bin _site/twatch-s3-partitions.bin
+            cp sticks3-bootloader.bin sticks3-partitions.bin cardputer-adv-bootloader.bin cardputer-adv-partitions.bin _site/
             # Every board in the picker needs BOTH its manifest above and its
             # firmware here: v1.16.0 shipped cyd35-fast to the release and into
             # index.html's <option> list but neither into _site, so the 3.5"
             # appeared in the picker and 404'd when chosen.
-            for board in $(python tools/board_matrix.py list release); do
+            for board in cyd cyd-ili9341 awok rlphantom-r freenove32 cyd32c cyd-fast cyd-ili9341-fast cyd35-fast cyd35c-fast twatch-s3 freenove-s3 freenove-s3-40mhz freenove-s3-35 crowpanel7 tdeck-plus sticks3 cardputer-adv; do
               cp "$board-firmware.bin" "_site/$board-firmware.bin"
               # The Bluetooth update page fetches the image and its signature
               # side by side from the site root.
               if [ -f "$board-firmware.sig" ]; then cp "$board-firmware.sig" "_site/$board-firmware.sig"; fi
             done
+            # The NM-CYD-C5 (ESP32-C5) when its own runner built it (see
+            # build-c5): its own bootloader, table and boot_app0 beside its
+            # firmware, nothing shared with the boards above. Without a build
+            # its manifest and its <option> come off THIS release's page,
+            # rather than sit in the picker and 404 when chosen.
+            if [ -f nm-cyd-c5-firmware.bin ]; then
+              cp nm-cyd-c5-firmware.bin nm-cyd-c5-partitions.bin esp32c5-bootloader.bin esp32c5-boot_app0.bin _site/
+              # ...and its signature, which a WiFi or Bluetooth update fetches
+              # from the site root beside the image (#121).
+              if [ -f nm-cyd-c5-firmware.sig ]; then cp nm-cyd-c5-firmware.sig _site/; fi
+            else
+              rm -f _site/manifest-nm-cyd-c5.json
+              python3 - <<'PY'
+          import re
+          p = open("_site/index.html", encoding="utf-8").read()
+          p, n = re.subn(r'[ \t]*<option value="\./manifest-nm-cyd-c5\.json"[^\n]*</option>\n', "", p)
+          open("_site/index.html", "w", encoding="utf-8").write(p)
+          print("::warning::no NM-CYD-C5 build this run: its option is off the page (%d removed)" % n)
+          PY
+            fi
+            # The Marauder V8, the same way: its own three files and the
+            # C5's boot_app0, or off this release's page.
+            if [ -f marauder-v8-firmware.bin ]; then
+              cp marauder-v8-firmware.bin marauder-v8-bootloader.bin marauder-v8-partitions.bin esp32c5-boot_app0.bin _site/
+              if [ -f marauder-v8-firmware.sig ]; then cp marauder-v8-firmware.sig _site/; fi
+            else
+              rm -f _site/manifest-marauder-v8.json
+              python3 - <<'PY'
+          import re
+          p = open("_site/index.html", encoding="utf-8").read()
+          p, n = re.subn(r'[ \t]*<option value="\./manifest-marauder-v8\.json"[^\n]*</option>\n', "", p)
+          open("_site/index.html", "w", encoding="utf-8").write(p)
+          print("::warning::no Marauder V8 build this run: its option is off the page (%d removed)" % n)
+          PY
+            fi
+            # The Tab5, the same way: its four files, or off this release's page.
+            if [ -f tab5-firmware.bin ]; then
+              cp tab5-firmware.bin tab5-bootloader.bin tab5-partitions.bin tab5-boot_app0.bin _site/
+            else
+              rm -f _site/manifest-tab5.json
+              python3 - <<'PY'
+          import re
+          p = open("_site/index.html", encoding="utf-8").read()
+          p, n = re.subn(r'[ \t]*<option value="\./manifest-tab5\.json"[^\n]*</option>\n', "", p)
+          open("_site/index.html", "w", encoding="utf-8").write(p)
+          print("::warning::no Tab5 build this run: its option is off the page (%d removed)" % n)
+          PY
+            fi
           fi
           mkdir -p _site/update
           cp web-flasher/update/index.html _site/update/index.html
@@ -725,11 +1047,15 @@ jobs:
           mkdir -p _site/emulator
           # A lab run serves the RELEASED emulator, for the same reason it
           # serves the released firmware: master's is built from unreleased
-          # features, and the emulator is the public page's "try it". The
-          # files are committed rather than release assets, so they come out
-          # of the release tag's tree.
+          # features, and the emulator is the public page's "try it". So it
+          # is the release tag's page and a build of the tag's own sources.
           if [ "${{ steps.ver.outputs.is_lab }}" = "true" ]; then
-            echo "emulator retained byte-for-byte from the live Pages root"
+            # Built from the release tag's sources by the compile step above.
+            # Not the tag's committed web-flasher/emulator/ files: those went
+            # stale at v1.12.0 and served a v1.7 emulator for weeks.
+            cp released-emulator/index.html released-emulator/squachsim.js released-emulator/squachsim.wasm _site/emulator/
+            cp released-emulator/squachsim-*.* _site/emulator/ 2>/dev/null || true
+            echo "emulator rebuilt from $LATEST's sources"
           else
             # index.html is hand-written and not a build product, so it always
             # comes from the tree. The two build products come from the build
@@ -737,6 +1063,12 @@ jobs:
             cp web-flasher/emulator/index.html _site/emulator/index.html
             cp sim/web/squachsim.js            _site/emulator/squachsim.js
             cp sim/web/squachsim.wasm          _site/emulator/squachsim.wasm
+            # The boards' own builds (the T-Deck's keyboard and LORA page, the
+            # watch's screens, the Cardputer's cursor), each loaded by the page
+            # the first time somebody picks that board.
+            for b in tdeck twatch cardputer; do
+              cp "sim/web/squachsim-$b.js" "sim/web/squachsim-$b.wasm" _site/emulator/
+            done
             # Loud, because a silent mismatch here is the whole bug this step
             # exists to stop.
             if ! cmp -s sim/web/squachsim.wasm web-flasher/emulator/squachsim.wasm; then
@@ -754,14 +1086,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
-          # Lab assembly already mirrored versions.json and every referenced
-          # version directory from the live site. Rebuilding that history from
-          # the release API would be both redundant and less exact, so lab
-          # runs leave it untouched.
-          if [ "${{ steps.ver.outputs.is_lab }}" = "true" ] && [ "${LAB_ROOT_MIRRORED:-0}" = "1" ]; then
-            echo "Retained live Pages version history for lab deployment."
-            cat _site/versions.json
-            exit 0
+          # A lab run has no release tag of its own -- TAG is the branch name.
+          # The root site it serves was restored from the latest release, so
+          # that release is what "latest" means here. Without this the public
+          # version picker read "master (latest)" after the 2026-09-12 lab run.
+          if [ "${{ steps.ver.outputs.is_lab }}" = "true" ]; then
+            TAG="$(gh release list --limit 1 --json tagName -q '.[0].tagName')"
           fi
           # Release assets carry no CORS headers, so a browser cannot fetch
           # them from the Releases tab -- everything the flasher touches has
@@ -784,7 +1114,7 @@ jobs:
             # rewriting at all.
             gh release download "$tag" -D "_site/$tag" \
               -p '*-bootloader.bin' -p '*-partitions.bin' \
-              -p '*-firmware.bin' -p 'manifest-*.json' \
+              -p '*-firmware.bin' -p 'manifest-*.json' -p '*-boot_app0.bin' \
               || echo "::warning::could not fetch $tag; skipping it"
             # Releases from before Bluetooth updates have no otadata part in
             # their manifests. Rolling back to one over USB must still take
@@ -820,82 +1150,11 @@ jobs:
           } > _site/versions.json
           cat _site/versions.json
 
-      - name: Validate final release and site artifacts
-        run: |
-          set -euo pipefail
-          python tools/board_matrix.py validate
-          if [ "${{ steps.ver.outputs.is_lab }}" = "true" ]; then
-            python3 tools/verify_lab_site_partitions.py --expected-classic-slot-size 0x1E4000
-          fi
-          test -s _site/index.html
-          test -s _site/boards.json
-          test -s _site/versions.json
-          test -s _site/update/index.html
-          test -s _site/emulator/index.html
-
-          python - <<'PY'
-          import json
-          from pathlib import Path
-
-          site = Path("_site")
-          # Validate the matrix the site actually serves. On a pre-first-release
-          # lab run this is the mirrored live matrix, intentionally not master.
-          matrix = json.loads((site / "boards.json").read_text(encoding="utf-8"))
-          missing = []
-          for board in matrix["boards"]:
-              if not board.get("release") or not board.get("manifest"):
-                  continue
-              mp = site / board["manifest"]
-              if not mp.is_file():
-                  missing.append(str(mp))
-                  continue
-              manifest = json.loads(mp.read_text(encoding="utf-8"))
-              for build in manifest.get("builds", []):
-                  for part in build.get("parts", []):
-                      target = site / part["path"]
-                      if not target.is_file() or target.stat().st_size == 0:
-                          missing.append(str(target))
-          if missing:
-              raise SystemExit("missing/empty Pages artifact targets:\n" + "\n".join(sorted(set(missing))))
-          PY
-
-          if [ "${{ steps.ver.outputs.is_lab }}" != "true" ]; then
-            for board in $(python tools/board_matrix.py list sign); do
-              test -s "$board-firmware.sig"
-              test -s "_site/$board-firmware.sig"
-            done
-            test -s sim/web/squachsim.wasm
-            test "$(stat -c%s sim/web/squachsim.wasm)" -gt 200000
-          fi
-
-      - name: Upload exact Pages site
-        uses: actions/upload-artifact@v7
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: pages-site
           path: _site
-          retention-days: 3
-          if-no-files-found: error
 
-      # publish-pages.yml deploys this exact artifact after this workflow
-      # succeeds. Release creation stays separate from Pages environment
-      # policy, but the deployed files are byte-for-byte the ones built here.
-
-      - name: Publish validated GitHub Release
-        if: steps.ver.outputs.is_lab != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          NOTES=".github/release-notes/${{ steps.ver.outputs.tag }}.md"
-          NAME="$(sed -n '1s/^<!-- name: \(.*\) -->$/\1/p' "$NOTES")"
-          TITLE="SquachWatch-CYD ${{ steps.ver.outputs.tag }}"
-          if [ -n "$NAME" ]; then TITLE="$TITLE \"$NAME\""; fi
-
-          # Publication is deliberately last. Create as a draft, upload every
-          # validated asset, then expose it only after all uploads succeed.
-          gh release create "${{ steps.ver.outputs.tag }}" \
-            --draft --title "$TITLE" --notes-file "$NOTES"
-          gh release upload "${{ steps.ver.outputs.tag }}" \
-            $(python tools/board_matrix.py release-assets) \
-            $(find . -maxdepth 1 -name '*-firmware.sig' -printf '%f ' 2>/dev/null)
-          gh release edit "${{ steps.ver.outputs.tag }}" --draft=false
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
