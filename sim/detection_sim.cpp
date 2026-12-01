@@ -36,6 +36,7 @@ void SdLog::logEvent(const Detection&) {}
 void SdLog::tick() {}
 void SdLog::wipe() {}
 void SdLog::discardQueuedFile(const char*) {}
+void SdLog::startMonitor() {}
 void SdLog::browseBegin() { _browsing = true; }
 void SdLog::browseEnd() { _browsing = false; }
 bool SdLog::browseLock() { return false; }

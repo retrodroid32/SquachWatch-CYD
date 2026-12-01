@@ -44,10 +44,10 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | CYD32: Wi-Fi USE join policy (survey channel, direct join, retry) | todo |
 | CYD32: lend the frame buffer during Wi-Fi scans/USE, flicker-free keyboard and lists | todo |
 | CYD32: half-height (HALF8) buffered rendering with SD + GPS | todo |
-| CYD 2.8: defer SD mount and SD worker when heap is low at boot | todo |
+| CYD 2.8: defer SD mount and SD worker when heap is low at boot | ported, CI/hardware pending |
 | Band recovery rendering after a Wi-Fi check (4/8/16 bands) | todo |
 | Freenove 3.5: native USB structured LOG service | todo |
-| Freenove 3.5: SDMMC hot-plug, low-RAM deferral | todo |
+| Freenove 3.5: SDMMC hot-plug, low-RAM deferral | ported, CI/hardware pending |
 | Unbuffered fallback when the boot frame buffer cannot be allocated | todo (stashed, phase 2) |
 
 ## Alerts and targets
@@ -87,8 +87,8 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 |---|---|
 | UTC ISO-8601 timestamps when the clock is trusted | upstream |
 | Health icon | done |
-| File browser and viewer, two-confirm wipe-all | done |
-| Hot-swap: presence monitor, automatic remount, RESCAN | done (simpler than the fork: no CMD0 probe or kept FAT context; auto-remount for five minutes after a removal, then RESCAN) |
+| File browser and viewer, two-confirm wipe-all | fork physical geometry, busy retry and exact queued deletion ported; CI/hardware pending |
+| Hot-swap: presence monitor, automatic remount, RESCAN | retained classic CMD0/FAT context and SDMMC first/hot insertion ported; CI/hardware pending |
 | Stop after failed or slow appends; batched writes | R16.1.26 daily queue/worker ported; enqueue-time filename, counted drops, exact file deletion, multi-batch wipe; CI/hardware pending |
 | Additional fork SD evidence formats | todo |
 

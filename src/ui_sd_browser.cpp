@@ -129,13 +129,13 @@ void line(TFT_eSPI& t, int x, int y, const char* s, uint16_t color) {
 bool bottom(int y, int h) { return y >= h - 33; }
 } // namespace
 
-void begin(SdLog& sd) {
+bool begin(SdLog& sd) {
     logger = &sd; sd.browseBegin();
     strcpy(folder, "/");
     offset = 0; preview = askDelete = false; previewShift = 0;
     wipeStage = wipeResult = 0;
     chosen[0] = 0; error = false;
-    list();
+    return list();
 }
 void end() { if (logger) logger->browseEnd(); logger = nullptr; }
 bool reloadMountedCard() {
@@ -148,9 +148,9 @@ bool reloadMountedCard() {
     return list();
 }
 
-void draw(TFT_eSPI& t) {
-    const int w = t.width();
-    const int h = t.height();
+void draw(TFT_eSPI& t, int physicalW, int physicalH) {
+    const int w = physicalW > 0 ? physicalW : t.width();
+    const int h = physicalH > 0 ? physicalH : t.height();
     t.fillRect(0, 0, w, h, Theme::BG);
     Theme::drawTitleBar(t, "SD FILES");
     line(t, 7, 26, wipeStage ? "WIPE SD" : preview ? "FILE VIEW" : "SD FILES", Theme::CYAN);

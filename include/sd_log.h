@@ -29,6 +29,7 @@ public:
     bool ready() const { return _ready; }
     void logEvent(const Detection& d);
     void tick();               // diagnostics and serialized fallback
+    void startMonitor();       // called after mesh initialization on low-memory boards
     void noteDropped(uint32_t n=1) { __atomic_fetch_add(&_dropped,n,__ATOMIC_RELAXED); }
     uint32_t droppedLines() const { return __atomic_load_n(&_dropped,__ATOMIC_RELAXED); }
     // Deletes every squachwatch log file on the card. For the security wipe --
@@ -57,6 +58,10 @@ private:
     static constexpr size_t BUF_FLUSH_AT = 384;
     SdPending::Queue _pending;
     uint32_t _written = 0, _offline = 0;
+    uint8_t _retainedPdrv = 0xFF;
+    void* _retainedFs = nullptr;
+    bool _retainedDetached = false;
+    bool remount(uint8_t* sector);
     size_t pendingBytes();
     void discardPending();
     void serviceWritesLocked();
@@ -82,6 +87,5 @@ private:
     void     unlock();
     bool     flushLocked();
     void     disable(const char* why);
-    void     startMonitor();
     static void monitorEntry(void* self);
 };

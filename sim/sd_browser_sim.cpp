@@ -5,12 +5,12 @@
 #include "theme.h"
 class SdLog;
 namespace SdBrowser {
-void begin(SdLog&) {}
+bool begin(SdLog&) { return false; }
 void end() {}
 bool reloadMountedCard() { return false; } // emulator has no physical card
-void draw(TFT_eSPI& t) {
-    const int w = t.width();
-    const int h = t.height();
+void draw(TFT_eSPI& t, int physicalW, int physicalH) {
+    const int w = physicalW > 0 ? physicalW : t.width();
+    const int h = physicalH > 0 ? physicalH : t.height();
     t.fillRect(0, 0, w, h, Theme::BG);
     Theme::drawTitleBar(t, "SD FILES");
     t.setTextFont(1);

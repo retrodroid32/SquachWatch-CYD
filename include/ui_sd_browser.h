@@ -7,9 +7,9 @@
 #include <TFT_eSPI.h>
 class SdLog;
 namespace SdBrowser {
-    void begin(SdLog& sd);
+    bool begin(SdLog& sd);
     void end();
     bool reloadMountedCard();   // back to the root of a card that was just remounted
-    void draw(TFT_eSPI& t);
+    void draw(TFT_eSPI& t, int physicalW=0, int physicalH=0);
     bool tap(int x, int y, int screenW, int screenH);   // true: leave the screen
 }

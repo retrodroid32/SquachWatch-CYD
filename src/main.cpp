@@ -4945,11 +4945,12 @@ static void enterHunt(bool fromList = false) {
     transitionStart = millis();
     uiHuntInit(*canvas);
 }
+static bool s_sdFilesReload=false;
 static void enterSdFiles() {
     state = AppState::SD_FILES;
     transitionStart = millis();
     canvas->fillRect(0, 0, tft.width(), tft.height(), Theme::BG);
-    SdBrowser::begin(engine.sd());
+    s_sdFilesReload=!SdBrowser::begin(engine.sd());
 }
 static void enterHuntList() {
     state = AppState::HUNT_LIST;
@@ -7509,6 +7510,7 @@ void setup() {
     // against a frame built by an independent implementation.
     MeshTalk::begin();
 #endif
+    engine.sd().startMonitor(); // classic/SDMMC after radio and mesh allocations
 #if SQW_BOOT_POWEROFF
     bootStage(9);
 #endif
@@ -13329,9 +13331,10 @@ void loop() {
             // A card that came back while this was up: start again at its root.
             static bool wasReady = false;
             const bool readyNow = engine.sd().ready();
-            if (readyNow && !wasReady) SdBrowser::reloadMountedCard();
+            if (readyNow && !wasReady) s_sdFilesReload=true;
+            if (readyNow && s_sdFilesReload && SdBrowser::reloadMountedCard()) s_sdFilesReload=false;
             wasReady = readyNow;
-            drawTwoBand([&](TFT_eSPI& t, bool) { SdBrowser::draw(t); Theme::drawToast(t, now); });
+            drawTwoBand([&](TFT_eSPI& t, bool) { SdBrowser::draw(t,tft.width(),tft.height()); Theme::drawToast(t, now); });
             // Every fresh press, once: a press inside the global debounce
             // used to be lost for good (the fork's R14 fix).
             if (touchJustDown && tp.valid) {
