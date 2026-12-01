@@ -1,6 +1,7 @@
 // SquachWatch-CYD — DetectionEngine implementation
 #include "detection.h"
 #include "trail.h"
+#include "ignore_list.h"
 
 #include "places.h"
 #include "gnss.h"
