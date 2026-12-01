@@ -25,12 +25,12 @@
 #include <new>
 #include "sense_cyd.h"
 #include "sense_store.h"
+#include "heap_probe.h"
 #include "settings.h"
 #include "csi_motion_model.h"
 #include "detection.h"   // g_sniffMuted
 #if SENSE_RICH
 #include "csi_vitals.h"
-#include "heap_probe.h"
 #include "sense_vitals.h"
 #endif
 #include "lwip/ip_addr.h"
