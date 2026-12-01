@@ -1,4 +1,5 @@
 // SquachWatch-CYD — SYSTEM PROPERTIES. See include/ui_sysprops.h.
+#include "site.h"
 #include "ui_sysprops.h"
 #include "theme.h"
 #include "settings.h"
@@ -219,7 +220,7 @@ void drawUpdateTab(TFT_eSPI& t, const Geom& g) {
 
     const char* from = OtaCore::availableFrom();
     if (from[0]) snprintf(buf, sizeof buf, "%s's board", from);
-    else         snprintf(buf, sizeof buf, "squachwatch.com");
+    else         snprintf(buf, sizeof buf, "%s", SQW_SITE_HOST);
     row(t, g, y, "Heard from", buf, Theme::W95_DKSHADOW, true);
     y += LINE + 5;
 

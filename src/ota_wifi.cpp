@@ -1,4 +1,5 @@
 // SquachWatch-CYD — firmware updates over WiFi. See include/ota_wifi.h.
+#include "site.h"
 #include "ota_wifi.h"
 #if defined(CROWPANEL7)
 #include "crowpanel7_backlight.h"
@@ -16,7 +17,7 @@
 #define FIRMWARE_VERSION "unknown"
 #endif
 #ifndef OTA_WIFI_BASE
-#define OTA_WIFI_BASE "http://squachwatch.com/"
+#define OTA_WIFI_BASE "http://" SQW_SITE_HOST SQW_SITE_PATH
 #endif
 
 using OtaCore::Fail;
@@ -240,7 +241,7 @@ struct Reply {
 // lookup fails -- broken, filtered or very slow -- and only for the real site.
 const uint8_t PAGES_IP[4][4] = { {185, 199, 108, 153}, {185, 199, 109, 153},
                                  {185, 199, 110, 153}, {185, 199, 111, 153} };
-const char*   SITE_HOST = "squachwatch.com";
+const char*   SITE_HOST = SQW_SITE_HOST;
 
 // OTA_WIFI_BASE taken apart once: "http://host[:port]/prefix/".
 char     s_host[48]   = "";

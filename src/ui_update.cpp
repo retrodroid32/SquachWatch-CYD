@@ -1,4 +1,5 @@
 // SquachWatch-CYD — the UPDATE FIRMWARE screen. See include/ui_update.h.
+#include "site.h"
 #include "ui_update.h"
 #include "ota_core.h"
 #include "ota_ble.h"
@@ -249,7 +250,7 @@ void drawBtWaiting(TFT_eSPI& t, bool connected) {
     y += lineH(t);
     label(t, y, Theme::WHITE, "open");
     t.setTextColor(Theme::CYAN, Theme::BG);
-    t.print(" squachwatch.com/update");
+    t.print(" " SQW_SITE_SHOWN "update/");
     y += lineH(t);
     label(t, y, Theme::WHITE, "press CONNECT and pick");
     y += lineH(t);

@@ -790,7 +790,7 @@
     <ul class="board-help">
       <li><strong>Cheap Yellow Displays</strong> have a code like <strong>ESP32-2432S028R</strong> on the back. The last letter is the touch: <strong>R</strong> resistive (press), <strong>C</strong> capacitive (tap). Enter <strong>JC2432W328C</strong> to select the named DIYmalls option.</li>
       <li><strong>Freenove</strong> boards say <strong>FNK0103</strong> or <strong>FNK0104</strong>.</li>
-      <li>Not on the list? Tell us what it is on <a href="https://github.com/skizzophrenic/SquachWatch-CYD/issues" target="_blank" rel="noopener">GitHub</a>.</li>
+      <li>Not on the list? Tell us what it is on <a href="https://github.com/retrodroid32/SquachWatch-CYD/issues" target="_blank" rel="noopener">GitHub</a>.</li>
     </ul>
     <p class="white-screen-note" id="whiteScreenNote">
       The 2.8&quot; CYD ships with one of two display drivers depending on the batch, and there's no way
@@ -979,7 +979,7 @@
 
   <div class="about">
     <p>SquachWatch-CYD is an open-source surveillance detector for the ESP32 "Cheap Yellow Display" board.</p>
-    <p><a href="./emulator/">Try it in your browser first</a> &middot; <a href="https://github.com/skizzophrenic/SquachWatch-CYD" target="_blank" rel="noopener">Source on GitHub</a> &middot; <a href="https://talkingsasquach.com" target="_blank" rel="noopener">talkingsasquach.com</a></p>
+    <p><a href="./emulator/">Try it in your browser first</a> &middot; <a href="https://github.com/retrodroid32/SquachWatch-CYD" target="_blank" rel="noopener">Source on GitHub</a> &middot; <a href="https://talkingsasquach.com" target="_blank" rel="noopener">talkingsasquach.com</a></p>
     <p class="driver-note">Board not showing up as a port? Most CYDs use a CH340 USB chip — grab the driver:
       <a href="https://www.wch-ic.com/downloads/ch341ser_exe.html" target="_blank" rel="noopener">Windows</a> &middot;
       <a href="https://www.wch-ic.com/downloads/CH34XSER_MAC_ZIP.html" target="_blank" rel="noopener">macOS</a> &middot;
@@ -1538,7 +1538,10 @@
   // board (from the install button's manifest); nothing else is sent. The
   // page shows the running total and the five boards seen most.
   (function () {
-    var API = 'https://count.squachwatch.com';
+    // This fork's flasher does not report installs to upstream's counter: the
+    // box stays hidden. Set API to a counter of your own to turn it back on.
+    var API = '';
+    if (!API) return;
     var NAMES = {
       'cyd': '2.8" CYD', 'cyd-fast': '2.8" CYD', 'cyd-ili9341': '2.8" CYD', 'cyd-ili9341-fast': '2.8" CYD',
       'freenove32': '3.2" Freenove', 'cyd32c': '3.2" CYD', 'cyd35-fast': '3.5" CYD', 'cyd35c-fast': '3.5" CYD',

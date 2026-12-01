@@ -11634,13 +11634,13 @@ void loop() {
                             Theme::showToast("AUTO UPLOAD", WigleUp::autoOn() ? "On the charger, over a saved WiFi" : "Off", Theme::CYAN);
                             break;
                         case SettingsRow::WD_KEY:
-                            Theme::showToast("WIGLE KEY", WigleUp::hasKey() ? "Change it at squachwatch.com" : "Set it at squachwatch.com, over USB",
+                            Theme::showToast("WIGLE KEY", WigleUp::hasKey() ? "Change it on the flasher site" : "Set it on the flasher site, by USB",
                                              Theme::CYAN);
                             break;
                         case SettingsRow::WD_LAST: break;
 #else
                         case SettingsRow::WD_WEB:
-                            Theme::showToast("UPLOAD TO WIGLE", "Plug in at squachwatch.com", Theme::CYAN);
+                            Theme::showToast("UPLOAD TO WIGLE", "Plug in at the flasher site", Theme::CYAN);
                             break;
 #endif
 #endif
