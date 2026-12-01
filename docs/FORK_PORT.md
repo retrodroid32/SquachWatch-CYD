@@ -71,7 +71,7 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | DEVICES / EVENTS views (chronological events) | done |
 | RSSI sparkline and trend on rows and alerts | done (rows use upstream's trail samples; alerts already had upstream's ladder) |
 | Evidence kinds: exact SSID / name / payload evidence, MORE INFO evidence | done |
-| Category list: green live / blue since-boot pill counts, name first | done (CLEAR tiles read LIVE/TOTAL) |
+| Category list: green live / blue since-boot pill counts, name first | done: the fork's pill grid replaces upstream's counter tiles and CLASSIC counter lines (not on the 135-row screens, which keep upstream's) |
 | BLACKBOX: show records hidden by CLR markers | upstream |
 
 ## HUNT
