@@ -120,7 +120,7 @@ static const char* stateName(AppState s) {
         case AppState::WIFI_PASS: return "WIFI_PASS";
         case AppState::MESH_PHRASE: return "MESH_PHRASE";
         case AppState::MESH_COMPOSE: return "MESH_COMPOSE";
-        default: return "?";
+        default: { static char b[8]; snprintf(b, sizeof b, "#%u", (unsigned)s); return b; }
     }
 }
 

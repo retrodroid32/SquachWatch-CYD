@@ -9,6 +9,7 @@
 #include "detection.h"
 #include "log_index.h"
 #include "regulars.h"
+#include "trail.h"
 #include "ignore_list.h"
 #include "ui_clear.h"   // uiClearColumnHolds: one definition of what a column holds
 #include <Arduino.h>
@@ -33,7 +34,14 @@ static uint16_t s_pageFrom = 0;
 static uint8_t  s_pageGot  = 0;
 static bool     s_pageOk   = false;
 
-static void invalidatePage() { s_pageOk = false; }
+// The page buffer is shared by both views: DEVICES fills it through the
+// index (one row per device), EVENTS straight from the black box.
+enum class PageKind : uint8_t { NONE = 0, DEVICES, EVENTS };
+static PageKind s_pageKind = PageKind::NONE;
+static LogView  g_view     = LogView::DEVICES;
+static uint16_t s_eventSig = 0;
+
+static void invalidatePage() { s_pageOk = false; s_pageKind = PageKind::NONE; }
 
 // ---- one row per device -----------------------------------------------------
 // The flash keeps a record every time a device is first seen or comes back,
@@ -133,7 +141,8 @@ const Detection* uiLogRow(const DetectionEngine& eng, int idx) {
 
     const uint16_t want = (uint16_t)(idx - eng.logCount());
     if (want >= LogIndex::count()) return nullptr;
-    if (!s_pageOk || want < s_pageFrom || want >= (uint16_t)(s_pageFrom + s_pageGot)) {
+    if (!s_pageOk || s_pageKind != PageKind::DEVICES ||
+        want < s_pageFrom || want >= (uint16_t)(s_pageFrom + s_pageGot)) {
         uint16_t at[PAGE];
         uint8_t n = 0;
         for (uint16_t r = want; r < LogIndex::count() && n < PAGE; r++) {
@@ -146,6 +155,7 @@ const Detection* uiLogRow(const DetectionEngine& eng, int idx) {
         // Short only if records were worn away mid-list; anything past
         // them would land on the wrong row, so the page ends there.
         s_pageOk   = s_pageGot > 0;
+        s_pageKind = s_pageOk ? PageKind::DEVICES : PageKind::NONE;
         if (!s_pageOk) return nullptr;
     }
     if (want >= (uint16_t)(s_pageFrom + s_pageGot)) return nullptr;
@@ -175,6 +185,79 @@ const Detection* uiLogRow(const DetectionEngine& eng, int idx) {
     return &row;
 }
 
+// ---- EVENTS: the black box's records as they are, newest first --------------
+static const BlackBox::DetRecord* eventAt(uint16_t want) {
+    const uint16_t kept = BlackBox::detectionsKept();
+    if (kept != s_eventSig) { s_eventSig = kept; invalidatePage(); }
+    if (want >= kept) return nullptr;
+    if (!s_pageOk || s_pageKind != PageKind::EVENTS ||
+        want < s_pageFrom || want >= (uint16_t)(s_pageFrom + s_pageGot)) {
+        s_pageFrom = want;
+        s_pageGot  = (uint8_t)BlackBox::readDetections(want, PAGE, s_page);
+        s_pageOk   = s_pageGot > 0;
+        s_pageKind = s_pageOk ? PageKind::EVENTS : PageKind::NONE;
+        if (!s_pageOk) return nullptr;
+    }
+    if (want >= (uint16_t)(s_pageFrom + s_pageGot)) return nullptr;
+    return &s_page[want - s_pageFrom];
+}
+
+LogView uiLogView() { return g_view; }
+void uiLogSetView(LogView view) {
+    if (view == g_view) return;
+    g_view = view;
+    g_scroll = 0;
+    invalidatePage();
+}
+
+// Tabs sit under the corner icons, clear of their finger-sized hit zones.
+static bool tabsShown() { return s_cat == DetectionType::UNKNOWN && !Theme::compact(); }
+static int  listTop()   { return tabsShown() ? 40 : 16; }
+static void viewTabGeom(int screenW, int& y, int& h, int& devX, int& evtX, int& bw) {
+    y = 18; h = 18;
+    const int gap = 4;
+    int total = screenW >= 400 ? 220 : 126;
+    const int safe = screenW - 112;
+    if (total > safe) total = safe;
+    if (total < 92) total = 92;
+    bw = (total - gap) / 2;
+    devX = (screenW - (bw * 2 + gap)) / 2;
+    evtX = devX + bw + gap;
+}
+LogViewTap uiLogHitView(int x, int y, int screenW, int screenH) {
+    (void)screenH;
+    if (!tabsShown()) return LogViewTap::NONE;
+    int ty, th, dx, ex, bw;
+    viewTabGeom(screenW, ty, th, dx, ex, bw);
+    if (y < ty || y >= ty + th) return LogViewTap::NONE;
+    if (x >= dx && x < dx + bw) return LogViewTap::DEVICES;
+    if (x >= ex && x < ex + bw) return LogViewTap::EVENTS;
+    return LogViewTap::NONE;
+}
+static void drawViewTabs(TFT_eSPI& t) {
+    int y, h, dx, ex, bw;
+    viewTabGeom(t.width(), y, h, dx, ex, bw);
+    Theme::drawButton(t, dx, y, bw, h, "DEVICES", g_view == LogView::DEVICES);
+    Theme::drawButton(t, ex, y, bw, h, "EVENTS",  g_view == LogView::EVENTS);
+}
+
+// The last minute of signal (the trail's samples, about four seconds apart)
+// as a small line, oldest on the left.
+static void drawRowSparkline(TFT_eSPI& t, const Detection& d, int x, int y, int w, int h) {
+    const uint8_t n = d.sparkCount;
+    int px = 0, py = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        int rv = Trail::sparkAt(d, (uint8_t)(n - 1 - i));
+        if (rv < -90) rv = -90;
+        if (rv > -40) rv = -40;
+        const int sx = x + (int)i * (w - 1) / (int)(n - 1);
+        const int sy = y + h - 1 - (rv + 90) * (h - 1) / 50;
+        if (i) t.drawLine(px, py, sx, sy, Theme::VAPOR_PINK);
+        px = sx; py = sy;
+    }
+    t.fillCircle(px, py, 1, Theme::WHITE);
+}
+
 void uiLogLeave() {
     s_cat = DetectionType::UNKNOWN;
     // The index's position list (up to 4 KB) is only for this screen; it
@@ -185,6 +268,8 @@ void uiLogLeave() {
 
 void uiLogInit(TFT_eSPI& t) {
     g_scroll = 0;
+    g_view = LogView::DEVICES;
+    s_eventSig = BlackBox::detectionsKept();
     invalidatePage();
     s_indexWanted = true;
     // fillScreen() relies on TFT_eSPI's base-class width/height, which
@@ -394,7 +479,8 @@ static void rowLayout(TFT_eSPI& t, int bodyTop, int& detailY, int& rowH) {
 
 int uiLogRowAt(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
     Theme::ButtonBarGeom bar = Theme::computeButtonBar(screenW, screenH);
-    const int bodyTop = 16, bodyBottom = bar.y - 4;
+    const int bodyTop = listTop(), bodyBottom = bar.y - 4;
+    if (g_view == LogView::EVENTS && s_cat == DetectionType::UNKNOWN) return -1;   // view only
     if (y < bodyTop || y >= bodyBottom) return -1;
     int detailY, rowH;
     rowLayout(t, bodyTop, detailY, rowH);
@@ -409,7 +495,7 @@ void uiLogTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int scroll
     int h = t.height();
 
     Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
-    const int bodyTop    = 16;
+    const int bodyTop    = listTop();
     const int bodyBottom = bar.y - 4;
     const int bodyH      = bodyBottom - bodyTop;
 
@@ -455,9 +541,12 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         snprintf(title, sizeof(title), ">> %s  %u NOW / %u <<", uiLogCategoryLabel(s_cat),
                  (unsigned)s_catLive, (unsigned)s_catN);
     } else {
-        snprintf(title, sizeof(title), ">> LOG  (%u) <<", (unsigned)uiLogRowCount(eng));
+        const bool events = g_view == LogView::EVENTS && tabsShown();
+        snprintf(title, sizeof(title), ">> LOG  (%u) <<",
+                 (unsigned)(events ? BlackBox::detectionsKept() : uiLogRowCount(eng)));
     }
     Theme::drawTitleBar(t, title);
+    if (tabsShown()) drawViewTabs(t);
     if (s_cat != DetectionType::UNKNOWN) {
         // The title bar draws no title any more (only its corner icons), so
         // the category names itself in that strip, between the icons.
@@ -474,7 +563,8 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
     const Theme::ButtonBarMode footer = s_cat != DetectionType::UNKNOWN ? Theme::ButtonBarMode::BACK_ONLY
                                                                         : Theme::ButtonBarMode::LOG;
 
-    const uint16_t count = uiLogRowCount(eng);
+    const bool events = g_view == LogView::EVENTS && tabsShown();
+    const uint16_t count = events ? BlackBox::detectionsKept() : uiLogRowCount(eng);
 
     if (count == 0) {
         // Make the empty state impossible to mistake for a broken screen.
@@ -482,14 +572,15 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         uint16_t col = Theme::blend(Theme::GREEN, Theme::CYAN, (uint16_t)(pulse * 200.0f));
         t.setTextSize(3);
         t.setTextColor(col, Theme::BG);
-        const char* msg = s_cat != DetectionType::UNKNOWN ? "NONE YET" : "LOG EMPTY";
+        const char* msg = s_cat != DetectionType::UNKNOWN ? "NONE YET"
+                        : events ? "NO EVENTS" : "LOG EMPTY";
         int mw = t.textWidth(msg);
         t.setCursor((w - mw) / 2, bodyTop + bodyH / 3);
         t.print(msg);
 
         t.setTextSize(1);
         t.setTextColor(Theme::CYAN, Theme::BG);
-        const char* sub = "no detections yet";
+        const char* sub = events ? "first sightings and returns appear here" : "no detections yet";
         int sw = t.textWidth(sub);
         t.setCursor((w - sw) / 2, bodyTop + bodyH / 3 + 35);
         t.print(sub);
@@ -497,6 +588,86 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         Theme::drawButtonBar(t, ButtonId::LOG, footer);
         if (infoPending)        Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
         else if (confirmPending) drawConfirmPanel(t, w, h, confirmLabel, confirmWatched, confirmHunted, confirmIgnored);
+        return;
+    }
+
+    if (events) {
+        // One card per event: what happened and when, the signal, who, and
+        // whether it is here now. Three small lines, so more fit than DEVICES.
+        const int rowH = 34;
+        uiClampScroll(g_scroll, count, bodyH, rowH);
+        int y = bodyTop, idx = g_scroll;
+        const int max = bodyH / rowH;
+        for (int i = 0; i < max && idx < count; i++, idx++, y += rowH) {
+            const BlackBox::DetRecord* r = eventAt((uint16_t)idx);
+            if (!r) break;
+            const DetectionType ty = r->type < (uint8_t)DetectionType::COUNT
+                                   ? (DetectionType)r->type : DetectionType::UNKNOWN;
+            const bool again = (r->flags & BlackBox::DET_AGAIN) != 0;
+            Theme::drawListRowPanel(t, w, y, rowH);
+            Theme::bodyFontOff(t);
+            t.setTextSize(1);
+
+            char stamp[16];
+            if (r->epoch) Clock::formatEpochStamp(r->epoch, stamp, sizeof stamp);
+            else snprintf(stamp, sizeof stamp, "UP+%lu:%02lu",
+                          (unsigned long)(r->upSec / 60u), (unsigned long)(r->upSec % 60u));
+            const int stampW = t.textWidth(stamp);
+            char what[40];
+            snprintf(what, sizeof what, "%s %s", again ? "BACK" : "FIRST", detectionTypeName(ty));
+            while (what[0] && t.textWidth(what) > w - stampW - 22) what[strlen(what) - 1] = 0;
+            t.setTextColor(again ? Theme::AMBER : Theme::colorFor(ty), Theme::BG);
+            t.setCursor(6, y + 3);
+            t.print(what);
+            t.setTextColor(Theme::VAPOR_PINK, Theme::BG);
+            t.setCursor(w - stampW - 8, y + 3);
+            t.print(stamp);
+
+            char mac[24];
+            Privacy::mac(mac, sizeof mac, r->mac);   // the record keeps the real one
+            t.setTextColor(Theme::WHITE, Theme::BG);
+            t.setCursor(6, y + 13);
+            t.print(mac);
+            const char* cf = r->conf == (uint8_t)Confidence::HIGH_CONF ? "HIGH"
+                           : r->conf == (uint8_t)Confidence::MED_CONF  ? "MED" : "LOW";
+            char sig[40];
+            snprintf(sig, sizeof sig, "%ddBm %s x%u", (int)r->rssi, cf, (unsigned)(r->hits ? r->hits : 1));
+            const int sigX = 6 + t.textWidth("00:00:00:00:00:00") + 8;
+            while (sig[0] && t.textWidth(sig) > w - sigX - 10) sig[strlen(sig) - 1] = 0;
+            t.setTextColor(Theme::CYAN, Theme::BG);
+            t.setCursor(sigX, y + 13);
+            t.print(sig);
+
+            bool here = false;
+            for (uint8_t k = 0; k < eng.logCount() && !here; k++) {
+                const Detection* d = eng.logAt(k);
+                here = d && d->active && d->type == ty && memcmp(d->mac, r->mac, 6) == 0;
+            }
+            const char* pol = "";
+            switch (IgnoreList::policy(r->mac)) {
+                case IgnoreList::Policy::IGNORE:       pol = " IGN";    break;
+                case IgnoreList::Policy::TRUSTED:      pol = " TRUST";  break;
+                case IgnoreList::Policy::ALWAYS_ALERT: pol = " ALWAYS"; break;
+                default: break;
+            }
+            char status[24];
+            snprintf(status, sizeof status, "%s%s", here ? "HERE" : "GONE", pol);
+            const int statusW = t.textWidth(status);
+            char pv[40], who[40];
+            const char* reg = Regulars::nameFor(r->mac);
+            snprintf(who, sizeof who, "%s", reg ? reg : r->name[0] ? Privacy::name(r->name, pv, sizeof pv)
+                                          : r->vendor[0] ? r->vendor : "UNKNOWN");
+            while (who[0] && t.textWidth(who) > w - statusW - 22) who[strlen(who) - 1] = 0;
+            t.setTextColor(reg ? Theme::VAPOR_PINK : Theme::W95_HILITE, Theme::BG);
+            t.setCursor(6, y + 23);
+            t.print(who);
+            t.setTextColor(here ? Theme::GREEN : Theme::W95_SHADOW, Theme::BG);
+            t.setCursor(w - statusW - 8, y + 23);
+            t.print(status);
+        }
+        Theme::drawScrollbar(t, w - 4, bodyTop, bodyH, count, max, g_scroll);
+        Theme::drawButtonBar(t, ButtonId::LOG, footer);
+        if (infoPending) Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
         return;
     }
 
@@ -583,19 +754,36 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
 
         // Type label (colored), in the system font whatever the row before
         // left behind.
+        // A category list leads with who it is (its name, a regular's name
+        // or the maker) and puts the type on the line below: the column
+        // already says what kind of thing every row is.
+        const bool byName = s_cat != DetectionType::UNKNOWN;
+        char lead[24];
+        if (byName) {
+            char pv[40];
+            const char* reg = Regulars::nameFor(d->mac);
+            const char* who = reg ? reg : d->name[0] ? Privacy::name(d->name, pv, sizeof pv)
+                            : vendorText(*d)[0] ? vendorText(*d) : detectionTypeName(d->type);
+            snprintf(lead, sizeof lead, "%s", who);
+        } else {
+            snprintf(lead, sizeof lead, "%s", detectionTypeName(d->type));
+        }
         Theme::bodyFontOff(t);
         t.setTextSize(2);
+        // Room left for the time at the right edge.
+        if (byName) while (lead[0] && t.textWidth(lead) > w - 92) lead[strlen(lead) - 1] = 0;
         t.setTextColor(kept ? dim : Theme::colorFor(d->type), Theme::BG);
         t.setCursor(8, y + topPad);
-        t.print(detectionTypeName(d->type));
-        const int labelEnd = 8 + t.textWidth(detectionTypeName(d->type));
+        t.print(lead);
+        const int labelEnd = 8 + t.textWidth(lead);
 
         // MAC + RSSI line, in the body font (the system font at size 1
-        // everywhere but the large panels).
+        // everywhere but the large panels). The type, in a category list.
         Theme::bodyFontOn(t);
         t.setTextColor(kept ? dim : Theme::WHITE, Theme::BG);
         char mac[24];
-        Privacy::mac(mac, sizeof mac, d->mac);
+        if (byName) snprintf(mac, sizeof mac, "%s", detectionTypeName(d->type));
+        else        Privacy::mac(mac, sizeof mac, d->mac);
         t.setCursor(8, y + detailY);
         t.print(mac);
 
@@ -613,18 +801,32 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         // actually here: green up for nearer, red down for further, nothing
         // for the few dB of wobble a still device makes. The same arrow, and
         // the same deadband, as the raw scan's NEARBY list.
+        // Once the trail holds the last few readings this is the trend over
+        // them (a cyan dash when it is holding steady); until then, the
+        // two-point arrow so a new row still shows which way it is going.
         if (!kept && d->active) {
-            const int delta = (int)d->rssi - (int)d->prevRssi;
             const int ax = rssiX + t.textWidth("-100dBm") + 3, ay = y + detailY + (detailH - 7) / 2;
-            if (delta >= 4)       t.fillTriangle(ax, ay + 6, ax + 6, ay + 6, ax + 3, ay, Theme::GREEN);
-            else if (delta <= -4) t.fillTriangle(ax, ay, ax + 6, ay, ax + 3, ay + 6, Theme::RED);
+            int dir;
+            if (d->sparkCount >= 4) dir = Trail::trend(*d);
+            else {
+                const int delta = (int)d->rssi - (int)d->prevRssi;
+                dir = delta >= 4 ? 1 : delta <= -4 ? -1 : 2;
+            }
+            if (dir == 1)       t.fillTriangle(ax, ay + 6, ax + 6, ay + 6, ax + 3, ay, Theme::GREEN);
+            else if (dir == -1) t.fillTriangle(ax, ay, ax + 6, ay, ax + 3, ay + 6, Theme::RED);
+            else if (dir == 0)  t.drawFastHLine(ax, ay + 3, 6, Theme::CYAN);
         }
 
         // Hits
         t.setTextColor(kept ? dim : Theme::VAPOR_PURPLE, Theme::BG);
         t.setCursor(hitsX, y + detailY);
-        char hitsTxt[8];
-        snprintf(hitsTxt, sizeof hitsTxt, "x%u", d->hits);
+        // Plus what it matched on (MFG, UUID, OUI, SSID...), where that fits
+        // before the ignored tag. Rows read back from flash never knew.
+        char hitsTxt[20];
+        const char* ev = evidenceKindShortName(d->evidence);
+        if (ev[0]) snprintf(hitsTxt, sizeof hitsTxt, "x%u %s", d->hits, ev);
+        else       snprintf(hitsTxt, sizeof hitsTxt, "x%u", d->hits);
+        while (t.textWidth(hitsTxt) > w - 14 - hitsX && strlen(hitsTxt) > 2) hitsTxt[strlen(hitsTxt) - 1] = 0;
         t.print(hitsTxt);
         const int hitsEnd = hitsX + t.textWidth(hitsTxt);
 
@@ -672,10 +874,20 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         // keep the columns visibly separate at a glance.
         // A regular's neighbour-name comes first, in pink, then whatever the
         // device calls itself. "Gary" on its own when it calls itself nothing.
+        // The last minute of signal, just left of the time, when the gap is
+        // wide enough that the name keeps its room. Text always wins.
+        const int nameX = labelEnd + 8;
+        int nameRight = (w - tw - 14) - 6;
+        if (!kept && d->active && d->sparkCount >= 3) {
+            const int sw = 30, sh = 9, sx = (w - tw - 14) - sw - 8;
+            if (sx >= nameX + 18) {
+                drawRowSparkline(t, *d, sx, y + topPad + (nameH - sh) / 2, sw, sh);
+                nameRight = sx - 5;
+            }
+        }
         const char* reg = Regulars::nameFor(d->mac);
-        if (d->name[0] || reg) {
-            const int nameX   = labelEnd + 8;
-            const int nameMax = (w - tw - 14) - 6 - nameX;
+        if (!byName && (d->name[0] || reg)) {
+            const int nameMax = nameRight - nameX;
             if (nameMax > 0) {
                 char nm[sizeof(d->name) + 16];
                 char pv[40];

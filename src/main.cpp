@@ -11368,6 +11368,11 @@ void loop() {
                             if (d) openCardFromLog(*d);
                         }
                     } else {
+                    if (b == ButtonId::NONE) {
+                        const LogViewTap v = uiLogHitView(gestureStartX, gestureStartY, tft.width(), tft.height());
+                        if (v == LogViewTap::DEVICES) uiLogSetView(LogView::DEVICES);
+                        if (v == LogViewTap::EVENTS)  uiLogSetView(LogView::EVENTS);
+                    }
                     if (b == ButtonId::SCAN) { enterClear(); }
                     if (b == ButtonId::CLR)  {
                         if (clrArmedAt && now - clrArmedAt <= 3000) {

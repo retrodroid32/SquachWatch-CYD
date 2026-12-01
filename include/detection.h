@@ -263,6 +263,11 @@ public:
     // freshness check measures from this instead for that row.
     uint32_t latestRepeatMs() const { return _latestRepeatMs; }
     uint16_t countByType(DetectionType t) const { return _typeCounts[(uint8_t)t]; }
+    // New devices of this type since boot (not cut by the RAM ring or by
+    // going quiet): the total half of CLEAR's LIVE/TOTAL tiles. Fork extra.
+    uint16_t bootTypeCount(DetectionType t) const {
+        return (uint8_t)t < (uint8_t)DetectionType::COUNT ? _bootByType[(uint8_t)t] : 0;
+    }
 
     // Lifetime total across reboots (persisted to NVS), unlike the
     // live _typeCounts above which decay when a detection goes stale.
@@ -840,6 +845,7 @@ private:
 
     // Live counters (one per DetectionType)
     uint16_t _typeCounts[(uint8_t)DetectionType::COUNT] = {0};
+    uint16_t _bootByType[(uint8_t)DetectionType::COUNT] = {0};
 
     SdLog       _sd;
     Preferences _prefs;

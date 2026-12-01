@@ -4,6 +4,15 @@
 #include <stdint.h>
 #include "detection.h"
 
+// DEVICES: one row per device (the list LOG always had). EVENTS: every
+// first sighting and return the black box kept, newest first, view only.
+enum class LogView : uint8_t { DEVICES = 0, EVENTS = 1 };
+enum class LogViewTap : uint8_t { NONE = 0, DEVICES, EVENTS };
+LogView    uiLogView();
+void       uiLogSetView(LogView view);
+// The two tabs under the corner icons (not shown in a category list).
+LogViewTap uiLogHitView(int x, int y, int screenW, int screenH);
+
 void uiLogInit(TFT_eSPI& t);
 void uiLogLeave();                   // from loop() whenever the LOG is not up: lets its index go
 // confirmPending/confirmLabel: draws a modal "TRACK THIS TARGET?"

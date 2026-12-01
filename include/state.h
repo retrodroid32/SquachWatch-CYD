@@ -130,6 +130,47 @@ inline uint8_t catalogueIndex(DetectionType t) {
 // protect against -- hence the _CONF suffix.
 enum class Confidence : uint8_t { LOW_CONF, MED_CONF, HIGH_CONF };
 
+// What the classifier actually matched on, for the LOG row's short tag and
+// MORE INFO. A BLE company or service ID rides along in evidenceCode; a
+// Wi-Fi OUI is the address's own first three bytes. Fork extra.
+enum class EvidenceKind : uint8_t {
+    UNKNOWN = 0,
+    BLE_MFG, BLE_UUID, BLE_NAME, BLE_FINDMY, BLE_IBEACON,
+    WIFI_OUI, WIFI_SSID, WIFI_PWNAGOTCHI, WIFI_REMOTEID, WIFI_EVILTWIN, WIFI_DEAUTH,
+};
+inline const char* evidenceKindName(EvidenceKind e) {
+    switch (e) {
+        case EvidenceKind::BLE_MFG:         return "BLE company ID";
+        case EvidenceKind::BLE_UUID:        return "BLE service UUID";
+        case EvidenceKind::BLE_NAME:        return "BLE name";
+        case EvidenceKind::BLE_FINDMY:      return "Find My payload";
+        case EvidenceKind::BLE_IBEACON:     return "iBeacon payload";
+        case EvidenceKind::WIFI_OUI:        return "Wi-Fi OUI";
+        case EvidenceKind::WIFI_SSID:       return "Wi-Fi SSID";
+        case EvidenceKind::WIFI_PWNAGOTCHI: return "pwnagotchi frame";
+        case EvidenceKind::WIFI_REMOTEID:   return "Remote ID beacon";
+        case EvidenceKind::WIFI_EVILTWIN:   return "SSID/security conflict";
+        case EvidenceKind::WIFI_DEAUTH:     return "deauth burst";
+        default:                            return "";
+    }
+}
+inline const char* evidenceKindShortName(EvidenceKind e) {
+    switch (e) {
+        case EvidenceKind::BLE_MFG:         return "MFG";
+        case EvidenceKind::BLE_UUID:        return "UUID";
+        case EvidenceKind::BLE_NAME:        return "NAME";
+        case EvidenceKind::BLE_FINDMY:      return "FINDMY";
+        case EvidenceKind::BLE_IBEACON:     return "IBEACON";
+        case EvidenceKind::WIFI_OUI:        return "OUI";
+        case EvidenceKind::WIFI_SSID:       return "SSID";
+        case EvidenceKind::WIFI_PWNAGOTCHI: return "PWN";
+        case EvidenceKind::WIFI_REMOTEID:   return "RID";
+        case EvidenceKind::WIFI_EVILTWIN:   return "EVIL";
+        case EvidenceKind::WIFI_DEAUTH:     return "DEAUTH";
+        default:                            return "";
+    }
+}
+
 struct Detection {
     uint8_t        mac[6];
     int8_t         rssi;
@@ -209,6 +250,9 @@ struct Detection {
     // its owner, as the tracker's own advert says (trackers only). ownerMin
     // is the minute of uptime the state was first seen.
     uint8_t        owner;
+    // What it matched on (fork extra): see EvidenceKind.
+    EvidenceKind   evidence;
+    uint16_t       evidenceCode;
     uint16_t       ownerMin;
 };
 

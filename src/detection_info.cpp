@@ -100,7 +100,36 @@ const char* explainFor(DetectionType t, const char* vendor, const char* name,
                        const DetectionEngine& eng, const uint8_t* mac) {
     if (t == DetectionType::DRONE) return explainLive(t, eng, mac);
     const DeviceInfo::Device* d = DeviceInfo::find(t, vendor, name);
-    return d ? d->text : explain(t);
+    const char* text = d ? d->text : explain(t);
+    // What this device actually matched on, when the row is still in RAM
+    // and there is room: the card wraps at 320 characters.
+    if (!mac) return text;
+    const Detection* row = nullptr;
+    for (uint8_t i = 0; i < eng.logCount() && !row; i++) {
+        const Detection* r = eng.logAt(i);
+        if (r && r->type == t && memcmp(r->mac, mac, 6) == 0) row = r;
+    }
+    if (!row || row->evidence == EvidenceKind::UNKNOWN) return text;
+    char ev[48];
+    switch (row->evidence) {
+        case EvidenceKind::BLE_MFG:
+        case EvidenceKind::BLE_UUID:
+            if (row->evidenceCode) {
+                snprintf(ev, sizeof ev, "%s 0x%04X", evidenceKindName(row->evidence), (unsigned)row->evidenceCode);
+                break;
+            }
+            // fall through
+        default:
+            snprintf(ev, sizeof ev, "%s", evidenceKindName(row->evidence));
+            break;
+        case EvidenceKind::WIFI_OUI:
+            snprintf(ev, sizeof ev, "%s %02X:%02X:%02X", evidenceKindName(row->evidence),
+                     row->mac[0], row->mac[1], row->mac[2]);
+            break;
+    }
+    static char buf[320];
+    const int n = snprintf(buf, sizeof buf, "%s Matched by %s.", text, ev);
+    return (n > 0 && n < (int)sizeof buf) ? buf : text;
 }
 
 // ---- the info card's short lines --------------------------------------------

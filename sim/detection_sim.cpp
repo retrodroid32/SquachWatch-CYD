@@ -20,6 +20,7 @@
 #include "settings.h"
 #include "ignore_list.h"
 #include "trail.h"
+#include "blackbox.h"
 #include <cstring>
 #if defined(CYD_GPS)
 #include "wardrive.h"
@@ -119,8 +120,11 @@ void DetectionEngine::resetLifetime() {
 
 void DetectionEngine::pushLog(const Detection& d) {
     _log[_logHead] = d;
+    _log[_logHead].prevRssi = d.rssi;                 // no trend on a first sight
+    _log[_logHead].prevAt   = (uint8_t)(millis() >> 11);
     Trail::noteSighting(_log[_logHead], d.rssi, millis());
     _log[_logHead].repeats = 1;
+    BlackBox::noteDetection(d, false);
     _latest = &_log[_logHead];
     _latestNew = true;   // the stand-in only ever pushes; nothing here reactivates
     _latestSeq = _latestSeq + 1;
@@ -129,6 +133,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     if ((uint8_t)d.type < (uint8_t)DetectionType::COUNT) {
         _typeCounts[(uint8_t)d.type]++;
         _lifetimeByType[(uint8_t)d.type]++;   // the DEX and the outfits read this
+        _bootByType[(uint8_t)d.type]++;
     }
     _lifetimeTotal++;
 }
@@ -148,6 +153,9 @@ void DetectionEngine::postDeauth(const uint8_t*, int8_t, uint8_t, bool) {}
 namespace Settings {
 __attribute__((weak)) uint8_t alertMinRepeats(DetectionType) { return 1; }
 __attribute__((weak)) bool    typeEnabled(DetectionType)     { return true; }
+}
+namespace BlackBox {
+__attribute__((weak)) void noteDetection(const Detection&, bool) {}
 }
 namespace IgnoreList {
 __attribute__((weak)) bool snoozed(const uint8_t*)     { return false; }
@@ -178,10 +186,14 @@ void DetectionEngine::postBle(Detection d) {
         Detection& row = _log[slot];
         if (row.type != d.type || memcmp(row.mac, d.mac, 6) != 0) continue;
         const bool reactivating = !row.active;
+        const uint8_t nowAt = (uint8_t)(millis() >> 11);
+        if (row.prevAt != nowAt) { row.prevRssi = row.rssi; row.prevAt = nowAt; }
         row.rssi = d.rssi;
         row.lastSeen = millis();
+        Trail::noteSighting(row, d.rssi, millis());
         noteRepeat(row, reactivating);
         if (reactivating) {
+            BlackBox::noteDetection(row, true);
             row.active = true; row.restored = 0; row.hits++; row.firstSeen = millis();
             _typeCounts[(uint8_t)d.type]++;
             _latest = &row; _latestNew = false; _latestSeq = _latestSeq + 1;

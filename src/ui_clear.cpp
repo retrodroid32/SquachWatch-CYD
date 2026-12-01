@@ -3276,6 +3276,26 @@ static const char* counterLabel(DetectionType t) {
 static bool mineColumn()   { return MyAlerts::count() > 0; }
 static bool beaconFolded() { return mineColumn() && Settings::typeEnabled(DetectionType::IBEACON); }
 
+bool uiClearColumnHolds(DetectionType column, DetectionType d) {
+    if (d == column) return true;
+    switch (column) {
+        case DetectionType::AIRTAG:
+            return d == DetectionType::GOOGLE_TAG || d == DetectionType::TILE || d == DetectionType::SAMSUNG_TAG ||
+                   (d == DetectionType::IBEACON && beaconFolded());
+        case DetectionType::CAMERA: return d == DetectionType::RING || d == DetectionType::LISTENER;
+        case DetectionType::HACKER: return d == DetectionType::EVILTWIN;
+        default:                    return false;
+    }
+}
+
+// The column's devices since boot, folded the same way as its live count.
+static uint16_t counterBoot(const DetectionEngine& eng, DetectionType column) {
+    uint32_t n = 0;
+    for (uint8_t d = 1; d < (uint8_t)DetectionType::COUNT; d++)
+        if (uiClearColumnHolds(column, (DetectionType)d)) n += eng.bootTypeCount((DetectionType)d);
+    return n > 0xFFFF ? 0xFFFF : (uint16_t)n;
+}
+
 static uint16_t counterCount(const DetectionEngine& eng, DetectionType t) {
     uint16_t n = eng.countByType(t);
     if (t == DetectionType::AIRTAG && beaconFolded()) n += eng.countByType(DetectionType::IBEACON);
@@ -3391,17 +3411,6 @@ static void drawCounterLine(TFT_eSPI& t, int w, int y, const DetectionEngine& en
 }
 
 // The same folds, asked the other way round: which column a device lands in.
-bool uiClearColumnHolds(DetectionType column, DetectionType d) {
-    if (d == column) return true;
-    switch (column) {
-        case DetectionType::AIRTAG:
-            return d == DetectionType::GOOGLE_TAG || d == DetectionType::TILE || d == DetectionType::SAMSUNG_TAG ||
-                   (d == DetectionType::IBEACON && beaconFolded());
-        case DetectionType::CAMERA: return d == DetectionType::RING || d == DetectionType::LISTENER;
-        case DetectionType::HACKER: return d == DetectionType::EVILTWIN;
-        default:                    return false;
-    }
-}
 
 // All types in one place, chunked into rows of at most MAX_PER_ROW at
 // draw time (see uiClearTick()) instead of two hand-split arrays --
@@ -5662,11 +5671,15 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
         // and go.
         const uint8_t perRowCap = landscape ? MAX_COUNTER_TYPES : MAX_PER_ROW_PORTRAIT;
         uint16_t tileW[MAX_COUNTER_TYPES];
-        char     tileTxt[MAX_COUNTER_TYPES][14];
+        char     tileTxt[MAX_COUNTER_TYPES][18];
         for (uint8_t i = 0; i < counterN; i++) {
-            if (miniTiles) snprintf(tileTxt[i], sizeof(tileTxt[i]), "%u", counterCount(eng, counterTypes[i]));
-            else           snprintf(tileTxt[i], sizeof(tileTxt[i]), "%s %u", counterLabel(counterTypes[i]),
-                                    counterCount(eng, counterTypes[i]));
+            // Here now, and how many this boot when that is more: "FLOCK 2/5".
+            const unsigned live = counterCount(eng, counterTypes[i]);
+            const unsigned seen = counterBoot(eng, counterTypes[i]);
+            if (miniTiles)        snprintf(tileTxt[i], sizeof(tileTxt[i]), "%u", live);
+            else if (seen > live) snprintf(tileTxt[i], sizeof(tileTxt[i]), "%s %u/%u", counterLabel(counterTypes[i]),
+                                           live, seen > 999 ? 999 : seen);
+            else                  snprintf(tileTxt[i], sizeof(tileTxt[i]), "%s %u", counterLabel(counterTypes[i]), live);
             tileW[i] = (uint16_t)(((int)strlen(tileTxt[i]) * XP_ADV + 10 + XP_ICON_W) * tileK);
         }
         int tileGap = 4 * tileK, tilePad = 5 * tileK;

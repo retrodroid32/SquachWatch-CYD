@@ -609,6 +609,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
                 uint16_t mfgId = (uint8_t)mfg[0] | ((uint8_t)mfg[1] << 8);
                 det.type = lookupMfgId(mfgId);
                 label    = mfgIdName(mfgId);
+                if (det.type != DetectionType::UNKNOWN) { det.evidence = EvidenceKind::BLE_MFG; det.evidenceCode = mfgId; }
                 // Apple's company ID alone is every Apple device, so it
                 // still has to be confirmed as a tag. That check now
                 // runs against the RAW advert rather than this parsed
@@ -618,6 +619,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
                                          (uint8_t)adv->getPayload().size())) {
                         det.type = DetectionType::UNKNOWN;
                         label    = nullptr;
+                        det.evidence = EvidenceKind::UNKNOWN; det.evidenceCode = 0;
                         // Apple's company ID is also how an iBeacon announces
                         // itself, so this is where they used to die: not an
                         // AirTag, therefore nothing, therefore dropped. They
@@ -626,6 +628,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
                         const uint8_t* b = mfg;
                         if (isIBeacon(b, (uint8_t)mfgLen)) {
                             det.type = DetectionType::IBEACON;
+                            det.evidence = EvidenceKind::BLE_IBEACON; det.evidenceCode = 0x004C;
                             // Major and minor are BIG endian here, unlike the
                             // company ID two bytes earlier -- Apple's format
                             // is network order inside the block and Bluetooth
@@ -646,6 +649,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
                             // with microphones, and certain (see the rule).
                             det.type = DetectionType::LISTENER;
                             label    = "HomePod";
+                            det.evidence = EvidenceKind::BLE_MFG; det.evidenceCode = 0x004C;
                         }
                     }
                 }
@@ -661,6 +665,9 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
             isAirTagPayload(adv->getPayload().data(), (uint8_t)adv->getPayload().size())) {
             det.type = DetectionType::AIRTAG;
         }
+        // An AirTag is only ever accepted on its Find My structure, so that
+        // is the evidence, whichever check got there.
+        if (det.type == DetectionType::AIRTAG) { det.evidence = EvidenceKind::BLE_FINDMY; det.evidenceCode = 0x004C; }
 
         // Remote ID (issue #15). A real drone's advert is its service data and
         // nothing else -- the 25-byte message fills all 31 bytes -- so 0xFFFA
@@ -670,6 +677,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
             RemoteId::present(adv->getPayload().data(), (uint8_t)adv->getPayload().size())) {
             det.type = DetectionType::DRONE;
             label    = uuidName(0xFFFA);
+            det.evidence = EvidenceKind::BLE_UUID; det.evidenceCode = 0xFFFA;
         }
 
         // Axon's body-cam tag, "BWCDEVICE": the strongest Axon signature there
@@ -679,6 +687,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         if (det.type == DetectionType::UNKNOWN && isAxonBwcPayload(raw, rawLen)) {
             det.type = DetectionType::AXON;
             label    = "Axon-BWC";
+            det.evidence = EvidenceKind::BLE_NAME;   // the BWCDEVICE tag in the advert
         }
         // Google's Find Hub trackers (Moto Tag, Chipolo Point, Pebblebee,
         // eufy and the rest): FMDN's own frame types, which an Eddystone shop
@@ -686,6 +695,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         if (det.type == DetectionType::UNKNOWN && isFmdnPayload(raw, rawLen)) {
             det.type = DetectionType::GOOGLE_TAG;
             label    = "FindHub";
+            det.evidence = EvidenceKind::BLE_UUID; det.evidenceCode = 0xFEAA;
         }
         // A known UUID carried as service data rather than in the UUID list --
         // how most trackers (Tile, the DULT standard) actually advertise.
@@ -693,6 +703,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
             if (const uint16_t u = serviceDataUuid(raw, rawLen)) {
                 det.type = lookupUuid(u);
                 label    = uuidName(u);
+                if (det.type != DetectionType::UNKNOWN) { det.evidence = EvidenceKind::BLE_UUID; det.evidenceCode = u; }
             }
         }
 
@@ -715,6 +726,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
                         if (u.equals(NimBLEUUID((uint16_t)k))) {
                             det.type = lookupUuid(k);
                             label    = uuidName(k);
+                            if (det.type != DetectionType::UNKNOWN) { det.evidence = EvidenceKind::BLE_UUID; det.evidenceCode = k; }
                             break;
                         }
                     }
@@ -731,6 +743,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
                     static const NimBLEUUID kFlockGatt("e8ccbb38-9532-46a8-9fe5-1814df172e6f");
                     if (u.equals(kFlockGatt)) {
                         det.type = DetectionType::FLOCK;   // labelled Flock-BLE below, like every Flock advert
+                        det.evidence = EvidenceKind::BLE_UUID;
                         break;
                     }
                 }
@@ -742,6 +755,7 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
             det.type = lookupBtName(det.name);
             label    = nullptr;          // the name itself identifies it
             matchedByName = (det.type != DetectionType::UNKNOWN);
+            if (matchedByName) det.evidence = EvidenceKind::BLE_NAME;
         }
         if (det.type == DetectionType::UNKNOWN) return;
         // BLE matches on service UUIDs, company IDs and device names --
@@ -2101,6 +2115,7 @@ void DetectionEngine::processDeauthQ() {
             d.channel = e.channel;
             d.type    = DetectionType::DEAUTH;
             d.conf    = confidenceFor(DetectionType::DEAUTH);
+            d.evidence = EvidenceKind::WIFI_DEAUTH;
             d.vendor = "Deauth";
             d.firstSeen = d.lastSeen = now;
             // hits doubles as "how many frames triggered this" here,
@@ -2212,6 +2227,7 @@ void DetectionEngine::postBle(Detection d) {
             _log[slot].lastSeen = millis();
             noteRepeat(_log[slot], reactivating);
             Trail::noteSighting(_log[slot], d.rssi, millis());
+            if (_log[slot].evidence == EvidenceKind::UNKNOWN) { _log[slot].evidence = d.evidence; _log[slot].evidenceCode = d.evidenceCode; }
             Trail::noteOwner(_log[slot], d.owner, millis());
             Bingo::note(d.type);
             Dex::note(d.type, d.rssi);
@@ -2731,6 +2747,7 @@ void DetectionEngine::processWiFiQ() {
         // throwaway SSID must not be fed to the AP tracker as if it were a
         // network somebody might be impersonating.
         bool evilTwin = false;
+        EvidenceKind evidence = EvidenceKind::UNKNOWN;
         // MY ALERTS: the owner's own patterns. After the evil-twin check, so
         // the AP tracker still hears every named network, and ahead of the
         // signature tables: somebody who typed "veh*" wants to hear about
@@ -2739,24 +2756,30 @@ void DetectionEngine::processWiFiQ() {
         if (e.pwnagotchi) {
             t = DetectionType::HACKER;
             conf = Confidence::HIGH_CONF;
+            evidence = EvidenceKind::WIFI_PWNAGOTCHI;
         } else if (e.drone) {
             // The same claim the Bluetooth form makes, in the same bytes.
             t = DetectionType::DRONE;
             conf = confidenceFor(t);
+            evidence = EvidenceKind::WIFI_REMOTEID;
         } else if ((evilTwin = (e.ssid[0] && noteApBeacon(e.mac, e.ssid, e.encrypted)))) {
             t = DetectionType::EVILTWIN;
+            evidence = EvidenceKind::WIFI_EVILTWIN;
         } else if (e.ssid[0] && (mine = MyAlerts::match(e.ssid)) >= 0) {
             t = DetectionType::MINE;
             conf = Confidence::HIGH_CONF;   // the owner said so, by name
+            evidence = EvidenceKind::WIFI_SSID;
         } else {
             // Check OUI first (per DESIGN.md §6.2 precedence); fall back
             // to the SSID prefix (e.g. an Axon/Flock unit in pairing
             // mode, broadcasting from a WiFi module OUI we don't
             // otherwise know) if the OUI itself didn't match anything.
             t = lookupOui(e.mac, &conf);
+            if (t != DetectionType::UNKNOWN) evidence = EvidenceKind::WIFI_OUI;
             if (t == DetectionType::UNKNOWN && e.ssid[0]) {
                 t = lookupSsid(e.ssid);
                 matchedBySsid = (t != DetectionType::UNKNOWN);
+                if (matchedBySsid) evidence = EvidenceKind::WIFI_SSID;
                 // The SSID tables have no per-row grade, so an SSID match
                 // falls back to what the type is worth.
                 if (matchedBySsid) conf = confidenceFor(t);
@@ -2793,6 +2816,7 @@ void DetectionEngine::processWiFiQ() {
                 _log[slot].lastSeen = millis();
                 _log[slot].channel = e.channel;
                 noteRepeat(_log[slot], reactivating);
+                if (_log[slot].evidence == EvidenceKind::UNKNOWN) _log[slot].evidence = evidence;
                 Trail::noteSighting(_log[slot], e.rssi, millis());
                 if (reactivating) {
                     _log[slot].active = true;
@@ -2816,6 +2840,7 @@ void DetectionEngine::processWiFiQ() {
         d.channel = e.channel;
         d.type    = t;
         d.conf    = (t == DetectionType::EVILTWIN) ? confidenceFor(t) : conf;
+        d.evidence = evidence;
         // Vendor label: from the SSID-prefix table if that's what
         // matched, otherwise from the OUI table. An evil twin gets
         // neither -- what matters is which network is being
@@ -2904,7 +2929,10 @@ void DetectionEngine::pushLog(const Detection& d) {
                   d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5], (unsigned)d.channel, (int)d.rssi);
 #endif
     _lifetimeTotal++;
-    if ((uint8_t)d.type < (uint8_t)DetectionType::COUNT) _lifetimeByType[(uint8_t)d.type]++;
+    if ((uint8_t)d.type < (uint8_t)DetectionType::COUNT) {
+        _lifetimeByType[(uint8_t)d.type]++;
+        if (_bootByType[(uint8_t)d.type] != 0xFFFF) _bootByType[(uint8_t)d.type]++;
+    }
     // Counted here, on the Bluetooth host task, and written to flash from
     // loop() (see saveLifetime). A flash write stalls both cores for a
     // millisecond and every so often for a sector erase, and two of them
