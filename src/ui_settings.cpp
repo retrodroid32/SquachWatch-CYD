@@ -1875,7 +1875,7 @@ void uiSettingsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
     // too, so the answer is cached here once a frame. Same pattern ui_clear.cpp
     // uses for the crowd's tap targets.
     s_hasWatch = eng.watchTargetCount() > 0;
-    s_hasHunt  = eng.huntKind()  != DetectionEngine::WatchKind::NONE;
+    s_hasHunt  = eng.huntTargetCount() > 0;
     s_dexCaught = uiDexCaught(eng);
     char pv[40];
     if (s_hasWatch) {
@@ -1887,7 +1887,14 @@ void uiSettingsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
             snprintf(s_watchLabel, sizeof s_watchLabel, "%u DEVICES", (unsigned)eng.watchTargetCount());
         s_watchLabel[sizeof(s_watchLabel) - 1] = 0;
     }
-    if (s_hasHunt)  { strncpy(s_huntLabel,  Privacy::name(eng.huntLabel(),  pv, sizeof pv), sizeof(s_huntLabel)  - 1); s_huntLabel[sizeof(s_huntLabel)  - 1] = 0; }
+    if (s_hasHunt) {
+        DetectionEngine::HuntTargetInfo first;
+        if (eng.huntTargetCount() == 1 && eng.huntTargetInfo(0, first))
+            strncpy(s_huntLabel, Privacy::name(first.label, pv, sizeof pv), sizeof(s_huntLabel) - 1);
+        else
+            snprintf(s_huntLabel, sizeof s_huntLabel, "%u DEVICES", (unsigned)eng.huntTargetCount());
+        s_huntLabel[sizeof(s_huntLabel) - 1] = 0;
+    }
 
     int top, bodyBottom, rowH, headerH, tallH;
     computeGeom(t, h, top, bodyBottom, rowH, headerH, tallH);

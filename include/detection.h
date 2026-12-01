@@ -9,6 +9,7 @@
 #include "remote_id.h"
 #include "spam_watch.h"
 #include "watch_targets.h"
+#include "hunt_targets.h"
 #include <Preferences.h>
 #include <cstring>   // memcmp, for the inline isWatched()/isHunted() below
 
@@ -539,20 +540,39 @@ public:
     // actively looking at already, so there's nothing to pop up over.
     // rawKind (RawBleKind): what the raw scan took the device for. A phone's
     // kind turns on the ID-change watch below; 0 for everything else.
-    void huntBle(const uint8_t* mac, const char* name, uint8_t rawKind = 0);
-    void huntWifi(const uint8_t* bssid, const char* ssid);
-    void clearHunt();
-    // The hunt half of isWatched(), and for the same reason: HUNT was the
-    // other one-way door -- clearHunt() had no caller outside the wipe, so a
-    // hunt could only be replaced, never ended.
-    bool isHunted(const uint8_t* mac, bool ble) const {
-        if (_huntKind != (ble ? WatchKind::BLE : WatchKind::WIFI)) return false;
-        return memcmp(mac, _huntMac, 6) == 0;
-    }
-    WatchKind huntKind() const { return _huntKind; }
+    //
+    // Up to eight HUNT targets at once (hunt_targets.h; a fork extra):
+    // HUNT TARGETS ranks them by live signal and one at a time is on the
+    // gauge (the "active" one, below). huntBle()/huntWifi() put a device on
+    // the list and on the gauge, as upstream's callers expect.
+    static const uint8_t HUNT_TARGET_CAP = HuntTargets::CAP;
+    using HuntTargetInfo     = HuntTargets::Info;
+    using HuntSignalSnapshot = HuntTargets::Snapshot;
+    using HuntToggle         = HuntTargets::Toggle;
+    HuntToggle toggleHuntBle(const uint8_t* mac, const char* name);
+    HuntToggle toggleHuntWifi(const uint8_t* bssid, const char* ssid);
+    uint8_t    huntTargetCount() const;
+    bool       huntTargetInfo(uint8_t idx, HuntTargetInfo& out) const;
+    bool       activateHuntTarget(uint8_t idx);
+    void       deactivateHunt();   // leave the gauge; the list stays
+    void       clearHunts();       // every target off the list
+    // rawKind (RawBleKind): what the raw scan took the device for. A phone's
+    // kind turns on the ID-change watch below; 0 for everything else.
+    bool huntBle(const uint8_t* mac, const char* name, uint8_t rawKind = 0);
+    bool huntWifi(const uint8_t* bssid, const char* ssid);
+    void clearHunt();   // the active target off the list
+    // The hunt half of isWatched(): any target on the list.
+    bool isHunted(const uint8_t* mac, bool ble) const;
+    WatchKind huntKind() const { return _huntKind; }   // the gauge's target, if any
     const char* huntLabel() const { return _huntLabel; }
-    uint8_t huntRssiCount() const { return _huntRssiCount; }
+    uint8_t huntRssiCount() const;
     int8_t  huntRssiAt(uint8_t idx) const;
+    // The gauge's readings at one instant: a reading arriving on the radio
+    // task mid-frame cannot mix a new timestamp with an old count.
+    bool    huntSignalSnapshot(HuntSignalSnapshot& out) const;
+    // Heard within the radio-loss window (hunt_signal.h), not just "in the
+    // log": a target that has gone reads NO SIGNAL, not its last strength.
+    bool    huntSignalFresh(uint32_t now) const;
 
     // Called from the BLE scan callback (every advertisement, any
     // mode) -- public for the same reason postBle()/postRawBle() are:
@@ -618,6 +638,7 @@ public:
     // YES: the hunt follows the new address, keeping its readings.
     void huntSwapAccept(uint32_t now) {
         if (!_swapReady) return;
+        huntRetarget(_swapMac);
         memcpy(_huntMac, _swapMac, 6);
         _huntSeenMs = now; _huntSeenRssi = _swapRssi;
         _swapReady = false;
@@ -778,13 +799,14 @@ private:
     // fields above rather than reusing them, so HUNT and WATCH can
     // point at two different devices at once. checkHuntWifi() is called
     // from processWiFiQ() the same way checkWatchWifi() is.
-    WatchKind _huntKind = WatchKind::NONE;
+    // The HUNT list, and a copy of its active target that the BLE task's
+    // ID-change watch (checkHuntSwap) reads without taking the lock.
+    HuntTargets _hunts;
+    volatile WatchKind _huntKind = WatchKind::NONE;
     uint8_t   _huntMac[6] = {0};
     char      _huntLabel[24] = "";
-    int8_t    _huntRssiHist[WATCH_RSSI_CAP] = {0};
-    uint8_t   _huntRssiHead  = 0;
-    uint8_t   _huntRssiCount = 0;
-    uint32_t  _huntRssiLastMs = 0;
+    void huntMirrorActive();                    // _huntKind/_huntMac/_huntLabel from the list
+    void huntRetarget(const uint8_t* newMac);   // swap accepted: the list entry follows
     // The ID-change watch (checkHuntSwap). _huntSeenMs/_huntSeenRssi are the
     // target's last advert, every one, not the gauge's 2 s samples.
     uint8_t   _huntBleKind = 0;
@@ -800,8 +822,7 @@ private:
         _huntBleKind = kind; _huntSeenMs = 0; _huntSeenRssi = 0;
         _huntOthersN = 0; _swapReady = false;
     }
-    void checkHuntWifi(const uint8_t* mac, int8_t rssi);
-    void recordHuntRssi(int8_t rssi);
+    void checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel = 0);
 
     // The most recently decoded Remote ID broadcast, and whose it is.
     RemoteId::Info _rid;
@@ -881,3 +902,5 @@ private:
 #endif
     void decayChannelActivity();
 };
+
+#include "detection_hunt.inl"

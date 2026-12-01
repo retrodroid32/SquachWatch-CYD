@@ -134,7 +134,13 @@ void DetectionEngine::pushLog(const Detection& d) {
 }
 
 // Radio-fed entry points: inert here, nothing calls them in the sim.
-void DetectionEngine::postWiFi(const uint8_t*, int8_t, uint8_t, const char*, bool, bool, bool) {}
+// A Wi-Fi frame: nothing is classified here, but WATCH and HUNT hear it as on
+// the board, channel and all.
+void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool) {
+    if (!mac) return;
+    checkWatchWifi(mac, rssi);
+    checkHuntWifi(mac, rssi, channel);
+}
 void DetectionEngine::postDeauth(const uint8_t*, int8_t, uint8_t, bool) {}
 // Host tests link this file without settings.cpp; these stand in there
 // (every type on, alert on first sighting). The emulator links the real ones,
@@ -165,6 +171,7 @@ void DetectionEngine::noteRepeat(Detection& row, bool reactivating) {
 }
 void DetectionEngine::postBle(Detection d) {
     checkWatchBle(d.mac, d.rssi);   // every advert, known type or not, as on the board
+    checkHuntBle(d.mac, d.rssi);
     if (!Settings::typeEnabled(d.type)) return;
     for (uint8_t i = 0; i < _logCount; i++) {
         const uint8_t slot = (uint8_t)((_logHead + LOG_CAP - 1 - i) % LOG_CAP);
@@ -262,38 +269,19 @@ void DetectionEngine::checkWatchWifi(const uint8_t* mac, int8_t rssi) {
     if (mac) _watch.hear(mac, TargetKind::WIFI, rssi, millis(), simWatchQuiet);
 }
 
-void DetectionEngine::huntBle(const uint8_t* mac, const char* name, uint8_t rawKind) {
-    huntSwapReset(rawKind);
-    _huntKind = WatchKind::BLE;
-    if (mac) memcpy(_huntMac, mac, 6);
-    snprintf(_huntLabel, sizeof(_huntLabel), "%s", name ? name : "");
-    _huntRssiCount = 0;
-}
-void DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
-    huntSwapReset(0);
-    _huntKind = WatchKind::WIFI;
-    if (bssid) memcpy(_huntMac, bssid, 6);
-    snprintf(_huntLabel, sizeof(_huntLabel), "%s", ssid ? ssid : "");
-    _huntRssiCount = 0;
-}
-void DetectionEngine::clearHunt() { huntSwapReset(0); _huntKind = WatchKind::NONE; _huntLabel[0] = 0; _huntRssiCount = 0; }
-int8_t DetectionEngine::huntRssiAt(uint8_t idx) const {
-    if (idx >= _huntRssiCount) return 0;
-    uint8_t slot = (uint8_t)((_huntRssiHead + WATCH_RSSI_CAP - _huntRssiCount + idx) % WATCH_RSSI_CAP);
-    return _huntRssiHist[slot];
-}
-// The emulator has no radio, but a test can hand this samples by hand -- the
-// hunt screen's CAUGHT state is checked that way (main_sim.cpp, "hunt" --pose 1).
+// The HUNT list is the board's own (detection_hunt.inl). A reading fed in
+// here -- by the emulator's scripted hunts and the hunt tests -- goes
+// through the same list, so CAUGHT and NO SIGNAL behave as on the board.
 void DetectionEngine::checkHuntBle(const uint8_t* mac, int8_t rssi) {
-    if (_huntKind != WatchKind::BLE || memcmp(mac, _huntMac, 6) != 0) return;
-    _huntSeenMs = millis(); _huntSeenRssi = rssi;
-    recordHuntRssi(rssi);
+    if (!mac) return;
+    const uint32_t now = millis();
+    const bool heard = _hunts.hear(mac, TargetKind::BLE, rssi, 0, now);
+    if (heard && _huntKind == WatchKind::BLE && memcmp(mac, _huntMac, 6) == 0) {
+        _huntSeenMs = now; _huntSeenRssi = rssi;
+    }
 }
-void DetectionEngine::checkHuntWifi(const uint8_t*, int8_t) {}
-void DetectionEngine::recordHuntRssi(int8_t rssi) {
-    _huntRssiHist[_huntRssiHead] = rssi;
-    _huntRssiHead = (uint8_t)((_huntRssiHead + 1) % WATCH_RSSI_CAP);
-    if (_huntRssiCount < WATCH_RSSI_CAP) _huntRssiCount++;
+void DetectionEngine::checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel) {
+    if (mac) _hunts.hear(mac, TargetKind::WIFI, rssi, channel, millis());
 }
 
 // ---- housekeeping the real engine runs from loop() -------------------

@@ -288,7 +288,8 @@ enum class AppState : uint8_t {
     CRYPTID_GUIDE    = 43, // CRYPTID FIELD GUIDE, from Settings: Mothman's page. See ui_cryptid_guide.h.
     ALERT_RULES      = 44, // ALERT RULES (fork extra), from Settings: per-type alert, confidence,
                            // cooldown and wake. See ui_alertrules.h.
-    WATCH_LIST       = 45  // WATCH TARGETS (fork extra): every watched device. See ui_watchalert.h.
+    WATCH_LIST       = 45, // WATCH TARGETS (fork extra): every watched device. See ui_watchalert.h.
+    HUNT_LIST        = 46  // HUNT TARGETS (fork extra): every HUNT target, ranked. See ui_hunt.h.
 };
 
 enum class ButtonId : uint8_t {

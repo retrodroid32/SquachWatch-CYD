@@ -2261,45 +2261,63 @@ static int16_t drawGpsLabel(TFT_eSPI& t, int w) {
 #endif
 static int16_t s_wpX = 0, s_wpY = 0, s_wpW = 0, s_wpH = 0;
 
+// The HUNT pill's hit box, beside the WATCH pill's (fork extra: each opens
+// its own roster).
+static bool    s_huntPillOn = false;
+static int16_t s_hpX = 0, s_hpY = 0, s_hpW = 0, s_hpH = 0;
+
+// One pill: an eye (struck through for HUNT), its text, and an amber dot
+// when `dot`. Returns its width.
+static int drawOnePill(TFT_eSPI& t, int x, const char* txt, uint16_t accent, bool hunt, bool dot,
+                       int16_t& hx, int16_t& hy, int16_t& hw, int16_t& hh) {
+    const int bh = 16;   // 16 in a 20px bar: two rows of clearance top and bottom
+    const int bw = 16 + t.textWidth(txt) + 7 + (dot ? 9 : 0);
+    const int y = (20 - bh) / 2;
+    t.fillRoundRect(x, y, bw, bh, 4, Theme::BG);
+    t.drawRoundRect(x, y, bw, bh, 4, accent);
+    t.drawCircle(x + 9, y + bh / 2, 4, accent);
+    t.fillCircle(x + 9, y + bh / 2, 1, accent);
+    if (hunt) t.drawFastHLine(x + 3, y + bh / 2, 12, accent);
+    t.setTextColor(accent, Theme::BG);
+    t.setCursor(x + 16, y + (bh - 8) / 2);
+    t.print(txt);
+    if (dot) t.fillCircle(x + bw - 8, y + bh / 2, 3, Theme::AMBER);   // a card went unacknowledged
+    // A finger-sized target: the bar is only 20px tall, so grow downward.
+    hx = (int16_t)(x - 4); hy = 0; hw = (int16_t)(bw + 8); hh = (int16_t)(bh + 14);
+    return bw;
+}
+
 // spanR: the right end of the free span. -1 keeps the old fixed reserve for
 // the rotate button and the padlock; the watch passes the corner clock's
 // left edge instead, which already sits left of both.
-// watchN: how many devices are on the WATCH list (shown when more than one);
-// unread: how many of their cards went unacknowledged -- an amber dot.
+// watchN / huntN: how many devices are on each list (shown when more than
+// one); unread: WATCH cards that went unacknowledged.
 static void drawWatchPill(TFT_eSPI& t, int screenW, bool watching, bool hunting, int spanR = -1,
-                          uint8_t watchN = 0, uint8_t unread = 0) {
-    // HUNT wins the label when both are set: it is the active, look-at-me mode.
-    // The two are independent slots (see DetectionEngine), so both can be on.
-    char watchTxt[10];
+                          uint8_t watchN = 0, uint8_t unread = 0, uint8_t huntN = 0) {
+    char watchTxt[10], huntTxt[10];
     snprintf(watchTxt, sizeof watchTxt, watchN > 1 ? "WATCH %u" : "WATCH", (unsigned)watchN);
-    const char* txt = hunting ? "HUNT" : watchTxt;
-    const uint16_t accent = hunting ? Theme::AMBER : Theme::CYAN;
+    snprintf(huntTxt, sizeof huntTxt, huntN > 1 ? "HUNT %u" : "HUNT", (unsigned)huntN);
     t.setTextSize(1);
-    // 16 in a 20px bar: two rows of clearance top and bottom.
-    const int bh = 16;
-    const int bw = 16 + t.textWidth(txt) + 7 + (unread ? 9 : 0);   // room for the unread dot
+    const int gap = 4;
+    const int ww = watching ? 16 + t.textWidth(watchTxt) + 7 + (unread ? 9 : 0) : 0;
+    const int hw = hunting  ? 16 + t.textWidth(huntTxt) + 7 : 0;
+    const int total = ww + hw + (watching && hunting ? gap : 0);
     // Left edge of the free span, past the gear. The right limit is the rotate
     // icon (28) plus the lock (26) -- reserve both whether or not either is
     // showing, so the pill cannot move when a PIN is set or rotation locked.
     const int spanL = 32;
     if (spanR < 0) spanR = screenW - 54;
-    int x = spanL + ((spanR - spanL) - bw) / 2;
+    int x = spanL + ((spanR - spanL) - total) / 2;
     if (x < spanL) x = spanL;
-    const int y = (20 - bh) / 2;
-    t.fillRoundRect(x, y, bw, bh, 4, Theme::BG);
-    t.drawRoundRect(x, y, bw, bh, 4, accent);
-    // An eye: open for a passive watch, with a line through it for a hunt.
-    t.drawCircle(x + 9, y + bh / 2, 4, accent);
-    t.fillCircle(x + 9, y + bh / 2, 1, accent);
-    if (hunting) t.drawFastHLine(x + 3, y + bh / 2, 12, accent);
-    t.setTextColor(accent, Theme::BG);
-    t.setCursor(x + 16, y + (bh - 8) / 2);
-    t.print(txt);
-    if (unread) t.fillCircle(x + bw - 8, y + bh / 2, 3, Theme::AMBER);   // a card went unacknowledged
-    // A finger-sized target: the bar is only 20px tall, so grow downward.
-    s_wpX = (int16_t)(x - 4); s_wpY = (int16_t)0;
-    s_wpW = (int16_t)(bw + 8); s_wpH = (int16_t)(bh + 14);
-    s_watchPillOn = true;
+    if (watching) {
+        drawOnePill(t, x, watchTxt, Theme::CYAN, false, unread, s_wpX, s_wpY, s_wpW, s_wpH);
+        s_watchPillOn = true;
+        x += ww + gap;
+    }
+    if (hunting) {
+        drawOnePill(t, x, huntTxt, Theme::AMBER, true, false, s_hpX, s_hpY, s_hpW, s_hpH);
+        s_huntPillOn = true;
+    }
 }
 
 // The counter tiles as last drawn, each with the column it counts.
@@ -2339,6 +2357,10 @@ uint8_t uiClearCounterStops(int16_t* xs, int16_t* ys, uint8_t cap) {
     return n;
 }
 
+bool uiClearHuntPillHit(int x, int y) {
+    return s_huntPillOn &&
+           x >= s_hpX && x < s_hpX + s_hpW && y >= s_hpY && y < s_hpY + s_hpH;
+}
 bool uiClearWatchPillHit(int x, int y) {
     return s_watchPillOn &&
            x >= s_wpX && x < s_wpX + s_wpW && y >= s_wpY && y < s_wpY + s_wpH;
@@ -5127,7 +5149,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     const bool tilesLow = true;
 #else
     const bool tilesLow = eng.watchTargetCount() > 0 ||
-                          eng.huntKind()  != DetectionEngine::WatchKind::NONE
+                          eng.huntTargetCount() > 0
 #if SQUACH_LORA && defined(TDECK_PLUS)
                           || Settings::loraListen() != 0   // the LORA pill is up whenever the radio is on (2026-10-15)
 #endif
@@ -5392,17 +5414,18 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // whenever either target is set.
     {
         const bool watching = eng.watchTargetCount() > 0;
-        const bool hunting  = eng.huntKind()  != DetectionEngine::WatchKind::NONE;
+        const bool hunting  = eng.huntTargetCount() > 0;
         // The flag goes inside the guard with the drawing it describes. Left
         // outside it, the pass that cannot reach the title bar would clear a
         // pill the other pass had just drawn, and it would stop being tappable.
         if (DrawBand::has(0, titleBottom)) {
             s_watchPillOn = false;
+            s_huntPillOn  = false;
             // Right of the pill: the watch's corner clock, drawn earlier (see
             // drawCornerClock()); -1 elsewhere, the old fixed reserve.
             if (watching || hunting)
                 drawWatchPill(t, w, watching, hunting, s_cornerClockPillR,
-                              eng.watchTargetCount(), eng.watchUnacknowledgedCount());
+                              eng.watchTargetCount(), eng.watchUnacknowledgedCount(), eng.huntTargetCount());
         }
     }
 

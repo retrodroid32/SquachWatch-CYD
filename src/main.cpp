@@ -4936,10 +4936,25 @@ static void enterWifiAdd() {
     uiWifiAddInit(*canvas);
 }
 
-static void enterHunt() {
+// HUNT MODE opened from HUNT TARGETS goes back there; from anywhere else, home.
+static bool s_huntFromList = false;
+static void enterHunt(bool fromList = false) {
+    s_huntFromList = fromList;
     state = AppState::HUNT;
     transitionStart = millis();
     uiHuntInit(*canvas);
+}
+static void enterHuntList() {
+    state = AppState::HUNT_LIST;
+    transitionStart = millis();
+    canvas->fillRect(0, 0, tft.width(), tft.height(), Theme::BG);
+}
+// Off the gauge: back to HUNT TARGETS while there are targets left and that
+// is where it came from, else home.
+static void leaveHunt() {
+    const bool toList = s_huntFromList && engine.huntTargetCount() > 0;
+    s_huntFromList = false;
+    if (toList) enterHuntList(); else enterClear();
 }
 
 // true when reached via the first-boot flow (DONE -> CLEAR, straight
@@ -5259,7 +5274,7 @@ static void performWipe(WipeBoot after) {
 #endif
     engine.clearLog();
     engine.clearWatches();
-    engine.clearHunt();
+    engine.clearHunts();
     if (after == WipeBoot::LOCKED) Security::lock();
     enterClear();
 #endif
@@ -10569,11 +10584,14 @@ void loop() {
                 // watch and left the hunt running (2026-10-05).
                 lastTouch = now;
                 sqActive  = false;
-                // The pill opens WATCH TARGETS, every watched device; with
-                // nothing watched but a hunt running, HUNT MODE.
-                if (engine.watchTargetCount() == 0 &&
-                    engine.huntKind() != DetectionEngine::WatchKind::NONE) enterHunt();
-                else                                                     enterWatchList();
+                // The WATCH pill opens WATCH TARGETS, every watched device.
+                enterWatchList();
+            } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
+                       uiClearHuntPillHit(tp.x, tp.y)) {
+                // The HUNT pill beside it: HUNT TARGETS, ranked by signal.
+                lastTouch = now;
+                sqActive  = false;
+                enterHuntList();
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
                        uiClearSquadHit(tp.x, tp.y)) {
                 // The squad badge, ahead of the scene gestures for the same
@@ -10973,12 +10991,16 @@ void loop() {
                         engine.stopRawScan();
                         s_cardFromRawScan = false;
                     }
-                    if (s_alertIsBle) engine.huntBle(s_alertMac, s_alertLabel, rawKind);
-                    else              engine.huntWifi(s_alertMac, s_alertLabel);
+                    const bool onList = s_alertIsBle ? engine.huntBle(s_alertMac, s_alertLabel, rawKind)
+                                                     : engine.huntWifi(s_alertMac, s_alertLabel);
                     if (!s_alertByHand) squachyCatch(lastAlertType, s_alertMac, lastAlertHits, lastAlertRssi, lastAlertConf);
                     s_alertByHand = false;
                     s_queueN = 0;
-                    enterHunt();
+                    if (onList) enterHunt();
+                    else {
+                        Theme::showToast("HUNT LIST FULL", "Stop one in HUNT TARGETS", Theme::RED);
+                        enterHuntList();
+                    }
                 } else {
                     leaveAlert();
                 }
@@ -11255,12 +11277,15 @@ void loop() {
                         // stays here: HUNT MODE is somewhere to GO, and there
                         // is nowhere to go once the target is gone.
                         if (engine.isHunted(s_confirmMac, s_confirmIsBle)) {
-                            engine.clearHunt();
+                            // Only this device leaves the HUNT list.
+                            if (s_confirmIsBle) engine.toggleHuntBle(s_confirmMac, s_confirmLabel);
+                            else                engine.toggleHuntWifi(s_confirmMac, s_confirmLabel);
                             Theme::showToast("HUNT STOPPED", nullptr, Theme::CYAN);
                         } else {
-                            if (s_confirmIsBle) engine.huntBle(s_confirmMac, s_confirmLabel);
-                            else                engine.huntWifi(s_confirmMac, s_confirmLabel);
-                            enterHunt();
+                            const bool onList = s_confirmIsBle ? engine.huntBle(s_confirmMac, s_confirmLabel)
+                                                               : engine.huntWifi(s_confirmMac, s_confirmLabel);
+                            if (onList) enterHunt();
+                            else Theme::showToast("HUNT LIST FULL", "Stop one in HUNT TARGETS", Theme::RED);
                         }
                     } else if (ctap == LogConfirmTap::INFO) {
                         lastTouch = now;
@@ -11646,9 +11671,8 @@ void loop() {
                         case SettingsRow::WATCH_TARGET:
                             enterWatchList();
                             break;
-                        case SettingsRow::HUNT_TARGET:
-                            engine.clearHunt();
-                            Theme::showToast("HUNT STOPPED", nullptr, Theme::CYAN);
+                        case SettingsRow::HUNT_TARGET:   // every target, in HUNT TARGETS
+                            enterHuntList();
                             break;
                         case SettingsRow::THEME:      Settings::cyclePalette(); break;
                         case SettingsRow::BACKGROUND: Settings::cycleBackground(); break;
@@ -12473,8 +12497,10 @@ void loop() {
                     case SquadHit::HUNT: {
                         const uint8_t* mac = uiSquadSelectedMac();
                         if (!mac) break;
-                        if (!engine.isHunted(mac, true)) engine.huntBle(mac, uiSquadSelectedName());
-                        enterHunt();
+                        // On the HUNT list and on the gauge, whether or not it was
+                        // already listed (it may not be the one on the gauge).
+                        if (engine.huntBle(mac, uiSquadSelectedName())) enterHunt();
+                        else Theme::showToast("HUNT LIST FULL", "Stop one in HUNT TARGETS", Theme::RED);
                         break;
                     }
                     case SquadHit::ADD: {
@@ -13242,13 +13268,37 @@ void loop() {
             } else if (tp.valid && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
                 if (uiHuntHitStop(tp.x, tp.y, tft.width(), tft.height())) {
                     lastTouch = now;
-                    engine.clearHunt();
+                    engine.clearHunt();   // this target off the list
                     Theme::showToast("HUNT STOPPED", nullptr, Theme::CYAN);
-                    enterClear();
+                    leaveHunt();
+                } else if (uiHuntHitGraph(tp.x, tp.y, tft.width(), tft.height())) {
+                    lastTouch = now;
+                    uiHuntToggleGraph();
                 } else if (uiHuntHitBack(tp.x, tp.y, tft.width(), tft.height())) {
                     lastTouch = now;
-                    enterClear();
+                    engine.deactivateHunt();   // off the gauge; still on the list
+                    leaveHunt();
                 }
+            }
+            break;
+        }
+        case AppState::HUNT_LIST: {
+            drawTwoBand([&](TFT_eSPI& t, bool) { uiHuntListTick(t, now, engine, tft.width(), tft.height()); });
+            // Drag scrolls; a tap on release opens that target's gauge.
+            static bool hlGesture = false, hlMoved = false;
+            static int  hlX = 0, hlY = 0, hlLastY = 0;
+            if (touchJustDown) { hlGesture = true; hlMoved = false; hlX = tp.x; hlY = hlLastY = tp.y; }
+            if (tp.valid && hlGesture) {
+                const int dy = tp.y - hlLastY;
+                if (abs(dy) > 10) { hlMoved = true; uiHuntListScroll(dy > 0 ? -1 : 1); hlLastY = tp.y; }
+            }
+            if (touchJustUp && hlGesture && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
+                hlGesture = false;
+                if (hlMoved) break;
+                lastTouch = now;
+                if (uiHuntListHitBack(hlX, hlY, tft.width(), tft.height())) { enterClear(); break; }
+                const int idx = uiHuntListHitTarget(*canvas, hlX, hlY, tft.width(), tft.height());
+                if (idx >= 0 && engine.activateHuntTarget((uint8_t)idx)) enterHunt(true);
             }
             break;
         }

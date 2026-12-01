@@ -2608,69 +2608,24 @@ void DetectionEngine::checkWatchWifi(const uint8_t* mac, int8_t rssi) {
     _watch.hear(mac, TargetKind::WIFI, rssi, millis(), watchQuiet);
 }
 
-void DetectionEngine::huntBle(const uint8_t* mac, const char* name, uint8_t rawKind) {
-    // The scan callback reads these on the other core: the hunt is off while
-    // the new target is written, and on only once it is all there, so an
-    // advert from the old target cannot stamp the new hunt's last reading.
-    _huntKind = WatchKind::NONE;
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-    huntSwapReset(rawKind);
-    memcpy(_huntMac, mac, 6);
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-    _swapReady = false;    // an offer about the old target, raised mid-switch
-    _huntKind = WatchKind::BLE;
-    strncpy(_huntLabel, (name && name[0]) ? name : "Unnamed device", sizeof(_huntLabel) - 1);
-    _huntLabel[sizeof(_huntLabel) - 1] = 0;
-    _huntRssiHead = _huntRssiCount = 0;
-    _huntRssiLastMs = 0;
-}
-
-void DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
-    _huntKind = WatchKind::NONE;
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-    huntSwapReset(0);
-    memcpy(_huntMac, bssid, 6);
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-    _huntKind = WatchKind::WIFI;
-    strncpy(_huntLabel, (ssid && ssid[0]) ? ssid : "(hidden)", sizeof(_huntLabel) - 1);
-    _huntLabel[sizeof(_huntLabel) - 1] = 0;
-    _huntRssiHead = _huntRssiCount = 0;
-    _huntRssiLastMs = 0;
-}
-
-void DetectionEngine::clearHunt() {
-    huntSwapReset(0);
-    _huntKind = WatchKind::NONE;
-    _huntRssiHead = _huntRssiCount = 0;
-}
-
+// ---- HUNT list (hunt_targets.h; the list itself is in detection_hunt.inl) --
 void DetectionEngine::checkHuntBle(const uint8_t* mac, int8_t rssi) {
-    if (_huntKind != WatchKind::BLE) return;
-    if (memcmp(mac, _huntMac, 6) != 0) return;
-    _huntSeenMs = millis(); _huntSeenRssi = rssi;   // every advert, for the ID-change watch
-    recordHuntRssi(rssi);
+    if (!mac) return;
+    const uint32_t now = millis();
+    SQW_HUNT_LOCK();
+    const bool heard = _hunts.hear(mac, TargetKind::BLE, rssi, 0, now);
+    SQW_HUNT_UNLOCK();
+    // Every advert of the gauge's target, for the ID-change watch.
+    if (heard && _huntKind == WatchKind::BLE && memcmp(mac, _huntMac, 6) == 0) {
+        _huntSeenMs = now; _huntSeenRssi = rssi;
+    }
 }
 
-void DetectionEngine::checkHuntWifi(const uint8_t* mac, int8_t rssi) {
-    if (_huntKind != WatchKind::WIFI) return;
-    if (memcmp(mac, _huntMac, 6) != 0) return;
-    recordHuntRssi(rssi);
-}
-
-void DetectionEngine::recordHuntRssi(int8_t rssi) {
-    uint32_t now = millis();
-    if (now - _huntRssiLastMs < WATCH_RSSI_SAMPLE_MS && _huntRssiCount > 0) return;
-    _huntRssiLastMs = now;
-    _huntRssiHist[_huntRssiHead] = rssi;
-    _huntRssiHead = (_huntRssiHead + 1) % WATCH_RSSI_CAP;
-    if (_huntRssiCount < WATCH_RSSI_CAP) _huntRssiCount++;
-}
-
-int8_t DetectionEngine::huntRssiAt(uint8_t idx) const {
-    if (idx >= _huntRssiCount) return 0;
-    uint8_t start = (_huntRssiCount < WATCH_RSSI_CAP) ? 0 : _huntRssiHead;
-    uint8_t slot = (start + idx) % WATCH_RSSI_CAP;
-    return _huntRssiHist[slot];
+void DetectionEngine::checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel) {
+    if (!mac) return;
+    SQW_HUNT_LOCK();
+    _hunts.hear(mac, TargetKind::WIFI, rssi, channel, millis());
+    SQW_HUNT_UNLOCK();
 }
 
 // Same vendor, ignoring the locally-administered bit. Multi-SSID and
@@ -2739,7 +2694,7 @@ void DetectionEngine::processWiFiQ() {
         // MAC shows up here as addr2 (probe/data) or addr3/BSSID
         // (beacon), same offsets postWiFi() was already called with.
         checkWatchWifi(e.mac, e.rssi);
-        checkHuntWifi(e.mac, e.rssi);
+        checkHuntWifi(e.mac, e.rssi, e.channel);
         // Every beacon tells the places tracker what networks are about (its
         // SSID names the network; a pwnagotchi's or a drone's is not one).
         if (e.ssid[0] && !e.pwnagotchi && !e.drone) Places::noteBssid(e.mac, e.rssi, e.ssid, millis());

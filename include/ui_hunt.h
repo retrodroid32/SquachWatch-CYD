@@ -22,3 +22,13 @@ bool uiHuntHitStop(int x, int y, int screenW, int screenH);
 // arm's-length strength for two samples running. The status light reads
 // it so the catch shows from the back of the board too.
 bool uiHuntCaught();
+
+// GRAPH swaps the gauge for the session's signal history (fork extra).
+bool uiHuntHitGraph(int x, int y, int screenW, int screenH);
+void uiHuntToggleGraph();
+
+// HUNT TARGETS (fork extra): every target on the HUNT list, live first.
+void uiHuntListTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int screenW = 0, int screenH = 0);
+int  uiHuntListHitTarget(TFT_eSPI& t, int x, int y, int screenW, int screenH);   // list index, or -1
+bool uiHuntListHitBack(int x, int y, int screenW, int screenH);
+void uiHuntListScroll(int delta);
