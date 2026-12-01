@@ -1,0 +1,117 @@
+# Porting this fork's work onto upstream v1.51.1
+
+Branch `integrate/upstream-v1.51.1-20261130` is upstream **v1.51.1** with this
+fork's own work added on top. The old fork (master, the LAB branch
+`lab/v151-r161-scanner-20261127`) is untouched until this has everything.
+
+Source of the list: the 1,209 fork commits that are not byte-identical to an
+upstream commit (`git cherry`), grouped by feature. Fork commits that were
+themselves ports of upstream work (v1.50 signatures, December, the MORE INFO
+card, the live terminal feed, fleet routers...) are already here by being
+upstream, and are listed as such so nothing is lost by accident.
+
+Status: **done** (ported and checked), **upstream** (already in v1.51.1),
+**todo**.
+
+## Infrastructure and security
+| Item | Status |
+|---|---|
+| Fork OTA signing key, release site in one place (`site.h`), repo links | done |
+| Mesh replay table 16 senders, legacy record still loads | done |
+| OTA refuses unreadable version markers; one verdict for finish and console | done |
+| Release workflow: LAB never signed, releases only from v* tags, inputs via env | done |
+| Saved fleet-router AXON rows read back as UNKNOWN (#277) | done |
+| Flasher ZONE before TIME, stale zone time, refusals reported | done |
+| Five-board CI build, flash room report, merged images | done |
+| Mesh: forget one peer's replay counter after a confirmed re-pair | todo |
+| Mesh: messages in primary adverts, advert start verified/retried, outfit and nickname broadcast at once | todo |
+| Mesh invite: first ADD tap, DETECT/MESSAGES prerequisites explained, crypto-vs-phrase failure | todo |
+| NVS blob write failures handled (device policies) | todo |
+| Bluetooth updates kept on the CYDs | todo |
+| Partition layout check against the fork's 0x1F0000 dual-OTA | todo |
+
+## Boards
+| Item | Status |
+|---|---|
+| 3.2" resistive CYD (`cyd32-st7798`) | done |
+| Freenove 3.5": inversion off, QSPI DMA timeout restart, touch press fix, 40 MHz build | done |
+| CYD32: Wi-Fi USE join policy (survey channel, direct join, retry) | todo |
+| CYD32: lend the frame buffer during Wi-Fi scans/USE, flicker-free keyboard and lists | todo |
+| CYD32: half-height (HALF8) buffered rendering with SD + GPS | todo |
+| CYD 2.8: defer SD mount and SD worker when heap is low at boot | todo |
+| Band recovery rendering after a Wi-Fi check (4/8/16 bands) | todo |
+| Freenove 3.5: native USB structured LOG service | todo |
+| Freenove 3.5: SDMMC hot-plug, low-RAM deferral | todo |
+| Unbuffered fallback when the boot frame buffer cannot be allocated | todo (stashed, phase 2) |
+
+## Alerts and targets
+| Item | Status |
+|---|---|
+| ALERT RULES: alert / log only, min confidence, cooldown, wake | done |
+| ALERT RULES: min repeats | todo |
+| Category lists from CLEAR's counter tiles | done |
+| CLR on LOG asks first | done |
+| Device policies: TRUSTED and ALWAYS ALERT per device | todo |
+| Timed snoozes with a SNOOZED DEVICES manager (UNSNOOZE per device) | todo |
+| WATCH button on ordinary alert cards | todo |
+| WATCH roster: several targets, unread marker, long-press actions, return to roster | todo |
+| HUNT roster: several ranked targets, stable taps while RSSI reorders | todo |
+| Alert queue | upstream (alert pile) |
+| Spam (tracker flood) | upstream; fork's DESK explanation todo |
+
+## LOG
+| Item | Status |
+|---|---|
+| DEVICES / EVENTS views (chronological events) | todo |
+| RSSI sparkline and trend on rows and alerts | todo |
+| Evidence kinds: exact SSID / name / payload evidence, MORE INFO evidence | todo |
+| Category list: green live / blue since-boot pill counts, name first | todo |
+| BLACKBOX: show records hidden by CLR markers | todo |
+
+## HUNT
+| Item | Status |
+|---|---|
+| Session history (display only) | todo |
+| Signal freshness fix (future lastSeen made live targets 0%) | todo |
+| Graph and footer layout, chart labels | todo |
+
+## SD card
+| Item | Status |
+|---|---|
+| UTC ISO-8601 timestamps when the clock is trusted | todo |
+| Health icon | todo |
+| File browser and viewer, two-confirm wipe-all | todo |
+| Hot-swap: presence monitor, automatic remount, RESCAN | todo |
+| Stop after failed or slow appends; batched writes | todo |
+
+## GPS and status
+| Item | Status |
+|---|---|
+| CYD GNSS receiver | upstream (`CYD_GPS`); fork's UBX NAV-SAT decoding todo |
+| GPS fix icon next to SD; Wi-Fi/SD/GPS icon toggles | todo |
+| Diagnostics: GNSS page, scroll and paging | todo |
+| Status light: seven brightness levels | todo (check upstream) |
+
+## Detection
+| Item | Status |
+|---|---|
+| v1.50 / v1.51 signatures, LISTENER, AirTag owner state, Find Hub | upstream |
+| Remote ID: eight-aircraft tracker | todo |
+| Remote ID: packed BLE, Parrot beacon, NAN, Wi-Fi beacon, bare-UUID rejection | todo (check upstream) |
+| Drone OUIs: FIMI, HOVERAir, Zipline, MA-M /28 prefixes | todo (check upstream) |
+| Flock: firmware prefix, wildcard-probe corroboration, exact serial SSID | todo (check upstream) |
+| Deauth: disassociation bursts | todo (check upstream) |
+| Raw BLE scan: active name requests, 64 results | todo |
+| Raw scans: ignored / WATCH / HUNT marks, return to results after actions | todo |
+| Channel yield for the Wi-Fi sweep | todo |
+| Larger Wi-Fi receive mailbox | todo |
+
+## Look and feel
+| Item | Status |
+|---|---|
+| Privacy mode | upstream; fork's extra masked places todo |
+| Measured name fitting (`ui_fit`) | todo |
+| Pet throw streak (rolling minute), jail-ball, grab cancel fixes | todo (check upstream SHAGGY) |
+| Speech bubbles clear of status icons | todo |
+| Time zone row arrows both ways | todo (check upstream) |
+| December, info card, terminal feed, costumes | upstream |
