@@ -108,9 +108,9 @@ Status: **done** (ported and checked), **upstream** (already in v1.51.1),
 | Drone OUIs: FIMI, HOVERAir, Zipline, MA-M /28 prefixes | done (upstream's lower DJI/Parrot grades kept) |
 | Flock: firmware prefix, wildcard-probe corroboration, exact serial SSID | done (serial SSID was upstream; upstream's removal of Espressif-shared prefixes kept) |
 | Deauth: disassociation bursts | upstream |
-| Raw BLE scan: active name requests, 64 results | todo |
-| Raw scans: ignored / WATCH / HUNT marks, return to results after actions | todo |
-| Channel yield for the Wi-Fi sweep | todo |
+| Raw BLE scan: active name requests, 64 results | done |
+| Raw scans: ignored / WATCH / HUNT marks, return to results after actions | upstream |
+| Channel yield for the Wi-Fi sweep | done |
 | Larger Wi-Fi receive mailbox | done (16; 64 on S3) |
 
 ## Look and feel

@@ -2,6 +2,7 @@
 #include "detection.h"
 #include "trail.h"
 #include "ignore_list.h"
+#include "channel_yield.h"
 
 #include "places.h"
 #include "gnss.h"
@@ -232,6 +233,12 @@ static volatile uint32_t s_wifiRaw = 0;  // every frame the sniffer was handed
 // hopChannel().
 static volatile uint16_t s_chanFrames[14];
 static uint16_t          s_chanRate[14];
+// Fork extra (after ESP32DualBandWardriver, MIT): how many DIFFERENT access
+// points a channel showed a second, smoothed, from a 32-bucket hash of the
+// beacons heard on it -- a channel full of new networks earns one extra
+// dwell share even when another is busier with one chatty router.
+static uint16_t          s_chanYield[14];
+static uint32_t          s_chanSeenBssidBits[14] = {};
 #if SQW_WIFI_5G
 // 5 GHz, on the one chip here that has it (the ESP32-C5). Indexed by the
 // driver's own 5 GHz channel bit, so 1-8 are channels 36-64, 9-20 are 100-144
@@ -1777,7 +1784,35 @@ static void scanFlushTick() {
     ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_flushEv);
 }
 
+// The raw Bluetooth scan asks every device for its scan response (fork
+// extra): plenty of ordinary devices only say their name there, and a list
+// of bare addresses was what the passive scan gave. The sweep is short and
+// bounded, so it goes active for its eight seconds -- unless the heap is
+// already too tight for that -- and back to the detector's own choice after.
+// On the host task, for the reason above scanFlushOnHost().
+static struct ble_npl_event s_rawModeEv;
+static bool                 s_rawModeEvReady = false;
+static void rawBleModeOnHost(struct ble_npl_event*) {
+    NimBLEScan* scan = NimBLEDevice::getScan();
+    if (!scan || !scan->isScanning()) return;
+    const bool roomy = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS) >= SCAN_ACTIVE_BLOCK_B;
+    const bool passive = (g_rawMode == RawScanMode::BLE && roomy) ? false : s_wantPassive;
+    if (passive == s_passiveNow) return;
+    scan->stop();
+    scan->setActiveScan(!passive);
+    s_passiveNow = passive;
+    scan->start(0, false, true);
+}
+static void requestRawBleScanMode() {
+    if (!s_rawModeEvReady) {
+        ble_npl_event_init(&s_rawModeEv, rawBleModeOnHost, nullptr);
+        s_rawModeEvReady = true;
+    }
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_rawModeEv);
+}
+
 #else
+static void requestRawBleScanMode() {}
 // No Bluetooth scan to flush or to switch between active and passive: the
 // loop's share of that is a heap check, and the numbers read elsewhere are
 // zero.
@@ -1937,7 +1972,10 @@ void DetectionEngine::hopChannel() {
         const uint32_t spent = now - _lastHopMs;
         const uint32_t f = s_chanFrames[_wifiChannel];
         s_chanFrames[_wifiChannel] = 0;
+        const uint32_t seen = __atomic_exchange_n(&s_chanSeenBssidBits[_wifiChannel], 0u, __ATOMIC_RELAXED);
         if (spent <= 2u * _dwellMs + 200u) {
+            s_chanYield[_wifiChannel] = updateChannelYieldEma(s_chanYield[_wifiChannel],
+                                                              (uint16_t)__builtin_popcount(seen), spent);
             uint32_t rate = f * 16000u / (spent ? spent : 1);
             if (rate > 0xFFFFu) rate = 0xFFFFu;
             s_chanRate[_wifiChannel] = (uint16_t)(((uint32_t)s_chanRate[_wifiChannel] * 3u + rate) / 4u);
@@ -1954,12 +1992,17 @@ void DetectionEngine::hopChannel() {
     s_chanFrames[_wifiChannel] = 0;
     // Shares: 4 for a channel at least a quarter as busy as the busiest,
     // 2 for one with anything on it, 1 for a silent one. Split 3.9 s.
-    uint16_t top = 0;
-    for (uint8_t c = 1; c <= 13; c++) if (s_chanRate[c] > top) top = s_chanRate[c];
+    // Plus one for a channel within a quarter of the most new networks.
+    uint16_t top = 0, topYield = 0;
+    for (uint8_t c = 1; c <= 13; c++) {
+        if (s_chanRate[c] > top) top = s_chanRate[c];
+        if (s_chanYield[c] > topYield) topYield = s_chanYield[c];
+    }
     uint16_t total = 0, mine = 2;
     for (uint8_t c = 1; c <= 13; c++) {
         const uint16_t r = s_chanRate[c];
-        const uint16_t sh = !top ? 2 : (r * 4u >= top ? 4 : (r ? 2 : 1));
+        const uint16_t sh = (uint16_t)((!top ? 2 : (r * 4u >= top ? 4 : (r ? 2 : 1))) +
+                                       (channelYieldBonus(s_chanYield[c], topYield) ? 1 : 0));
         total += sh;
         if (c == _wifiChannel) mine = sh;
     }
@@ -2061,6 +2104,13 @@ void IRAM_ATTR DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_
     // identical rssi/channel, so every frame still lands in that
     // running maximum exactly once.
     if (mac[0] & 0x01) return;
+    // A named network on a 2.4 GHz channel: one bit of its channel's
+    // 32-bucket "different networks seen" mask (the channel yield above).
+    if (ssid && ssid[0] && !pwnagotchi && !drone && channel >= 1 && channel <= 13) {
+        uint32_t h = 2166136261u;
+        for (uint8_t i = 0; i < 6; i++) h = (h ^ mac[i]) * 16777619u;
+        __atomic_fetch_or(&s_chanSeenBssidBits[channel], (uint32_t)1u << (h & 31u), __ATOMIC_RELAXED);
+    }
     uint8_t next = (_wifiQHead + 1) % WIFI_Q_CAP;
     if (next == _wifiQTail) return;            // queue full, drop
     WiFiQEntry& e = (WiFiQEntry&)_wifiQ[_wifiQHead];
@@ -2359,6 +2409,7 @@ void DetectionEngine::startRawBleScan() {
     sniffOff();
     g_rawMode = RawScanMode::BLE;
     g_rawBleStartMs = millis();
+    requestRawBleScanMode();
 }
 
 bool DetectionEngine::rawBleScanDone() const {
@@ -2409,6 +2460,7 @@ void DetectionEngine::startRawWifiScan() {
     if (g_rawMode == RawScanMode::REST) wakeRadios();
     g_rawMode = RawScanMode::WIFI;
     sniffOff();
+    requestRawBleScanMode();   // a raw Bluetooth scan before this one goes back to its own mode
     static bool registered = false;
     if (!registered) { esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, hostScanDone, nullptr, nullptr); registered = true; }
     free(s_hostRec); s_hostRec = nullptr; s_hostRecN = 0;
@@ -2446,6 +2498,7 @@ void DetectionEngine::startRawWifiScan() {
     // during the scan) before touching the radio.
     g_rawMode = RawScanMode::WIFI;
     esp_wifi_set_promiscuous(false);
+    requestRawBleScanMode();   // a raw Bluetooth scan before this one goes back to its own mode
     // PASSIVE, like the detection sweep in radioReport() above. The default
     // scanNetworks() is an ACTIVE scan: it TRANSMITS a probe request on every
     // channel, carrying this board's own MAC. A surveillance detector that
@@ -2503,8 +2556,10 @@ const uint8_t* DetectionEngine::rawWifiBssid(uint8_t idx) const {
 
 void DetectionEngine::stopRawScan() {
     if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
+    const bool wasBle = g_rawMode == RawScanMode::BLE;
     g_rawMode = RawScanMode::NONE;
     sniffOn();
+    if (wasBle) requestRawBleScanMode();   // back to the detector's own active/passive
 }
 
 #if SQW_BLE

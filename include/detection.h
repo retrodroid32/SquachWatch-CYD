@@ -701,7 +701,9 @@ private:
     static const uint8_t  WIFI_Q_CAP    = 16;
 #endif
     static const uint32_t STALE_MS      = 60000;
-    static const uint8_t  RAW_BLE_CAP   = 20;
+    // The raw Bluetooth list (fork extra: 64, up from 20). A busy room has
+    // more than twenty, and a row is 32 bytes.
+    static const uint8_t  RAW_BLE_CAP   = 64;
 
     // Raw (unfiltered) BLE scan results -- see startRawBleScan(). Not a
     // ring buffer like _log: entries are looked up by MAC and updated
