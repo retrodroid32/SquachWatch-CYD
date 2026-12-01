@@ -2,6 +2,7 @@
 #include "blackbox.h"
 #include "clock.h"
 #include "gnss.h"
+#include "signatures.h"
 #include <Arduino.h>
 #include <string.h>
 
@@ -425,13 +426,22 @@ void forEachDetection(bool (*fn)(const DetRecord&, void*), void* ctx) {
         if (p[0] != KIND_DET) return true;
         const W& w = *(const W*)c;
         const DetRecord& r = *(const DetRecord*)p;
-        if (r.channel != 0 || (r.flags & DET_PRINTED)) return w.fn(r, w.ctx);
+        const bool reorder = !(r.channel != 0 || (r.flags & DET_PRINTED));
+        // A fleet router saved as AXON before v1.51.1 retired those OUIs
+        // (signatures.h): read it back as what it now is, UNKNOWN at LOW,
+        // keeping its vendor text. Checked on the canonical address, so an
+        // old BLE row is turned round first. Flash itself is never rewritten.
+        uint8_t mac[6];
+        for (int b = 0; b < 6; b++) mac[b] = reorder ? r.mac[5 - b] : r.mac[b];
+        const bool retired = r.type == (uint8_t)DetectionType::AXON && retiredFleetOui(mac);
+        if (!reorder && !retired) return w.fn(r, w.ctx);
         // A Bluetooth sighting kept before addresses were in printed order:
         // handed on the right way round, so the log, a WATCH set from it and
         // everything else see one order.
-        DetRecord f = r;
-        for (int b = 0; b < 6; b++) f.mac[b] = r.mac[5 - b];
-        return w.fn(f, w.ctx);
+        DetRecord fixed = r;
+        memcpy(fixed.mac, mac, 6);
+        if (retired) { fixed.type = (uint8_t)DetectionType::UNKNOWN; fixed.conf = (uint8_t)Confidence::LOW_CONF; }
+        return w.fn(fixed, w.ctx);
     }, &w);
 }
 

@@ -35,6 +35,21 @@ extern const uint16_t    kSsidCount;
 extern const MfgIdEntry  kMfgIdTable[];
 extern const uint16_t    kMfgIdCount;
 
+// OUIs that USED to classify as AXON and were retired: the Cradlepoint and
+// Sierra Wireless AirLink fleet routers (v1.51.1, issue #167; see the note in
+// signatures.cpp). They are not in any lookup table any more, but sightings
+// saved to the black box before the change still say AXON. BlackBox reads
+// those back as UNKNOWN (see forEachDetection). Packed as 0xAABBCC.
+inline bool retiredFleetOui(const uint8_t* mac) {
+    static const uint32_t kRetired[] = {
+        0x003044, 0x00E01C,                                  // Cradlepoint
+        0x00A0D5, 0x28A331, 0x50139D, 0x64CE6E, 0x84DB2F, 0xCC934A,  // AirLink
+    };
+    const uint32_t oui = ((uint32_t)mac[0] << 16) | ((uint32_t)mac[1] << 8) | mac[2];
+    for (uint32_t r : kRetired) if (r == oui) return true;
+    return false;
+}
+
 // First-match-wins lookups. Precedence per DESIGN.md §6.2.
 // Yields the matched entry's own confidence through `conf` when given one.
 // Callers that do not care keep the old one-argument form.
