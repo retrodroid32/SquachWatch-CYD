@@ -136,6 +136,7 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/ui_sysprops.cpp \
             $(SRC)/ui_wifinets.cpp \
             $(SRC)/ui_myalerts.cpp \
+            $(SRC)/ui_alertrules.cpp \
             $(SRC)/my_alerts.cpp \
             $(SRC)/frame_push.cpp \
             $(SRC)/frame_prof.cpp \

@@ -412,6 +412,8 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include "ui_alert.h"
 #include "tag_ring.h"
 #include "ui_log.h"
+#include "ui_alertrules.h"
+#include "alert_rules.h"
 #include "ui_rawscan.h"
 #include "ui_watchalert.h"
 #include "ui_settings.h"
@@ -2326,6 +2328,7 @@ static bool stickListScroll(int delta) {
         case AppState::POWER_SAVER:      uiPowerScroll(delta);     return true;
         case AppState::SECURITY:         uiSecurityScroll(delta);  return true;
         case AppState::DETECTION_FILTER: uiDetFilterScroll(delta); return true;
+        case AppState::ALERT_RULES:      uiAlertRulesScroll(delta); return true;
         case AppState::LOG:              uiLogScroll(delta);       return true;
         case AppState::RAWSCAN:          uiRawScanScroll(delta);   return true;
         case AppState::IGNORE_LIST:      uiIgnoreListScroll(delta); return true;
@@ -3579,7 +3582,24 @@ static const Detection* freshCatch(uint32_t now) {
 #if defined(TWATCH_S3)
 static bool twatchStill();
 #endif
+static bool alertMayInterruptCore(const Detection& d);
+// ALERT RULES (alert_rules.h), around the rest of the gate: LOG ONLY and the
+// cooldown first, the cooldown stamped only when a card really goes up. A
+// device on WATCH skips the rules. (Each type's own MIN
+// CONF is applied by the callers, in place of the global filter.)
+static AlertRules::Cooldown s_alertCooldown;
 static bool alertMayInterrupt(const Detection& d) {
+    const bool exempt = engine.isWatched(d.mac, true) || engine.isWatched(d.mac, false);
+    const uint32_t now = millis();
+    if (!exempt) {
+        if (!Settings::alertEnabled(d.type)) return false;
+        if (!s_alertCooldown.ready(d.mac, (uint8_t)d.type, Settings::alertCooldownSec(d.type), now)) return false;
+    }
+    if (!alertMayInterruptCore(d)) return false;
+    s_alertCooldown.note(d.mac, (uint8_t)d.type, now);
+    return true;
+}
+static bool alertMayInterruptCore(const Detection& d) {
 #if SQW_DEVTOOLS
     if (g_devQuiet) return false;   // QUIET on the console: no alert takes the screen
 #endif
@@ -4810,6 +4830,11 @@ enum class AlertTyping : uint8_t { NONE, PATTERN, LABEL_NEW, RELABEL };
 static AlertTyping s_alertTyping = AlertTyping::NONE;
 static char        s_alertPattern[MyAlerts::PAT_MAX + 1] = "";
 static uint8_t     s_alertSlot = 0;
+static void enterAlertRules() {
+    state = AppState::ALERT_RULES;
+    transitionStart = millis();
+    uiAlertRulesInit(*canvas);
+}
 static void enterMyAlerts() {
     state = AppState::MY_ALERTS;
     transitionStart = millis();
@@ -5272,7 +5297,7 @@ static bool loraPageAlertTick(uint32_t now) {
     if (Squachy::onboardingActive()) return false;
     const Detection* latest = freshCatch(now);
     if (latest &&
-        latest->conf >= Settings::minConfidence() && !IgnoreList::silenced(latest->mac) &&
+        latest->conf >= Settings::alertMinConfidence(latest->type) && !IgnoreList::silenced(latest->mac) &&
         alertMayInterrupt(*latest)) {
         uiAlertSetRedacted(false);
         enterAlert(*latest);
@@ -10076,7 +10101,7 @@ void loop() {
             {
                 const Detection* latest = freshCatch(now);
                 if (latest &&
-                    latest->conf >= Settings::minConfidence() && !IgnoreList::silenced(latest->mac) &&
+                    latest->conf >= Settings::alertMinConfidence(latest->type) && !IgnoreList::silenced(latest->mac) &&
                     alertMayInterrupt(*latest)) {
                     uiAlertSetRedacted(false);
                     enterAlert(*latest);
@@ -10257,7 +10282,7 @@ void loop() {
                     // High and an ESP32 probe request matching a
                     // module-vendor OUI stays in the log without taking over
                     // the screen.
-                    latest->conf >= Settings::minConfidence() &&
+                    latest->conf >= Settings::alertMinConfidence(latest->type) &&
                     // Your own AirTag and your own doorbell are true
                     // positives every single time, and a detector that
                     // shouts about them constantly is one you stop reading.
@@ -10781,7 +10806,7 @@ void loop() {
             // they wait behind it, through the same gates the main screen
             // applies, and the chip says how many.
             if (const Detection* f = freshCatch(now)) {
-                if (f->conf >= Settings::minConfidence() && !IgnoreList::silenced(f->mac) &&
+                if (f->conf >= Settings::alertMinConfidence(f->type) && !IgnoreList::silenced(f->mac) &&
                     alertMayInterrupt(*f))
                     queueCatch(*f);
             }
@@ -11684,6 +11709,7 @@ void loop() {
                         case SettingsRow::SECURITY:    enterSecurity(); break;
                         case SettingsRow::IGNORED_DEVICES:  enterIgnoreList(); break;
                         case SettingsRow::MY_ALERTS:        enterMyAlerts(); break;
+                        case SettingsRow::ALERT_RULES:      enterAlertRules(); break;
 #if SQUACH_MESH
                         case SettingsRow::SQUACHMESH:
                             // Asked once. After that the row opens the menu
@@ -12090,6 +12116,37 @@ void loop() {
                         break;
                     case WifiNetsHit::BACK: enterSettings(); break;
                     default: break;
+                }
+            }
+            break;
+        }
+        case AppState::ALERT_RULES: {
+            drawTwoBand([&](TFT_eSPI& t, bool) { uiAlertRulesTick(t, now); });
+            // Drag scrolls the list; a tap acts on release, as DETECTION FILTER.
+            static bool arActive = false, arMoved = false;
+            static int  arX = 0, arY = 0, arLastY = 0;
+            static uint32_t arDownMs = 0;
+            if (touchJustDown) { arActive = true; arMoved = false; arX = tp.x; arY = tp.y; arLastY = tp.y; arDownMs = now; }
+            if (tp.valid && arActive && !uiAlertRulesInDetail()) {
+                const int dy = tp.y - arLastY;
+                if (abs(dy) > 10) { arMoved = true; uiAlertRulesScroll(dy > 0 ? -1 : 1); arLastY = tp.y; }
+            }
+            if (touchJustUp && arActive) {
+                arActive = false;
+                if (!arMoved && now - arDownMs <= TAP_MAX_MS) {
+                    lastTouch = now;
+                    const AlertRuleHit hit = uiAlertRulesHitTest(*canvas, arX, arY, tft.width(), tft.height());
+                    const DetectionType ty = uiAlertRulesSelected();
+                    switch (hit) {
+                        case AlertRuleHit::BACK:
+                            if (uiAlertRulesInDetail()) uiAlertRulesBackToList(); else enterSettings();
+                            break;
+                        case AlertRuleHit::ENABLED:    Settings::toggleAlertEnabled(ty);   break;
+                        case AlertRuleHit::CONFIDENCE: Settings::cycleAlertConfidence(ty); break;
+                        case AlertRuleHit::COOLDOWN:   Settings::cycleAlertCooldown(ty);   break;
+                        case AlertRuleHit::WAKE:       Settings::toggleAlertWake(ty);      break;
+                        default: break;
+                    }
                 }
             }
             break;
@@ -12540,7 +12597,7 @@ void loop() {
                 const Security::LockAlerts la = Security::lockAlerts();
                 const Detection* latest = freshCatch(now);
                 if (la != Security::LockAlerts::NONE && latest &&
-                    latest->conf >= Settings::minConfidence() && !IgnoreList::silenced(latest->mac) &&
+                    latest->conf >= Settings::alertMinConfidence(latest->type) && !IgnoreList::silenced(latest->mac) &&
                     alertMayInterrupt(*latest)) {
                     uiAlertSetRedacted(la == Security::LockAlerts::TYPE_ONLY);
                     enterAlert(*latest);
@@ -12833,7 +12890,7 @@ void loop() {
             {
                 const Detection* latest = freshCatch(now);
                 if (latest &&
-                    latest->conf >= Settings::minConfidence() && !IgnoreList::silenced(latest->mac) &&
+                    latest->conf >= Settings::alertMinConfidence(latest->type) && !IgnoreList::silenced(latest->mac) &&
                     alertMayInterrupt(*latest)) {
                     lastAlertType = latest->type;
                     if (Settings::deskAlertFull()) {
@@ -13203,7 +13260,10 @@ void loop() {
 
         // An alert has to be visible. A detector that dims itself and then
         // hides the thing it just found is worse than one with no saver at all.
-        const bool alerting = (state == AppState::ALERT || state == AppState::WATCH_ALERT);
+        // ...unless ALERT RULES says this type's card may wait for a touch
+        // (WAKE SCREEN off). A WATCH card always wakes it.
+        const bool alerting = state == AppState::WATCH_ALERT ||
+                              (state == AppState::ALERT && Settings::alertWakeScreen(lastAlertType));
         const uint16_t timeoutSec = Settings::screenTimeoutSec();
         // Desk mode is a clock; a clock that goes dark is not there.
         bool wantDim = timeoutSec && idleMs > (uint32_t)timeoutSec * 1000UL &&

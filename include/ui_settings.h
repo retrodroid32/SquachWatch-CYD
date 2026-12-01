@@ -114,6 +114,7 @@ enum class SettingsRow : uint8_t {
     SENSING,         // HUMAN SENSING: WiFi motion sensing on the CYD's own radio (opens the screen)
 #endif
     MY_ALERTS,       // MY ALERTS: the owner's own WiFi names to alert on (opens the screen)
+    ALERT_RULES,     // ALERT RULES (fork extra): per-type alert rules (opens the screen)
     CRYPTID_GUIDE,   // CRYPTID FIELD GUIDE: who has been found, and equipping Mothman (opens the screen)
     // The WARDRIVE page, on the boards that wardrive. WARDRIVE_PAGE is the
     // row that opens it, showing what WARDRIVE is doing; the page itself has

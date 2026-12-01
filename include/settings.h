@@ -568,6 +568,21 @@ namespace Settings {
     void        cycleMinConfidence();
     const char* minConfidenceLabel();
 
+    // ALERT RULES, per type (see alert_rules.h). alertMinConfidence() is
+    // what the alert paths compare against: the type's own, or the global
+    // one above when the type says SAME AS FILTER.
+    bool        alertEnabled(DetectionType t);
+    bool        alertWakeScreen(DetectionType t);
+    Confidence  alertMinConfidence(DetectionType t);
+    uint16_t    alertCooldownSec(DetectionType t);
+    void        toggleAlertEnabled(DetectionType t);
+    void        toggleAlertWake(DetectionType t);
+    void        cycleAlertConfidence(DetectionType t);
+    void        cycleAlertCooldown(DetectionType t);
+    const char* alertRuleConfidenceLabel(DetectionType t);
+    const char* alertRuleCooldownLabel(DetectionType t);
+    const char* alertRuleSummary(DetectionType t);   // the list's right-hand text
+
     // AUTO SNOOZE: how many times one device may interrupt with the full
     // ALERT screen before it has to earn the next one by coming CLOSER.
     // 0 is off. Nothing is actually silenced -- see Detection::quietBar --

@@ -101,6 +101,9 @@ static const SettingsRow ALL_ROWS[] = {
     SettingsRow::WIFI_BANDS,
 #endif
     SettingsRow::DETECTION_FILTER,
+    // Which detected types may take the screen, and how often: under the
+    // filter of what is detected at all.
+    SettingsRow::ALERT_RULES,
     // The owner's own WiFi names, between what the board filters out and
     // what it has been told to ignore.
     SettingsRow::MY_ALERTS,
@@ -456,6 +459,7 @@ static RowGroupId groupFor(SettingsRow r) {
         case SettingsRow::WIFI_BANDS:
 #endif
         case SettingsRow::DETECTION_FILTER:
+        case SettingsRow::ALERT_RULES:
         case SettingsRow::MY_ALERTS:
         case SettingsRow::IGNORED_DEVICES:
 #if defined(SENSE_CYD_APP)
@@ -1411,6 +1415,17 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
                      (unsigned)CATALOGUE_N);
             value = valBuf;
             break;
+        case SettingsRow::ALERT_RULES: {
+            label = "ALERT RULES";
+            // How many types are not on plain ALERT: log-only or tuned.
+            unsigned custom = 0;
+            for (uint8_t i = 0; i < CATALOGUE_N; i++)
+                if (strcmp(Settings::alertRuleSummary(catalogueAt(i)), "ALERT") != 0) custom++;
+            if (custom) snprintf(valBuf, valBufN, "%u SET", custom);
+            else        snprintf(valBuf, valBufN, "ALL ON");
+            value = valBuf;
+            break;
+        }
         case SettingsRow::MY_ALERTS:
             label = "MY ALERTS";
             snprintf(valBuf, valBufN, "%u", (unsigned)MyAlerts::count());
