@@ -1893,6 +1893,24 @@ void DetectionEngine::hopChannel() {
 #if SQW_WIFI_5G
     if (hop5(now)) return;
 #endif
+    // HUNT on a Wi-Fi target (fork extra): stay on the channel it was last
+    // heard on instead of sweeping the other twelve, so the gauge gets every
+    // frame. Two seconds without one and the sweep resumes, which is also
+    // how an access point that changed channel is found again.
+    {
+        HuntSignalSnapshot hunt;
+        if (huntSignalSnapshot(hunt) && hunt.kind == TargetKind::WIFI &&
+            HuntSignal::focusWifi(hunt.channel, hunt.samples, hunt.lastSeenMs, now)) {
+            _lastHopMs = now;
+            _dwellMs   = 250;            // look again in a quarter second
+            if (_wifiChannel != hunt.channel) {
+                _wifiChannel = hunt.channel;
+                s_chanFrames[_wifiChannel] = 0;
+                setSniffChannel(_wifiChannel);
+            }
+            return;
+        }
+    }
     {
         // How busy the channel being left was: frames a second, times 16.
         // A visit that ran long (the loop was held up, or the radios were
