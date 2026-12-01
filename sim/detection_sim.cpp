@@ -135,6 +135,14 @@ void DetectionEngine::pushLog(const Detection& d) {
 // Radio-fed entry points: inert here, nothing calls them in the sim.
 void DetectionEngine::postWiFi(const uint8_t*, int8_t, uint8_t, const char*, bool, bool, bool) {}
 void DetectionEngine::postDeauth(const uint8_t*, int8_t, uint8_t, bool) {}
+// Host tests link this file without settings.cpp; these stand in there
+// (every type on, alert on first sighting). The emulator links the real ones,
+// which replace these.
+namespace Settings {
+__attribute__((weak)) uint8_t alertMinRepeats(DetectionType) { return 1; }
+__attribute__((weak)) bool    typeEnabled(DetectionType)     { return true; }
+}
+
 // The same address heard again merges into its row, as on the board: the
 // row is updated, counted for MIN REPEATS, and published again when it
 // comes back or reaches its count (so ALERT RULES can be tried here).
