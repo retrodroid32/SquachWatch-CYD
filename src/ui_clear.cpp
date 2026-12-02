@@ -2270,10 +2270,10 @@ static int16_t s_hpX = 0, s_hpY = 0, s_hpW = 0, s_hpH = 0;
 // One pill: an eye (struck through for HUNT), its text, and an amber dot
 // when `dot`. Returns its width.
 static int drawOnePill(TFT_eSPI& t, int x, const char* txt, uint16_t accent, bool hunt, bool dot,
-                       int16_t& hx, int16_t& hy, int16_t& hw, int16_t& hh) {
+                       int16_t& hx, int16_t& hy, int16_t& hw, int16_t& hh, int top = -1) {
     const int bh = 16;   // 16 in a 20px bar: two rows of clearance top and bottom
     const int bw = 16 + t.textWidth(txt) + 7 + (dot ? 9 : 0);
-    const int y = (20 - bh) / 2;
+    const int y = top >= 0 ? top : (20 - bh) / 2;
     t.fillRoundRect(x, y, bw, bh, 4, Theme::BG);
     t.drawRoundRect(x, y, bw, bh, 4, accent);
     t.drawCircle(x + 9, y + bh / 2, 4, accent);
@@ -2284,7 +2284,10 @@ static int drawOnePill(TFT_eSPI& t, int x, const char* txt, uint16_t accent, boo
     t.print(txt);
     if (dot) t.fillCircle(x + bw - 8, y + bh / 2, 3, Theme::AMBER);   // a card went unacknowledged
     // A finger-sized target: the bar is only 20px tall, so grow downward.
-    hx = (int16_t)(x - 4); hy = 0; hw = (int16_t)(bw + 8); hh = (int16_t)(bh + 14);
+    // Stacked under the lamp (top given): a ring of 2 all round, so the two
+    // pills' targets do not overlap.
+    if (top >= 0) { hx = (int16_t)(x - 4); hy = (int16_t)(y - 2); hw = (int16_t)(bw + 8); hh = (int16_t)(bh + 4); }
+    else          { hx = (int16_t)(x - 4); hy = 0; hw = (int16_t)(bw + 8); hh = (int16_t)(bh + 14); }
     return bw;
 }
 
@@ -2294,7 +2297,7 @@ static int drawOnePill(TFT_eSPI& t, int x, const char* txt, uint16_t accent, boo
 // watchN / huntN: how many devices are on each list (shown when more than
 // one); unread: WATCH cards that went unacknowledged.
 static void drawWatchPill(TFT_eSPI& t, int screenW, bool watching, bool hunting, int spanR = -1,
-                          uint8_t watchN = 0, uint8_t unread = 0, uint8_t huntN = 0) {
+                          uint8_t watchN = 0, uint8_t unread = 0, uint8_t huntN = 0, int stackTop = -1) {
     char watchTxt[10], huntTxt[10];
     snprintf(watchTxt, sizeof watchTxt, watchN > 1 ? "WATCH %u" : "WATCH", (unsigned)watchN);
     snprintf(huntTxt, sizeof huntTxt, huntN > 1 ? "HUNT %u" : "HUNT", (unsigned)huntN);
@@ -2303,6 +2306,23 @@ static void drawWatchPill(TFT_eSPI& t, int screenW, bool watching, bool hunting,
     const int ww = watching ? 16 + t.textWidth(watchTxt) + 7 + (unread ? 9 : 0) : 0;
     const int hw = hunting  ? 16 + t.textWidth(huntTxt) + 7 : 0;
     const int total = ww + hw + (watching && hunting ? gap : 0);
+    (void)total;
+    if (stackTop >= 0) {
+        // Under the lava lamp, one above the other, at the left edge (fork,
+        // 2026-12-02): up in the title bar's middle they sat on the T-Deck's
+        // LORA pill and the watch's GPS counter.
+        int y = stackTop;
+        if (watching) {
+            drawOnePill(t, 2, watchTxt, Theme::CYAN, false, unread, s_wpX, s_wpY, s_wpW, s_wpH, y);
+            s_watchPillOn = true;
+            y += 16 + gap;
+        }
+        if (hunting) {
+            drawOnePill(t, 2, huntTxt, Theme::AMBER, true, false, s_hpX, s_hpY, s_hpW, s_hpH, y);
+            s_huntPillOn = true;
+        }
+        return;
+    }
     // Left edge of the free span, past the gear. The right limit is the rotate
     // icon (28) plus the lock (26) -- reserve both whether or not either is
     // showing, so the pill cannot move when a PIN is set or rotation locked.
@@ -5497,14 +5517,24 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
         // The flag goes inside the guard with the drawing it describes. Left
         // outside it, the pass that cannot reach the title bar would clear a
         // pill the other pass had just drawn, and it would stop being tappable.
-        if (DrawBand::has(0, titleBottom)) {
+        // In the scene: stacked at the left edge under the lava lamp (where
+        // the lamp stands, lamp or not). TERMINAL MODE and the info-only
+        // screen keep them in the title bar, where nothing else is.
+        const bool stacked = !Settings::boringMode() && !s_infoOnly;
+        int lh2, lox, loy;
+        lampPlace(t, lh2, lox, loy);
+        const int stackTop = loy + (21 * lh2 >> 1) + 3;
+        const int top = stacked ? stackTop : 0;
+        const int bot = stacked ? stackTop + 2 * 16 + 4 : titleBottom;
+        if (DrawBand::has(top, bot)) {
             s_watchPillOn = false;
             s_huntPillOn  = false;
             // Right of the pill: the watch's corner clock, drawn earlier (see
             // drawCornerClock()); -1 elsewhere, the old fixed reserve.
             if (watching || hunting)
                 drawWatchPill(t, w, watching, hunting, s_cornerClockPillR,
-                              eng.watchTargetCount(), eng.watchUnacknowledgedCount(), eng.huntTargetCount());
+                              eng.watchTargetCount(), eng.watchUnacknowledgedCount(), eng.huntTargetCount(),
+                              stacked ? stackTop : -1);
         }
     }
 

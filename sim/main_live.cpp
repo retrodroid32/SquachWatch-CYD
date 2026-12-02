@@ -37,6 +37,7 @@
 #include <vector>
 
 #include <TFT_eSPI.h>
+#include "ui_clear.h"
 #include "state.h"
 #include "detection.h"
 #include "sim_touch.h"
@@ -177,6 +178,9 @@ int main() {
     // SQUACHSIM_ROTATE=1: rotation really turns the screen (see the shim).
     TFT_eSPI::rotates = getenv("SQUACHSIM_ROTATE") != nullptr;
     setup();
+    // SQUACHSIM_BATT=<pct>: a battery for the lava lamp, as main_sim does.
+    if (getenv("SQUACHSIM_BATT")) uiClearSetBatterySource([](uint8_t& pct, bool& chg) {
+        pct = (uint8_t)atoi(getenv("SQUACHSIM_BATT")); chg = false; return true; });
 
     char line[128];
     while (fgets(line, sizeof(line), stdin)) {
@@ -226,6 +230,13 @@ int main() {
                 d.firstSeen = d.lastSeen = millis();
                 engine.postBle(d);
                 fprintf(stderr, "[detect] again %s\n", detectionTypeName(d.type));
+            }
+        } else if (cmd == 'W' || cmd == 'H') {
+            // The last T device onto the WATCH (W) or HUNT (H) list, so the
+            // title-area pills can be checked without driving the menus.
+            if (s_haveInjected) {
+                if (cmd == 'W') engine.watchBle(s_lastInjected.mac, s_lastInjected.name);
+                else            engine.huntBle(s_lastInjected.mac, s_lastInjected.name);
             }
         } else if (cmd == 'P') {
             MeshSim::command(line + 1);
