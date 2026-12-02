@@ -23,9 +23,11 @@ namespace HeapProbe {
 void on(bool yes);               // checks run only while on
 void at(const char* where);      // check here
 void noteAlloc(const char* what, const void* p, unsigned size);   // console line with the address
+void watchAfter(const void* p);  // watch the two heap blocks after this allocation
 #else
 inline void on(bool) {}
 inline void at(const char*) {}
 inline void noteAlloc(const char*, const void*, unsigned) {}
+inline void watchAfter(const void*) {}
 #endif
 }
