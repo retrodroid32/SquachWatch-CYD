@@ -12,7 +12,10 @@
 #include <sdkconfig.h>   // CONFIG_IDF_TARGET_*, whatever was included first
 #endif
 
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3)
+// Off: the sensing crash turned out to be the Wi-Fi driver's (upstream
+// crashes the same; see promiscOn in sense_cyd.cpp). Set SQW_HEAP_PROBE_ON to
+// bring the probe back for a hunt.
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3) && defined(SQW_HEAP_PROBE_ON)
 #define SQW_HEAP_PROBE 1
 #else
 #define SQW_HEAP_PROBE 0

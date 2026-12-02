@@ -345,7 +345,19 @@ static void promiscOn() {
   if (s_promisc || !s_src) return;
   g_sniffMuted = true;
   wifi_promiscuous_filter_t f = {};
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+  // Management frames only on the S3s. With data frames too, a busy
+  // transmitter on the channel drove CSI past 300 readings/s and the Freenove
+  // 3.5 reset within a minute or two (interrupt watchdog, or a heap block
+  // found broken) -- upstream v1.51.2 the same, 2026-12-01. ESP32-S3 CSI with
+  // promiscuous MGMT+DATA is a known crash inside the Wi-Fi driver's
+  // interrupt handler; cutting the frames it takes is the mitigation that
+  // works (RuView #396). The router's own readings come from the ping, not
+  // from this; SCOPE's other paths keep their beacons.
+  f.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
+#else
   f.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
+#endif
   esp_wifi_set_promiscuous_filter(&f);
   const esp_err_t e = esp_wifi_set_promiscuous(true);
   s_promisc = e == ESP_OK;
