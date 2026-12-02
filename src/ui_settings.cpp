@@ -187,6 +187,10 @@ static const SettingsRow APPEARANCE_ROWS[] = {
     SettingsRow::INVERT, SettingsRow::RGB_SWAP, SettingsRow::ROTATION_LOCK,
     // And the one light that is not on the screen at all.
     SettingsRow::STATUS_LIGHT,
+#if defined(TDECK_PLUS)
+    // The T-Deck's other light: under the keys.
+    SettingsRow::KEY_LIGHT,
+#endif
     // How big the words are, on a page of its own.
     SettingsRow::FONTS,
 #if !defined(SQW_SMALL) && !defined(TWATCH_S3)
@@ -423,6 +427,7 @@ static RowGroupId groupFor(SettingsRow r) {
         case SettingsRow::RGB_SWAP:
         case SettingsRow::ROTATION_LOCK:
         case SettingsRow::STATUS_LIGHT:
+        case SettingsRow::KEY_LIGHT:
         case SettingsRow::SHADES_COLOR:
         case SettingsRow::AURA:
         // SIZE, OUTFIT and PET moved onto the APPEARANCE page with the rest of
@@ -1757,6 +1762,10 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             break;
         case SettingsRow::SHOW_SD_ICON:
             label = "SD ICON"; value = Settings::showSdIcon() ? "SHOW" : "HIDE";
+            break;
+        case SettingsRow::KEY_LIGHT:
+            label = "KEYBOARD LIGHT";
+            value = Settings::keyLight() == 1 ? "ON" : Settings::keyLight() == 2 ? "WHEN TYPING" : "OFF";
             break;
         case SettingsRow::SHOW_WIFI_ICON:
             label = "WIFI ICON"; value = Settings::showWifiIcon() ? "SHOW" : "HIDE";

@@ -539,6 +539,11 @@ namespace Settings {
     bool        showSdIcon();
     void        toggleSdIcon();
 
+    // KEYBOARD LIGHT (T-Deck): the keyboard's backlight. 0 OFF, 1 ON,
+    // 2 WHEN TYPING (on with a key, off a few seconds after the last).
+    uint8_t     keyLight();
+    void        cycleKeyLight();
+
     // TIME ZONE: an index into Clock's zone table, applied at load and on
     // every change. UTC until somebody picks one; timeZoneChosen() says
     // whether anybody has, so Squachy can ask once.
