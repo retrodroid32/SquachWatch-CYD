@@ -282,7 +282,7 @@ struct Box { float x, y, w, h; };
 struct CO { bool verdict = true, type = true, chips = true, chipRound = false, fill = true; float ladW = 60; };
 
 static uint16_t verdictCol(const Card& c, const K& k) {
-    switch (c.verdict) { case Verdict::FOLLOWING: return k.accent; case Verdict::SPAM: return k.warn; case Verdict::MET: return k.type; default: return k.text; }
+    switch (c.verdict) { case Verdict::FOLLOWING: return k.accent; case Verdict::SPAM: return k.warn; case Verdict::MET: case Verdict::SEEN: return k.type; default: return k.text; }
 }
 // fit a string into a design width, cutting it short
 static const char* fitTo(SC& s, const char* src, float maxW, char* buf, size_t n) {

@@ -68,7 +68,7 @@ bool     is332(uint16_t c565);
 inline uint16_t roleAt(const Roles& r, uint8_t i) { return (&r.deep)[i]; }
 
 // ---- the card, as plain data (ui_alert.cpp fills it from the live row) ----
-enum class Verdict : uint8_t { NEW, MET, FOLLOWING, SPAM };
+enum class Verdict : uint8_t { NEW, MET, FOLLOWING, SPAM, SEEN };   // SEEN: in the black box before (fork)
 struct Stop {
     int16_t pos;        // where along the line, 0..1000
     char time[8];

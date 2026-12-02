@@ -4381,6 +4381,21 @@ static void enterAlert(const Detection& d) {
     {
         const bool first = engine.lifetimeTypeCount(d.type) == 1;
         uiAlertSetFirst(first);
+        // SEEN BEFORE: the same address earlier in the black box (back to the
+        // last CLR), this sighting's own records left out.
+        {
+            struct W { const uint8_t* mac; uint16_t boot; uint32_t fromSec; uint16_t n, walked; uint32_t lastEpoch; } w =
+                { d.mac, BlackBox::bootNumber(), d.restored ? 0xFFFFFFFFu : (d.firstSeen / 1000u > 1u ? d.firstSeen / 1000u - 1u : 0u), 0, 0, 0 };
+            BlackBox::forEachDetection([](const BlackBox::DetRecord& r, void* c) {
+                W& w = *(W*)c;
+                if (memcmp(r.mac, w.mac, 6) == 0 && !(r.boot == w.boot && r.upSec >= w.fromSec)) {
+                    if (!w.n) w.lastEpoch = r.epoch;   // newest first
+                    if (w.n < 0xFFFF) w.n++;
+                }
+                return ++w.walked < 2048;
+            }, &w);
+            uiAlertSetSeen(w.n, w.lastEpoch);
+        }
         // The hour, from the real clock: a tracker at two in the morning
         // is a different thing from one at lunch, and the card says so.
         const bool night = Clock::night();
