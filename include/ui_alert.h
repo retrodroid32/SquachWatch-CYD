@@ -15,6 +15,9 @@ class DetectionEngine;
 void uiAlertInit(TFT_eSPI& t, const Detection& d);
 // The first of this type this board has ever caught: the card says so.
 void uiAlertSetFirst(bool first);
+// SEEN BEFORE (fork): this address's earlier sightings in the black box (not
+// counting this one) and the newest one's epoch second, 0 if unknown.
+void uiAlertSetSeen(uint16_t n, uint32_t lastEpoch);
 // Caught between eleven at night and five in the morning, by the real
 // clock: the card says so. False whenever the clock is not set.
 void uiAlertSetNight(bool night);

@@ -76,6 +76,10 @@ static bool s_ringing = false;
 static bool s_watching = false;
 static bool s_redacted = false;
 static bool s_first = false, s_night = false, s_lastFree = false;
+// SEEN BEFORE (fork): earlier sightings of this address in the black box,
+// and the newest one's wall-clock second (0 when the clock was not set).
+static uint16_t s_seenN = 0;
+static uint32_t s_seenEpoch = 0;
 static bool s_spam = false;
 static uint16_t s_spamFakes = 0;
 static uint8_t  s_queue = 0;
@@ -94,6 +98,7 @@ void uiAlertSetRinging(bool on)       { s_ringing = on; }
 void uiAlertSetWatching(bool on)      { s_watching = on; }
 void uiAlertSetRedacted(bool r)       { s_redacted = r; }
 void uiAlertSetFirst(bool first)      { s_first = first; }
+void uiAlertSetSeen(uint16_t n, uint32_t lastEpoch) { s_seenN = n; s_seenEpoch = lastEpoch; }
 void uiAlertSetNight(bool night)      { s_night = night; }
 void uiAlertSetLastFree(bool lf)      { s_lastFree = lf; }
 void uiAlertSetSpam(bool spam, uint16_t fakes) { s_spam = spam; s_spamFakes = fakes; }
@@ -122,6 +127,7 @@ static uint8_t glitchStepLevel(uint8_t step) { return (uint8_t)(step + 1 > 4 ? 4
 void uiAlertInit(TFT_eSPI& t, const Detection& d) {
     s_last = d;
     s_first = s_night = s_lastFree = s_spam = false;
+    s_seenN = 0; s_seenEpoch = 0;
     s_queue = 0;
     s_picking = false;
     s_watching = false;
@@ -265,19 +271,33 @@ uint8_t uiAlertStops(int w, int h, int16_t* xs, int16_t* ys, uint8_t cap) {
     return n;
 }
 
+// SEEN BEFORE's line: how long since the last time, when the clock knows,
+// else how many times.
+static void seenText(char* out, size_t n) {
+    if (s_seenEpoch && Clock::trusted() && Clock::nowEpoch() > s_seenEpoch) {
+        const uint32_t ago = Clock::nowEpoch() - s_seenEpoch;
+        if (ago >= 2u * 86400u)   snprintf(out, n, "LAST %lu DAYS AGO", (unsigned long)(ago / 86400u));
+        else if (ago >= 7200u)    snprintf(out, n, "LAST %lu H AGO", (unsigned long)(ago / 3600u));
+        else if (ago >= 120u)     snprintf(out, n, "LAST %lu MIN AGO", (unsigned long)(ago / 60u));
+        else                      snprintf(out, n, "JUST NOW");
+    } else snprintf(out, n, "SEEN %u TIMES", (unsigned)s_seenN);
+}
+
 // ---- the verdict ---------------------------------------------------------
-enum class Verdict : uint8_t { NEW, MET, FOLLOWING, SPAM };
+enum class Verdict : uint8_t { NEW, MET, FOLLOWING, SPAM, SEEN };   // same order as AlertSkin::Verdict
 static Verdict verdictOf(const Detection& d) {
     if (s_preview) return Verdict::FOLLOWING;
     if (s_spam) return Verdict::SPAM;
     if (Trail::following(d)) return Verdict::FOLLOWING;
     if (Regulars::nameFor(d.mac)) return Verdict::MET;
+    if (s_seenN) return Verdict::SEEN;
     return Verdict::NEW;
 }
 static const char* verdictWord(Verdict v) {
     switch (v) {
         case Verdict::FOLLOWING: return "FOLLOWING";
         case Verdict::MET:       return "MET BEFORE";
+        case Verdict::SEEN:      return "SEEN BEFORE";
         case Verdict::SPAM:      return "SPAM FLOOD";
         default:                 return s_first ? "FIRST EVER" : "NEW";
     }
@@ -286,6 +306,7 @@ static uint16_t verdictColour(Verdict v) {
     switch (v) {
         case Verdict::FOLLOWING: return Theme::RED;
         case Verdict::MET:       return Theme::VAPOR_BLUE;
+        case Verdict::SEEN:      return Theme::VAPOR_BLUE;
         case Verdict::SPAM:      return Theme::AMBER;
         default:                 return Theme::CYAN;
     }
@@ -397,6 +418,7 @@ static void drawHeader(TFT_eSPI& t, const Lay& L, Verdict v, uint16_t typeCol) {
     }
     if (v == Verdict::SPAM) snprintf(met, sizeof met, "%u FAKES", (unsigned)s_spamFakes);
     else if (const char* nm = Regulars::nameFor(s_last.mac)) snprintf(met, sizeof met, "%s, %u DAYS", nm, (unsigned)Regulars::daysFor(s_last.mac));
+    else if (s_seenN) seenText(met, sizeof met);
     else if (s_night) snprintf(met, sizeof met, "AT NIGHT");
     else if (s_lastFree) snprintf(met, sizeof met, "LAST FREE ALERT");
     else snprintf(met, sizeof met, "MET NEVER");
@@ -660,6 +682,7 @@ static void ownerAndMet(Verdict v, char* own, size_t on, bool& away, char* met, 
     } else if (s_last.owner == OWNER_WITH) snprintf(own, on, "WITH OWNER");
     if (v == Verdict::SPAM) snprintf(met, mn, "%u FAKES", (unsigned)s_spamFakes);
     else if (const char* nm = Regulars::nameFor(s_last.mac)) snprintf(met, mn, "%s, %u DAYS", nm, (unsigned)Regulars::daysFor(s_last.mac));
+    else if (s_seenN) seenText(met, mn);
     else if (s_night) snprintf(met, mn, "AT NIGHT");
     else if (s_lastFree) snprintf(met, mn, "LAST FREE ALERT");
     else snprintf(met, mn, "MET NEVER");
