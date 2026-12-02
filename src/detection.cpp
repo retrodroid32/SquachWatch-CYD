@@ -64,6 +64,10 @@ static void logOwner(const Detection& det, uint8_t st, uint8_t frame) {
 #endif
 #if SQW_BLE
 #include <NimBLEDevice.h>
+#if defined(TDECK_PLUS) && __has_include(<esp_coexist.h>)
+#include <esp_coexist.h>
+#define SQW_COEX_PREFER_BT 1
+#endif
 #include <NimBLEAdvertisedDevice.h>
 #include <NimBLEScan.h>
 // The host task's own event queue -- see the scan-result flush.
@@ -1289,6 +1293,17 @@ bool DetectionEngine::init() {
     s_bootHeap.bleLargest = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS);
     Serial.printf("[boot] heap with Bluetooth up: %lu free, %lu largest\n",
                   (unsigned long)s_bootHeap.bleFree, (unsigned long)s_bootHeap.bleLargest);
+#if defined(SQW_COEX_PREFER_BT)
+    // T-Deck: Bluetooth first when the two radios want the one antenna. Side
+    // by side with a Freenove (2026-12-02) it heard ten times the WiFi frames
+    // and half the adverts (16-18/s against 35-38), LoRa on or off: the
+    // shared radio's time going to WiFi. The detector lives on Bluetooth
+    // (trackers, Flipper, Axon); WiFi had plenty to spare.
+    {
+        const esp_err_t ce = esp_coex_preference_set(ESP_COEX_PREFER_BT);
+        Serial.printf("[boot] radio sharing: Bluetooth first (%s)\n", esp_err_to_name(ce));
+    }
+#endif
 
 #if !defined(TAB5)
     // 4. BT Classic inquiry for skimmer names (best-effort, every 60 s)
