@@ -682,6 +682,13 @@ static void tickBody(uint32_t now) {
   }
   if (s_mode == SENSE_MODE_STA) pingTick(now);
   HeapProbe::at("sense: after ping");
+  {
+    // Five seconds in, when the join's allocations have settled: watch the
+    // heap blocks right after the spectrum (see heap_probe.cpp).
+    static uint32_t s_probeFrom = 0; static const void* s_probeOn = nullptr;
+    if (s_sp != s_probeOn) { s_probeOn = nullptr; if (!s_probeFrom) s_probeFrom = now; }
+    if (s_sp && !s_probeOn && now - s_probeFrom > 5000) { s_probeOn = s_sp; s_probeFrom = 0; HeapProbe::watchAfter(s_sp); }
+  }
 
   while (s_rd != s_wr) {
     Sample& s = s_queue[s_rd];
