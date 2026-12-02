@@ -3138,6 +3138,7 @@ static void tdeckBacklight(uint8_t duty) {
 // one key, and the loop comes round faster than fingers do. The key goes to
 // whichever text screen is up; anywhere else it is dropped.
 static const uint8_t TDECK_KBD = 0x55;
+static uint32_t s_kbdLastKeyAt = 0;   // for KEYBOARD LIGHT's WHEN TYPING
 #if SQUACH_LORA
 static void enterLoraChat();
 static void enterLoraHome();
@@ -3153,6 +3154,7 @@ static void tdeckKeysTick(uint32_t now) {
     if (Wire.endTransmission() != 0) return;
     if (Wire.requestFrom((int)TDECK_KBD, 1) != 1) return;
     const uint8_t k = (uint8_t)Wire.read();
+    if (k != 0) s_kbdLastKeyAt = now ? now : 1;
     if (k == 0 || k == 0x0C) return;             // nothing, or alt+C (its own)
     // SHIFT+$ comes back from the helper chip as 0x04, which no screen has any
     // use for: it types the "=" the LoRa channel keys end in. (SYM+$ cannot be
@@ -3338,6 +3340,37 @@ void simBootPress() { pocketPress(millis()); }
 #endif
 
 static void applyCpuClock();
+#if defined(TDECK_PLUS)
+// KEYBOARD LIGHT: the keyboard chip's backlight, set over I2C with LilyGo's
+// command 0x01 + level (0 off .. 255; their keyboard firmware of 2024-12-25
+// on -- an older chip ignores it, and alt+B still toggles it either way).
+// Written only when the wanted level changes, so an alt+B holds until the
+// next change. Dark with the screen: dimmed, or HUMAN SENSING's SLEEP.
+static const uint8_t  KEY_LIGHT_LEVEL   = 200;
+static const uint32_t KEY_LIGHT_HOLD_MS = 5000;   // WHEN TYPING: on this long after the last key
+static void tdeckKeyLightTick(uint32_t now) {
+    static int16_t sent = -1;
+    static uint32_t at = 0;
+    if (now - at < 100) return;
+    at = now;
+    bool on = false;
+    switch (Settings::keyLight()) {
+        case 1: on = true; break;
+        case 2: on = s_kbdLastKeyAt && now - s_kbdLastKeyAt < KEY_LIGHT_HOLD_MS; break;
+        default: break;
+    }
+    if (s_screenDimmed) on = false;
+#if defined(SENSE_CYD_APP)
+    if (s_senseDark) on = false;
+#endif
+    const uint8_t want = on ? KEY_LIGHT_LEVEL : 0;
+    if (sent == want) return;
+    Wire.beginTransmission(TDECK_KBD);
+    Wire.write(0x01);
+    Wire.write(want);
+    if (Wire.endTransmission() == 0) sent = want;
+}
+#endif
 static void applyBrightness() {
     uint8_t duty = s_screenDimmed ? Settings::dimLevel() : Settings::brightness();
 #if defined(SENSE_CYD_APP)
@@ -9032,6 +9065,7 @@ void loop() {
 #endif
 #if defined(TDECK_PLUS)
     tdeckKeysTick(millis());
+    tdeckKeyLightTick(millis());
 #endif
 #if defined(MEOWKIT)
     // The power button: a short press is POCKET MODE (the AXP173 turns the
@@ -12066,6 +12100,7 @@ void loop() {
                         case SettingsRow::WIFI_NETWORKS: enterWifiNets(); break;
                         case SettingsRow::SD_FILES:       enterSdFiles(); break;
                         case SettingsRow::SHOW_SD_ICON:   Settings::toggleSdIcon(); break;
+                        case SettingsRow::KEY_LIGHT:      Settings::cycleKeyLight(); break;
                         case SettingsRow::SHOW_WIFI_ICON: Settings::toggleWifiIcon(); break;
                         case SettingsRow::DESK_MODE:    uiSettingsOpenPage(SettingsPage::DESK); break;
                         case SettingsRow::DESK_OPEN:

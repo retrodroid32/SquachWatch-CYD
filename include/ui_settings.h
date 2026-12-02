@@ -52,6 +52,7 @@ enum class SettingsRow : uint8_t {
     SD_FILES,        // on the SYSTEM page: SD FILES (fork extra), boards with a slot
     SHOW_WIFI_ICON,  // on the SYSTEM page: the title bar's Wi-Fi icon (fork extra)
     SHOW_SD_ICON,    // on the SYSTEM page: the title bar's SD icon (fork extra)
+    KEY_LIGHT,       // on the APPEARANCE page, T-Deck: the keyboard's backlight (fork extra)
     STATUS_LIGHT,    // on the APPEARANCE page: opens the RGB LED's screen
     BANTER,          // on the APPEARANCE page: how much he talks when nothing is happening
     TIME_ZONE,       // on the DESK MODE page: which zone the real clock shows

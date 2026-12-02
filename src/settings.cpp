@@ -278,6 +278,7 @@ static bool    s_phraseShown  = true;
 static bool    s_updateCheck  = true;
 static bool    s_showWifiIcon = true;
 static bool    s_showSdIcon   = true;
+static uint8_t s_keyLight     = 0;    // KEYBOARD LIGHT: OFF, the keyboard chip's own start-up state
 static uint8_t s_timeZone     = 10;   // UTC in Clock's table
 static bool    s_tzChosen     = false;
 static const char* const LIGHT_IDLE_NAMES[]  = { "OFF", "BREATHE", "SOLID" };
@@ -809,6 +810,8 @@ void load() {
     s_updateCheck  = s_prefs.getBool("updChk", true);
     s_showWifiIcon = s_prefs.getBool("wifiIco", true);   // the fork's keys
     s_showSdIcon   = s_prefs.getBool("sdIco", true);
+    s_keyLight     = s_prefs.getUChar("kbdLight", 0);
+    if (s_keyLight > 2) s_keyLight = 0;
     s_timeZone     = s_prefs.getUChar("tz", 10);
     s_tzChosen     = s_prefs.getBool("tzSet", false);
     if (s_timeZone >= Clock::zoneCount()) s_timeZone = 10;
@@ -1152,6 +1155,8 @@ bool showWifiIcon()         { return s_showWifiIcon; }
 void toggleWifiIcon()       { s_showWifiIcon = !s_showWifiIcon; s_prefs.putBool("wifiIco", s_showWifiIcon); }
 bool showSdIcon()           { return s_showSdIcon; }
 void toggleSdIcon()         { s_showSdIcon = !s_showSdIcon; s_prefs.putBool("sdIco", s_showSdIcon); }
+uint8_t keyLight()          { return s_keyLight; }
+void cycleKeyLight()        { s_keyLight = (uint8_t)((s_keyLight + 1) % 3); s_prefs.putUChar("kbdLight", s_keyLight); }
 uint8_t     timeZone()      { return s_timeZone; }
 const char* timeZoneName()  { return Clock::zoneName(s_timeZone); }
 bool        timeZoneChosen(){ return s_tzChosen; }
