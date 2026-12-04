@@ -1,5 +1,6 @@
 // SquachWatch-CYD — DetectionEngine implementation
 #include "detection.h"
+#include "raw_scan_timing.h"
 #include "trail.h"
 #include "ignore_list.h"
 #include "channel_yield.h"
@@ -194,7 +195,7 @@ static uint32_t    g_rawBleStartMs  = 0;
 // part; devices keep updating in _rawBle past this point too (nothing
 // stops capturing), it's purely a UI cue for when to stop showing
 // "SCANNING..." and reveal the list.
-static const uint32_t RAW_BLE_SCAN_MS = 8000;
+// RAW_BLE_SCAN_MS: include/raw_scan_timing.h (longer on the T-Deck).
 
 // -------- helpers --------
 
@@ -367,7 +368,7 @@ void radioReport(bool withScan) {
     wifi_scan_config_t cfg = {};
     cfg.show_hidden = true;
     cfg.scan_type = WIFI_SCAN_TYPE_PASSIVE;
-    cfg.scan_time.passive = 150;
+    cfg.scan_time.passive = RAW_WIFI_CH_MS;
     const uint32_t t0 = millis();
     const esp_err_t se = esp_wifi_scan_start(&cfg, true);
     uint16_t n = 0;
@@ -2507,7 +2508,7 @@ void DetectionEngine::startRawWifiScan() {
     // it. Passive is also quicker here: 150ms x 13 ~= 2s, against the active
     // default of up to 300ms x 13. Hidden networks are the only thing a probe
     // would have added, and this screen never showed them anyway.
-    WiFi.scanNetworks(true /* async */, false /* no hidden */, true /* passive */, 150);
+    WiFi.scanNetworks(true /* async */, false /* no hidden */, true /* passive */, RAW_WIFI_CH_MS);
 }
 
 bool DetectionEngine::rawWifiScanDone() const {
