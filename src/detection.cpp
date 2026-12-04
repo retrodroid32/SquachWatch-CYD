@@ -189,6 +189,15 @@ enum class RawScanMode : uint8_t { NONE, BLE, WIFI, UPDATE, REST };
 static bool g_restBle = false;   // REST: is the BLE scan resting too?
 static RawScanMode g_rawMode        = RawScanMode::NONE;
 static uint32_t    g_rawBleStartMs  = 0;
+// SCAN -> WiFi (fork R16): the sweep starts once Bluetooth has stood aside
+// (the host task's acknowledgement) or 1.5 s on; one retry if it fails.
+static volatile bool s_rawWifiBlePaused = false;
+static bool     s_rawWifiStarted = false, s_rawWifiFinished = false, s_rawWifiFailed = false;
+static uint8_t  s_rawWifiAttempts = 0;
+static uint32_t s_rawWifiRequestMs = 0, s_rawWifiStartedMs = 0;
+#if !SQW_WIFI_HOSTED
+static void rawWifiScanTick();
+#endif
 // How long a raw BLE sweep stays open before the UI is told it's
 // "done" -- a deliberately longer, focused dwell than the continuous
 // scan ever gives any one moment, which is the actual "more thorough"
@@ -583,6 +592,12 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
             // getName() finds it, without the std::string it would allocate.
             const std::vector<uint8_t>& pl = adv->getPayload();
             AdFields::copyName(pl.data(), pl.size(), r.name, sizeof(r.name));
+            // R16: a name only in the scan response, through NimBLE's own
+            // parse (the string kept alive while it is copied).
+            if (!r.name[0] && adv->haveName()) {
+                const std::string nm = adv->getName();
+                if (!nm.empty()) { strncpy(r.name, nm.c_str(), sizeof(r.name) - 1); r.name[sizeof(r.name) - 1] = 0; }
+            }
             r.kind = rawBleKindOf(pl.data(), pl.size());
             g_engine->postRawBle(r);
             return;
@@ -1794,12 +1809,26 @@ static void scanFlushTick() {
 static struct ble_npl_event s_rawModeEv;
 static bool                 s_rawModeEvReady = false;
 static void rawBleModeOnHost(struct ble_npl_event*) {
+    // The fork's R16 SCAN, restored (2026-12-04), on every board:
+    //  - SCAN -> WiFi: Bluetooth stops for the sweep, so the WiFi survey has
+    //    the 2.4 GHz radio to itself instead of 25% of it beside a 75% BLE
+    //    scan window; leaving the sweep starts it again.
+    //  - SCAN -> Bluetooth: always ACTIVE for the focused sweep (names in
+    //    scan responses), with no heap gate, and a scan that had stopped is
+    //    started again rather than left deaf.
     NimBLEScan* scan = NimBLEDevice::getScan();
-    if (!scan || !scan->isScanning()) return;
-    const bool roomy = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS) >= SCAN_ACTIVE_BLOCK_B;
-    const bool passive = (g_rawMode == RawScanMode::BLE && roomy) ? false : s_wantPassive;
-    if (passive == s_passiveNow) return;
-    scan->stop();
+    if (!scan) return;
+    if (g_rawMode == RawScanMode::WIFI) {
+        if (scan->isScanning()) scan->stop();
+        s_rawWifiBlePaused = true;
+        return;
+    }
+    if (g_rawMode == RawScanMode::UPDATE || (g_rawMode == RawScanMode::REST && g_restBle)) return;
+    const bool passive = (g_rawMode == RawScanMode::BLE) ? false : s_wantPassive;
+    if (scan->isScanning()) {
+        if (passive == s_passiveNow) return;
+        scan->stop();
+    }
     scan->setActiveScan(!passive);
     s_passiveNow = passive;
     scan->start(0, false, true);
@@ -1863,6 +1892,9 @@ void DetectionEngine::loop() {
         // "fine" is the abort it exists to prevent (frozen at "low", every
         // advert is dropped and NEARBY lists nothing).
         s_heapLow = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < 1536;
+#if !SQW_WIFI_HOSTED
+        rawWifiScanTick();
+#endif
         noteAgeingPaused();
         _sd.tick();
         return;
@@ -2399,6 +2431,9 @@ void DetectionEngine::startRawBleScan() {
     // A rest (the watch's duty cycle, the T-Deck's detections OFF) gives way:
     // the radios come back first, or the scan would hear nothing.
     if (g_rawMode == RawScanMode::REST) wakeRadios();
+#if !SQW_WIFI_HOSTED
+    if (g_rawMode == RawScanMode::WIFI && s_rawWifiStarted && !s_rawWifiFinished) esp_wifi_scan_stop();
+#endif
     if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
     _rawBleCount = 0;
     // The continuous NimBLE scan (started once, forever, in init())
@@ -2495,24 +2530,61 @@ const uint8_t* DetectionEngine::rawWifiBssid(uint8_t i) const { return i < rawWi
 void DetectionEngine::startRawWifiScan() {
     // A rest gives way first: WiFi is stopped outright while resting.
     if (g_rawMode == RawScanMode::REST) wakeRadios();
+    if (g_rawMode == RawScanMode::WIFI && s_rawWifiStarted && !s_rawWifiFinished) esp_wifi_scan_stop();
+    WiFi.scanDelete();
     // Gate the BLE callback off first (it'd otherwise still be live
     // during the scan) before touching the radio.
     g_rawMode = RawScanMode::WIFI;
     esp_wifi_set_promiscuous(false);
-    requestRawBleScanMode();   // a raw Bluetooth scan before this one goes back to its own mode
-    // PASSIVE, like the detection sweep in radioReport() above. The default
-    // scanNetworks() is an ACTIVE scan: it TRANSMITS a probe request on every
-    // channel, carrying this board's own MAC. A surveillance detector that
-    // announces itself on all thirteen channels is the one emission nobody
-    // asked for, and the FAQ's "everything that goes out" table never listed
-    // it. Passive is also quicker here: 150ms x 13 ~= 2s, against the active
-    // default of up to 300ms x 13. Hidden networks are the only thing a probe
-    // would have added, and this screen never showed them anyway.
-    WiFi.scanNetworks(true /* async */, false /* no hidden */, true /* passive */, RAW_WIFI_CH_MS);
+    s_rawWifiBlePaused = false;
+    s_rawWifiStarted = s_rawWifiFinished = s_rawWifiFailed = false;
+    s_rawWifiAttempts = 0;
+    s_rawWifiRequestMs = millis();
+    s_rawWifiStartedMs = 0;
+    // Bluetooth stands aside first (rawBleModeOnHost); rawWifiScanTick()
+    // starts the sweep once it has. PASSIVE, like the detection sweep in
+    // radioReport(): no probe requests carrying this board's MAC go out.
+    requestRawBleScanMode();
+}
+
+// From the loop, while SCAN -> WiFi is up (the fork's R16 sweep).
+static void rawWifiScanTick() {
+    if (g_rawMode != RawScanMode::WIFI || s_rawWifiFinished) return;
+    const uint32_t now = millis();
+    if (!s_rawWifiStarted) {
+        if (!s_rawWifiBlePaused && now - s_rawWifiRequestMs < 1500u) return;   // a dead host must not block it
+        if (s_rawWifiAttempts && now - s_rawWifiRequestMs < 350u) return;
+        // Hidden networks too, as R16 listed them.
+        const int rc = WiFi.scanNetworks(true /* async */, true /* hidden */, true /* passive */, RAW_WIFI_CH_MS);
+        ++s_rawWifiAttempts;
+        s_rawWifiStartedMs = now;
+        Serial.printf("[raw-wifi] start rc=%d (try %u, Bluetooth paused %u)\n",
+                      rc, (unsigned)s_rawWifiAttempts, (unsigned)s_rawWifiBlePaused);
+        if (rc == WIFI_SCAN_FAILED) {
+            WiFi.scanDelete();
+            if (s_rawWifiAttempts >= 2) s_rawWifiFailed = s_rawWifiFinished = true;
+            else s_rawWifiRequestMs = now;
+            return;
+        }
+        s_rawWifiStarted = true;
+    }
+    const int result = WiFi.scanComplete();
+    if (result >= 0) {
+        s_rawWifiFinished = true;
+        Serial.printf("[raw-wifi] %d networks in %lu ms\n", result, (unsigned long)(now - s_rawWifiStartedMs));
+    } else if (result == WIFI_SCAN_FAILED || now - s_rawWifiStartedMs >= 12000u) {
+        if (result == WIFI_SCAN_RUNNING) esp_wifi_scan_stop();
+        WiFi.scanDelete();
+        s_rawWifiStarted = false;
+        if (s_rawWifiAttempts >= 2) s_rawWifiFailed = s_rawWifiFinished = true;
+        else s_rawWifiRequestMs = now;
+    }
 }
 
 bool DetectionEngine::rawWifiScanDone() const {
-    return g_rawMode == RawScanMode::WIFI && WiFi.scanComplete() >= 0;
+    if (g_rawMode != RawScanMode::WIFI) return false;
+    if (s_rawWifiFailed) return true;   // done, with nothing: the screen says none found
+    return s_rawWifiStarted && s_rawWifiFinished && WiFi.scanComplete() >= 0;
 }
 
 uint8_t DetectionEngine::rawWifiCount() const {
@@ -2556,11 +2628,17 @@ const uint8_t* DetectionEngine::rawWifiBssid(uint8_t idx) const {
 #endif  // SQW_WIFI_HOSTED
 
 void DetectionEngine::stopRawScan() {
-    if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
+    const bool wasWifi = g_rawMode == RawScanMode::WIFI;
+#if !SQW_WIFI_HOSTED
+    if (wasWifi && s_rawWifiStarted && !s_rawWifiFinished) esp_wifi_scan_stop();
+#endif
+    if (wasWifi) rawScanDelete();
     const bool wasBle = g_rawMode == RawScanMode::BLE;
     g_rawMode = RawScanMode::NONE;
     sniffOn();
-    if (wasBle) requestRawBleScanMode();   // back to the detector's own active/passive
+    // Back to the detector's own active/passive -- and after a WiFi sweep,
+    // Bluetooth starts again (it stood aside for it).
+    if (wasBle || wasWifi) requestRawBleScanMode();
 }
 
 #if SQW_BLE
