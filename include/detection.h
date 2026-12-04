@@ -382,6 +382,7 @@ public:
 
     void     startRawWifiScan();
     bool     rawWifiScanDone() const;
+    bool     rawWifiScanFailed() const;   // SCAN -> WiFi gave up (two failed starts)
     uint8_t  rawWifiCount() const;
     const char* rawWifiSsid(uint8_t idx) const;        // "" if idx is out of range
     int8_t   rawWifiRssi(uint8_t idx) const;

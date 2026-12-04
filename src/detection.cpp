@@ -2520,6 +2520,7 @@ bool DetectionEngine::rawWifiScanDone() const {
     return s_hostScanDone;
 }
 uint8_t DetectionEngine::rawWifiCount() const { return rawWifiScanDone() ? (uint8_t)s_hostRecN : 0; }
+bool DetectionEngine::rawWifiScanFailed() const { return g_rawMode == RawScanMode::WIFI && !s_hostScanOk && s_hostScanDone; }
 const char* DetectionEngine::rawWifiSsid(uint8_t i) const { return i < rawWifiCount() ? (const char*)s_hostRec[i].ssid : ""; }
 int8_t DetectionEngine::rawWifiRssi(uint8_t i) const { return i < rawWifiCount() ? s_hostRec[i].rssi : 0; }
 uint8_t DetectionEngine::rawWifiChannel(uint8_t i) const { return i < rawWifiCount() ? s_hostRec[i].primary : 0; }
@@ -2583,9 +2584,9 @@ static void rawWifiScanTick() {
 
 bool DetectionEngine::rawWifiScanDone() const {
     if (g_rawMode != RawScanMode::WIFI) return false;
-    if (s_rawWifiFailed) return true;   // done, with nothing: the screen says none found
-    return s_rawWifiStarted && s_rawWifiFinished && WiFi.scanComplete() >= 0;
+    return s_rawWifiStarted && s_rawWifiFinished && !s_rawWifiFailed && WiFi.scanComplete() >= 0;
 }
+bool DetectionEngine::rawWifiScanFailed() const { return g_rawMode == RawScanMode::WIFI && s_rawWifiFailed; }
 
 uint8_t DetectionEngine::rawWifiCount() const {
     if (!rawWifiScanDone()) return 0;

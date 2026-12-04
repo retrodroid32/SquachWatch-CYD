@@ -873,7 +873,7 @@ int main(int argc, char** argv) {
         else if (screen == "hunt")     uiHuntTick(frame, t, engine);
         // SQUACHSIM_SCANNING=1: still listening (the SCAN.LOG feed); =wifi for a WiFi scan.
         else if (screen == "rawscan")  uiRawScanTick(frame, t, engine, !(getenv("SQUACHSIM_SCANNING") && !strcmp(getenv("SQUACHSIM_SCANNING"), "wifi")),
-                                                     !getenv("SQUACHSIM_SCANNING"));
+                                                     !getenv("SQUACHSIM_SCANNING"), false, "", false, false, false);
         else if (screen == "phone")    uiPhoneTick(frame, t, engine);
         else if (screen == "bingo")    uiBingoTick(frame, t, engine);
         else if (screen == "dex")      uiDexTick(frame, t, engine);
