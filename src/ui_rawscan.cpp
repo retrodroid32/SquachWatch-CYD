@@ -1,4 +1,5 @@
 // SquachWatch-CYD — manual raw BLE/WiFi scanner screen implementation
+#include "raw_scan_timing.h"
 #include "ui_rawscan.h"
 #include "ui_scroll.h"
 #include "theme.h"
@@ -121,8 +122,8 @@ const uint16_t HOT    = 0xFD80;   // #ffb000, loud, and trackers
 const uint16_t BLUE   = 0x7EBF;   // #7fd4ff, phones, WATCH
 const uint16_t ROSE   = 0xFC5B;   // #ff8adf, audio
 
-const uint32_t BLE_MS = 8000;     // RAW_BLE_SCAN_MS in detection.cpp
-const uint32_t CH_MS  = 150;      // startRawWifiScan's dwell per channel
+const uint32_t BLE_MS = RAW_BLE_SCAN_MS;   // include/raw_scan_timing.h
+const uint32_t CH_MS  = RAW_WIFI_CH_MS;    // startRawWifiScan's dwell per channel
 const uint32_t HOLD_MS = 1300;    // the SCAN COMPLETE card
 const uint32_t NAME_AT = 750;     // a new line: 0.45 s of scramble, the address, then its name
 const uint8_t  CAP = 32;
@@ -244,7 +245,10 @@ static void drawFeed(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool
     t.drawRect(tx, y0 + 2, 7, 7, Theme::BG);
     t.fillRect(tx + 1, y0 + 3, 5, 5, rx ? ON : Theme::PURPLE);
     txt(t, "RX", tx + 10, y0 + 3, Theme::BG);
-    const char* rt = isBle ? "BLE 8000MS" : "WIFI 150MS/CH";
+    char rtBuf[20];
+    if (isBle) snprintf(rtBuf, sizeof rtBuf, "BLE %luMS", (unsigned long)BLE_MS);
+    else       snprintf(rtBuf, sizeof rtBuf, "WIFI %luMS/CH", (unsigned long)CH_MS);
+    const char* rt = rtBuf;
     if (x0 + ww - 4 - t.textWidth(rt) > tx + 26) txtR(t, rt, x0 + ww - 4, y0 + 3, Theme::BG);
 
     const int ix0 = x0 + 3, ix1 = x0 + ww - 3;

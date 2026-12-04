@@ -1,5 +1,6 @@
 // SquachWatch-CYD — DetectionEngine implementation
 #include "detection.h"
+#include "raw_scan_timing.h"
 #include "trail.h"
 #include "ignore_list.h"
 #include "channel_yield.h"
@@ -64,10 +65,6 @@ static void logOwner(const Detection& det, uint8_t st, uint8_t frame) {
 #endif
 #if SQW_BLE
 #include <NimBLEDevice.h>
-#if defined(TDECK_PLUS) && __has_include(<esp_coexist.h>)
-#include <esp_coexist.h>
-#define SQW_COEX_PREFER_BT 1
-#endif
 #include <NimBLEAdvertisedDevice.h>
 #include <NimBLEScan.h>
 // The host task's own event queue -- see the scan-result flush.
@@ -198,7 +195,7 @@ static uint32_t    g_rawBleStartMs  = 0;
 // part; devices keep updating in _rawBle past this point too (nothing
 // stops capturing), it's purely a UI cue for when to stop showing
 // "SCANNING..." and reveal the list.
-static const uint32_t RAW_BLE_SCAN_MS = 8000;
+// RAW_BLE_SCAN_MS: include/raw_scan_timing.h (longer on the T-Deck).
 
 // -------- helpers --------
 
@@ -371,7 +368,7 @@ void radioReport(bool withScan) {
     wifi_scan_config_t cfg = {};
     cfg.show_hidden = true;
     cfg.scan_type = WIFI_SCAN_TYPE_PASSIVE;
-    cfg.scan_time.passive = 150;
+    cfg.scan_time.passive = RAW_WIFI_CH_MS;
     const uint32_t t0 = millis();
     const esp_err_t se = esp_wifi_scan_start(&cfg, true);
     uint16_t n = 0;
@@ -1293,17 +1290,6 @@ bool DetectionEngine::init() {
     s_bootHeap.bleLargest = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS);
     Serial.printf("[boot] heap with Bluetooth up: %lu free, %lu largest\n",
                   (unsigned long)s_bootHeap.bleFree, (unsigned long)s_bootHeap.bleLargest);
-#if defined(SQW_COEX_PREFER_BT)
-    // T-Deck: Bluetooth first when the two radios want the one antenna. Side
-    // by side with a Freenove (2026-12-02) it heard ten times the WiFi frames
-    // and half the adverts (16-18/s against 35-38), LoRa on or off: the
-    // shared radio's time going to WiFi. The detector lives on Bluetooth
-    // (trackers, Flipper, Axon); WiFi had plenty to spare.
-    {
-        const esp_err_t ce = esp_coex_preference_set(ESP_COEX_PREFER_BT);
-        Serial.printf("[boot] radio sharing: Bluetooth first (%s)\n", esp_err_to_name(ce));
-    }
-#endif
 
 #if !defined(TAB5)
     // 4. BT Classic inquiry for skimmer names (best-effort, every 60 s)
@@ -2522,7 +2508,7 @@ void DetectionEngine::startRawWifiScan() {
     // it. Passive is also quicker here: 150ms x 13 ~= 2s, against the active
     // default of up to 300ms x 13. Hidden networks are the only thing a probe
     // would have added, and this screen never showed them anyway.
-    WiFi.scanNetworks(true /* async */, false /* no hidden */, true /* passive */, 150);
+    WiFi.scanNetworks(true /* async */, false /* no hidden */, true /* passive */, RAW_WIFI_CH_MS);
 }
 
 bool DetectionEngine::rawWifiScanDone() const {
