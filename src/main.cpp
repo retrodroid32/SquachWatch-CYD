@@ -11603,9 +11603,10 @@ void loop() {
             break;
         }
         case AppState::RAWSCAN: {
-            bool done = s_rawScanIsBle ? engine.rawBleScanDone() : engine.rawWifiScanDone();
+            bool done = s_rawScanIsBle ? engine.rawBleScanDone()
+                                       : (engine.rawWifiScanDone() || engine.rawWifiScanFailed());
             drawTwoBand([&](TFT_eSPI& t, bool advance) {
-                uiRawScanTick(t, now, engine, s_rawScanIsBle, done, advance);
+                uiRawScanTick(t, now, engine, s_rawScanIsBle, done, false, nullptr, false, false, false, advance);
                 Theme::drawToast(t, now);
             });
 
