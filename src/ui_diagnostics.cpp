@@ -147,10 +147,13 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
         static const char* const WD[] = { "OFF", "NO CARD", "LOW MEMORY", "WAITING FOR FIX", "ON" };
         if (!info.wdOn)
             y = drawLine(t, y, Theme::CYAN, "WARDRIVE:", "off");
-        else
-            y = drawLine(t, y, Theme::CYAN, "WARDRIVE:", "%s, %lu written, %lu repeats, %lu dropped",
-                         info.wdState < 5 ? WD[info.wdState] : "?", (unsigned long)info.wdWritten,
-                         (unsigned long)info.wdSkipped, (unsigned long)info.wdDropped);
+        else {
+            // The state and the counts on a line each: together they ran off
+            // the edge of the T-Deck's screen.
+            y = drawLine(t, y, Theme::CYAN, "WARDRIVE:", "%s", info.wdState < 5 ? WD[info.wdState] : "?");
+            y = drawLine(t, y, Theme::CYAN, "  ROWS:", "%lu written, %lu repeats, %lu dropped",
+                         (unsigned long)info.wdWritten, (unsigned long)info.wdSkipped, (unsigned long)info.wdDropped);
+        }
         y = drawLine(t, y, Theme::CYAN, "WIGLE:", "%s", info.wdFile && *info.wdFile ? info.wdFile : "no file yet");
     }
 #endif
