@@ -812,7 +812,7 @@
       <option value="./manifest-cyd32-st7798.json" data-ocnote="This flasher has one build for this board.">3.2&quot; CYD &middot; resistive &mdash; ST7798 screen</option>
       </optgroup>
       <optgroup label="ESP32-S3 BOARDS">
-      <option value="./manifest-freenove-s3.json" data-ocnote="This flasher has one build for this board.">Freenove ESP32-S3 2.8&quot; &mdash; FNK0104</option>
+      <option value="./manifest-freenove-s3-40mhz.json" data-ocnote="40MHz only: at 80MHz this board's screen tears.">Freenove ESP32-S3 2.8&quot; &mdash; FNK0104</option>
       <option value="./manifest-freenove-s3-35-40.json" data-fast="./manifest-freenove-s3-35.json" data-fastdefault="1" data-ocdesc="On by default. If the screen shows garbled or torn lines, untick it and flash again for the 40 MHz build.">Freenove ESP32-S3 3.5&quot; &mdash; FNK0104N</option>
       <option value="./manifest-tdeck-plus.json" data-ocnote="The T-Deck's screen runs at 40MHz; there is no other build.">LilyGo T-Deck Plus &mdash; ESP32-S3, keyboard + GPS</option>
       </optgroup>
@@ -1864,7 +1864,7 @@
       { re: /2432S028/,             v: './manifest-cyd.json',         say: 'That’s the 2.8" CYD. If the screen goes white, pick the ILI9341 one.' },
       { re: /2432S032/,             v: './manifest-cyd32-st7798.json', say: 'That’s a 3.2" CYD. This flasher has the resistive ST7798 one, selected below.' },
       { re: /FNK0?104N/,            v: './manifest-freenove-s3-35-40.json', say: 'That’s the Freenove ESP32-S3 3.5". Selected below.' },
-      { re: /FNK0?104/,             v: './manifest-freenove-s3.json', say: 'That’s the Freenove ESP32-S3 2.8". Selected below.' },
+      { re: /FNK0?104/,             v: './manifest-freenove-s3-40mhz.json', say: 'That’s the Freenove ESP32-S3 2.8". Selected below.' },
       { re: /T-?DECK/,              v: './manifest-tdeck-plus.json',  say: 'That’s the LilyGo T-Deck Plus. Selected below.' }
     ];
     if (codeIn && codeOut) codeIn.addEventListener('input', function () {

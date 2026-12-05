@@ -26,7 +26,8 @@ BOARDS = [
     ("cyd",               "cyd",                "ESP32",    'CYD 2.8" (ST7789)'),
     ("cyd-ili9341",       "cyd-ili9341",        "ESP32",    'CYD 2.8" (ILI9341)'),
     ("cyd32-st7798",      "cyd32-st7798",       "ESP32",    'CYD 3.2" resistive (ST7798)'),
-    ("freenove-s3",       "freenove-s3",        "ESP32-S3", 'Freenove 2.8" (ESP32-S3)'),
+    # The 2.8" at 40 MHz only: at 80 its screen tore and touch went astray.
+    ("freenove-s3-40mhz", "freenove-s3",        "ESP32-S3", 'Freenove 2.8" (ESP32-S3)'),
     ("freenove-s3-35-40", "freenove35-st77922", "ESP32-S3", 'Freenove 3.5" (40 MHz)'),
     ("freenove-s3-35",    "freenove-s3-35",     "ESP32-S3", 'Freenove 3.5" (80 MHz)'),
     ("tdeck-plus",        "tdeck-plus",         "ESP32-S3", "LilyGo T-Deck Plus"),
@@ -38,7 +39,7 @@ PAGE_MAP = {
     "manifest-cyd.json":               "cyd",
     "manifest-cyd-ili9341.json":       "cyd-ili9341",
     "manifest-cyd32-st7798.json":      "cyd32-st7798",
-    "manifest-freenove-s3.json":       "freenove-s3",
+    "manifest-freenove-s3-40mhz.json": "freenove-s3",
     "manifest-freenove-s3-35-40.json": "freenove35-st77922",
     "manifest-freenove-s3-35.json":    "freenove-s3-35",
     "manifest-tdeck-plus.json":        "tdeck-plus",
