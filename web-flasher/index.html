@@ -343,6 +343,7 @@
   }
 
   /* SquachWatches in the Wild: the flasher's install count (2026-10-19). */
+  .wild[hidden]{ display:none; }
   .wild{
     margin:0 0 18px;
     padding:12px 14px 10px;
@@ -774,7 +775,7 @@
       <h3 class="step-title" id="step1"><span class="step-num">1</span> PICK YOUR BOARD</h3>
     <div class="board-finder">
       <label class="board-picker-label" for="boardCode">Code on the back of your board (optional):</label>
-      <input class="board-code" id="boardCode" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. ESP32-2432S032C">
+      <input class="board-code" id="boardCode" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. ESP32-2432S028R">
       <div class="board-code-answer" id="boardCodeAnswer" aria-live="polite"></div>
     </div>
     <!-- The version picker, up here on purpose (asked for 2026-10-15): it was
@@ -788,49 +789,32 @@
       </p>
     </div>
     <ul class="board-help">
-      <li><strong>Cheap Yellow Displays</strong> have a code like <strong>ESP32-2432S028R</strong> on the back. The last letter is the touch: <strong>R</strong> resistive (press), <strong>C</strong> capacitive (tap). Enter <strong>JC2432W328C</strong> to select the named DIYmalls option.</li>
-      <li><strong>Freenove</strong> boards say <strong>FNK0103</strong> or <strong>FNK0104</strong>.</li>
+      <li><strong>Cheap Yellow Displays</strong> have a code like <strong>ESP32-2432S028R</strong> on the back. The 2.8&quot; comes with one of two screens; the 3.2&quot; here is the resistive ST7798 one.</li>
+      <li><strong>Freenove</strong> ESP32-S3 boards say <strong>FNK0104</strong> (2.8&quot;) or <strong>FNK0104N</strong> (3.5&quot;).</li>
+      <li>The <strong>LilyGo T-Deck Plus</strong> is the one with the keyboard.</li>
       <li>Not on the list? Tell us what it is on <a href="https://github.com/retrodroid32/SquachWatch-CYD/issues" target="_blank" rel="noopener">GitHub</a>.</li>
     </ul>
     <p class="white-screen-note" id="whiteScreenNote">
       The 2.8&quot; CYD ships with one of two display drivers depending on the batch, and there's no way
-      to tell from the outside. Got a <strong>solid white screen</strong>? It's not broken: untick
-      <strong>80 MHz</strong> and flash again, and if it's still white, flash the other 2.8&quot; option above.
+      to tell from the outside. Got a <strong>solid white screen</strong>? It's not broken: flash the
+      other 2.8&quot; option above.
     </p>
       <div class="tiles" id="boardTiles" role="radiogroup" aria-label="Board"></div>
       <div class="select-fallback">
     <label class="board-picker-label" for="boardSelect">Or pick from the list:</label>
     <select class="board-select" id="boardSelect" aria-label="Board select">
+      <!-- Only the boards this fork has working firmware for. The values are
+           the release manifest names; a LAB publish (tools/lab_site.py)
+           points each at that build's manifest-lab-*.json. -->
       <optgroup label="CHEAP YELLOW DISPLAYS (CYD)">
-      <option value="./manifest-cyd.json" data-board-id="cyd-st7789" data-cyd28="1" data-fast="./manifest-cyd-fast.json" data-fastdefault="1" selected>2.8&quot; CYD &middot; ST7789 &mdash; ESP32-2432S028R, the usual screen</option>
-      <option value="./manifest-cyd.json" data-board-id="diymalls-jc2432w328c" data-fast="./manifest-cyd-fast.json" data-fastdefault="1">DIYmalls 2.8&quot; &mdash; JC2432W328C (Capacitive)</option>
-      <option value="./manifest-cyd-ili9341.json" data-cyd28="1" data-fast="./manifest-cyd-ili9341-fast.json" data-ocdesc="This screen usually can’t keep up at 80 MHz. Leave it unticked unless you want to try your luck.">2.8&quot; CYD &middot; ILI9341 &mdash; ESP32-2432S028R, older screen</option>
-      <option value="./manifest-freenove32.json">3.2&quot; &middot; resistive &mdash; Freenove FNK0103</option>
-      <option value="./manifest-cyd32c.json" data-ocnote="The 3.2&quot; capacitive already ships at 80MHz.">3.2&quot; &middot; capacitive &mdash; ESP32-2432S032C (NEW)</option>
-      <option value="./manifest-cyd35-fast.json" data-ocnote="The 3.5&quot; only ships at 80MHz, so there is no slower build to fall back to.">3.5&quot; &middot; resistive &mdash; ESP32-3248S035R (BETA)</option>
-      <option value="./manifest-cyd35c-fast.json" data-ocnote="The 3.5&quot; only ships at 80MHz, so there is no slower build to fall back to.">3.5&quot; &middot; capacitive &mdash; ESP32-3248S035C (BETA)</option>
-      </optgroup>
-      <optgroup label="OTHER ESP32 BOARDS">
-      <option value="./manifest-awok.json">AWOK 2.4&quot; &mdash; ESP32 Marauder v6.1</option>
-      <option value="./manifest-rlphantom-r.json">RL Phantom 2.4&quot; &mdash; ESP32-2432S024R</option>
+      <option value="./manifest-cyd.json" data-cyd28="1" data-ocnote="This flasher has one build for this board." selected>2.8&quot; CYD &middot; ST7789 &mdash; ESP32-2432S028R, the usual screen</option>
+      <option value="./manifest-cyd-ili9341.json" data-cyd28="1" data-ocnote="This flasher has one build for this board.">2.8&quot; CYD &middot; ILI9341 &mdash; ESP32-2432S028R, older screen</option>
+      <option value="./manifest-cyd32-st7798.json" data-ocnote="This flasher has one build for this board.">3.2&quot; CYD &middot; resistive &mdash; ST7798 screen</option>
       </optgroup>
       <optgroup label="ESP32-S3 BOARDS">
-      <option value="./manifest-freenove-s3-40mhz.json" data-fast="./manifest-freenove-s3.json" data-ocdesc="Off by default for this board: some of these screens show torn or speckled lines at 80 MHz, most on the bright, busy backgrounds. Tick it for a smoother picture (about 40 frames a second instead of 34); if lines show, flash again with it unticked.">Freenove ESP32-S3 2.8&quot; &mdash; FNK0104 (BETA)</option>
-      <option value="./manifest-freenove-s3-35.json">Freenove ESP32-S3 3.5&quot; &mdash; FNK0104N (BETA)</option>
-      <option value="./manifest-crowpanel7.json">Elecrow CrowPanel 7&quot; &mdash; CrowPanel Advance 7.0 (BETA)</option>
-      <option value="./manifest-tdeck-plus.json" data-ocnote="The T-Deck's screen runs at 40MHz; there is no other build.">LilyGo T-Deck Plus &mdash; ESP32-S3, keyboard + GPS (BETA)</option>
-      </optgroup>
-      <optgroup label="ESP32-C5 BOARDS">
-      <option value="./manifest-nm-cyd-c5.json" data-ocnote="The C5 runs its panel at its own full speed; there is no slower build.">RockBase NM-CYD-C5 2.8&quot; &mdash; ESP32-C5, RISC-V (BETA)</option>
-      <option value="./manifest-marauder-v8.json" data-ocnote="The V8's ILI9341 runs at 40MHz, the fastest it draws clean; there is no other build.">Marauder V8 &mdash; ESP32-C5, GPS + battery (BETA)</option>
-      </optgroup>
-      <optgroup label="M5STACK">
-      <option value="./manifest-sticks3.json" data-ocnote="The StickS3 runs its screen at its own full speed; there is no slower build.">M5Stack StickS3 &mdash; 1.14&quot; landscape, two buttons (BETA)</option>
-      <option value="./manifest-cardputer-adv.json" data-ocnote="The Cardputer runs its screen at its own full speed; there is no slower build.">M5Stack Cardputer ADV &mdash; keyboard; not the original Cardputer (BETA)</option>
-      <option value="./manifest-tab5.json" data-ocnote="The Tab5 has one build. On its first boot it offers a one-time update for its radio chip: keep it plugged in for that minute.">M5Stack Tab5 &mdash; 5&quot; ESP32-P4; updates its radio on first boot (BETA)</option>
-      </optgroup>
-      <optgroup label="WATCHES">
-      <option value="./manifest-twatch-s3.json">LilyGo T-Watch S3 / S3 Plus (BETA)</option>
+      <option value="./manifest-freenove-s3.json" data-ocnote="This flasher has one build for this board.">Freenove ESP32-S3 2.8&quot; &mdash; FNK0104</option>
+      <option value="./manifest-freenove-s3-35-40.json" data-fast="./manifest-freenove-s3-35.json" data-fastdefault="1" data-ocdesc="On by default. If the screen shows garbled or torn lines, untick it and flash again for the 40 MHz build.">Freenove ESP32-S3 3.5&quot; &mdash; FNK0104N</option>
+      <option value="./manifest-tdeck-plus.json" data-ocnote="The T-Deck's screen runs at 40MHz; there is no other build.">LilyGo T-Deck Plus &mdash; ESP32-S3, keyboard + GPS</option>
       </optgroup>
     </select>
       </div>
@@ -1703,7 +1687,11 @@
         // the list, so on this page they come first and the released builds
         // are the ones you have to go looking for.
         Promise.all(labs).then(function (found) {
-          found = found.filter(Boolean);
+          // A board the main list already flashes from its test build is
+          // not listed twice.
+          var have = {};
+          Array.prototype.forEach.call(select.options, function (o) { have[o.value] = 1; if (o.dataset.fast) have[o.dataset.fast] = 1; });
+          found = found.filter(function (f) { return f && !have[f.path]; });
           if (!found.length) return;
           var keep = select.options[select.selectedIndex];
           var g = document.createElement('optgroup');
@@ -1711,6 +1699,7 @@
           found.forEach(function (f) {
             var o = document.createElement('option');
             o.value = f.path;
+            o.dataset.labextra = '1';
             o.textContent = (f.m.name || 'LAB — development build') + (f.m.version ? '  (' + f.m.version + ')' : '');
             g.appendChild(o);
           });
@@ -1733,7 +1722,7 @@
     } catch (e) { /* location unavailable in some embeddings */ }
 
     var WHITE_SCREEN_LINE =
-      "White screen after flashing? Untick 80 MHz and try again. Still white? Your CYD has the other driver: pick the other 2.8\" option.";
+      "White screen after flashing? Your CYD has the other driver: pick the other 2.8\" option and flash again.";
 
     // The manifest's own "version" field is stamped with the release
     // tag by .github/workflows/release-flasher.yml at deploy time (the
@@ -1766,7 +1755,9 @@
             return;
           }
           installBtn.style.display = '';
-          versionNote.textContent = m && m.version ? ('latest firmware: v' + m.version) : '';
+          versionNote.textContent = !(m && m.version) ? ''
+            : /^lab-/.test(m.version) ? ('test build: ' + m.version.slice(4).toUpperCase())
+            : ('latest firmware: v' + m.version);
         })
         .catch(function () {
           if (seq !== versionReqSeq) return;
@@ -1804,7 +1795,10 @@
     var verSel = document.getElementById('versionSelect');
     var verRow = document.getElementById('versionRow');
 
-    fetch('./versions.json', { cache: 'no-store' })
+    // A LAB publish points the list at test builds, which have no older
+    // versions to roll back to.
+    var labList = /manifest-lab-/.test(select.options[0] ? select.options[0].value : '');
+    if (!labList) fetch('./versions.json', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (v) {
         if (!v || !v.versions || v.versions.length < 2) return;   // nothing to roll back to
@@ -1867,26 +1861,11 @@
     var codeIn = document.getElementById('boardCode');
     var codeOut = document.getElementById('boardCodeAnswer');
     var CODES = [
-      { re: /JC2432W328C/,           boardId: 'diymalls-jc2432w328c',   say: 'That’s the DIYmalls 2.8" (JC2432W328C), with capacitive touch. Selected its ST7789 build.' },
-      { re: /2432S028/,             v: './manifest-cyd.json',         say: 'That’s the 2.8" CYD. If the screen goes white, untick 80 MHz first; still white, pick the ILI9341 one.' },
-      { re: /E32R28|32E.*240X320|32E.*2\.8|2\.8.*32E/, v: './manifest-cyd-ili9341.json', say: 'That’s the ESP32-32E 2.8" (E32R28T): the 2.8" CYD’s ILI9341 build. Selected below; leave the overclock box unticked.' },
-      { re: /E32R35|32E.*320X480|32E.*3\.5|3\.5.*32E/, v: './manifest-cyd35-fast.json', say: 'That’s the ESP32-32E 3.5" (E32R35T), the 3.5" resistive (BETA). Selected below.' },
-      { re: /ESP32-?32E$/, v: null, say: 'ESP32-32E boards come in 2.8" and 3.5". Add the size or the resolution printed beside it, e.g. 32E 240x320.' },
-      { re: /2432S032C/,            v: './manifest-cyd32c.json',      say: 'That’s the 3.2" capacitive. Selected below.' },
-      { re: /FNK0?103|2432S032R?$/, v: './manifest-freenove32.json',  say: 'That’s the 3.2" resistive. Selected below.' },
-      { re: /3248S035C/,            v: './manifest-cyd35c-fast.json', say: 'That’s the 3.5" capacitive (BETA). Selected below.' },
-      { re: /3248S035/,             v: './manifest-cyd35-fast.json',  say: 'That’s the 3.5" (BETA). Selected below.' },
-      { re: /2432S024R/,            v: './manifest-rlphantom-r.json', say: 'That’s the RL Phantom 2.4". Selected below.' },
-      { re: /2432S024C/,            v: null,                          say: 'The capacitive 2.4" isn’t on the flasher yet.' },
-      { re: /AWOK|MARAUDER/,        v: './manifest-awok.json',        say: 'That’s the AWOK 2.4". Selected below.' },
-      { re: /FNK0?104N/,            v: './manifest-freenove-s3-35.json', say: 'That’s the Freenove ESP32-S3 3.5" (BETA). Selected below.' },
-      { re: /FNK0?104/,             v: './manifest-freenove-s3-40mhz.json', say: 'That’s the Freenove ESP32-S3 2.8" (BETA). Selected below.' },
-      { re: /CROWPANEL|CROW/,       v: './manifest-crowpanel7.json',  say: 'That’s the CrowPanel 7" (BETA). Selected below.' },
-      { re: /T-?WATCH/,             v: './manifest-twatch-s3.json',   say: 'That’s a T-Watch S3 (BETA). Selected below.' },
-      { re: /T-?DECK/,              v: './manifest-tdeck-plus.json',  say: 'That’s the LilyGo T-Deck Plus (BETA). Selected below.' },
-      { re: /STICK-?S3|K150/,       v: './manifest-sticks3.json',     say: 'That’s the M5Stack StickS3 (BETA). Selected below.' },
-      { re: /CARDPUTER.*ADV/,       v: './manifest-cardputer-adv.json', say: 'That’s the Cardputer ADV (BETA). Selected below.' },
-      { re: /CARDPUTER/,            v: null,                          say: 'Only the Cardputer ADV is on the flasher. The original Cardputer has a different keyboard and is not supported yet.' }
+      { re: /2432S028/,             v: './manifest-cyd.json',         say: 'That’s the 2.8" CYD. If the screen goes white, pick the ILI9341 one.' },
+      { re: /2432S032/,             v: './manifest-cyd32-st7798.json', say: 'That’s a 3.2" CYD. This flasher has the resistive ST7798 one, selected below.' },
+      { re: /FNK0?104N/,            v: './manifest-freenove-s3-35-40.json', say: 'That’s the Freenove ESP32-S3 3.5". Selected below.' },
+      { re: /FNK0?104/,             v: './manifest-freenove-s3.json', say: 'That’s the Freenove ESP32-S3 2.8". Selected below.' },
+      { re: /T-?DECK/,              v: './manifest-tdeck-plus.json',  say: 'That’s the LilyGo T-Deck Plus. Selected below.' }
     ];
     if (codeIn && codeOut) codeIn.addEventListener('input', function () {
       var v = codeIn.value.toUpperCase().replace(/\s+/g, '');
@@ -2452,7 +2431,7 @@
     host.textContent = '';
     var groups = [], byLabel = {};
     Array.prototype.forEach.call(select.options, function (o) {
-      var lab = /manifest-lab-/.test(o.value);
+      var lab = o.dataset.labextra === '1';
       var label = lab ? 'TEST BUILDS' : (o.parentNode.tagName === 'OPTGROUP' ? o.parentNode.label : 'OTHER');
       if (!byLabel[label]) { byLabel[label] = []; groups.push(label); }
       byLabel[label].push(o);
