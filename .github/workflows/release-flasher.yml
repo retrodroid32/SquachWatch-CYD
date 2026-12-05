@@ -123,7 +123,8 @@ jobs:
             --dest _site
           python3 tools/lab_site.py --site _site --build .pio/build \
             --otadata "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
-            --label "${{ steps.ver.outputs.label }}" --version "${{ steps.ver.outputs.version }}"
+            --label "${{ steps.ver.outputs.label }}" --version "${{ steps.ver.outputs.version }}" \
+            --page web-flasher/index.html
       - uses: actions/upload-artifact@v4
         with:
           name: pages-site

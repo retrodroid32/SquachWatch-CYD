@@ -7,6 +7,9 @@ this. It only ever ADDS files whose names start with "lab-" or
 "manifest-lab-", and adds their manifests to the ?lab=1 picker in index.html.
 Every released file and the public picker stay exactly as they were live.
 
+With --page, the fork's own flasher page (web-flasher/index.html) replaces
+the live one, its board list pointed at this build's lab manifests.
+
 Each lab board carries its own bootloader, partition table and otadata
 under lab- names, so a lab install never borrows a released board's files.
 """
@@ -28,6 +31,32 @@ BOARDS = [
     ("freenove-s3-35",    "freenove-s3-35",     "ESP32-S3", 'Freenove 3.5" (80 MHz)'),
     ("tdeck-plus",        "tdeck-plus",         "ESP32-S3", "LilyGo T-Deck Plus"),
 ]
+
+
+# release manifest the page lists -> lab id built here
+PAGE_MAP = {
+    "manifest-cyd.json":               "cyd",
+    "manifest-cyd-ili9341.json":       "cyd-ili9341",
+    "manifest-cyd32-st7798.json":      "cyd32-st7798",
+    "manifest-freenove-s3.json":       "freenove-s3",
+    "manifest-freenove-s3-35-40.json": "freenove35-st77922",
+    "manifest-freenove-s3-35.json":    "freenove-s3-35",
+    "manifest-tdeck-plus.json":        "tdeck-plus",
+}
+
+
+def install_page(site: Path, page: Path, ids: list[str]) -> None:
+    html = page.read_text(encoding="utf-8")
+    for rel, lab_id in PAGE_MAP.items():
+        if lab_id not in ids:
+            raise SystemExit(f"the page lists {rel} but this build made no {lab_id}")
+        html = html.replace("'./" + rel + "'", "'./manifest-lab-" + lab_id + ".json'")
+        html = html.replace('"./' + rel + '"', '"./manifest-lab-' + lab_id + '.json"')
+    import re
+    left = sorted(set(re.findall(r"\./manifest-(?!lab-)[a-z0-9-]+\.json", html)))
+    if left:
+        raise SystemExit(f"the page still points at released manifests: {left}")
+    (site / "index.html").write_text(html, encoding="utf-8")
 
 
 def add_to_picker(site: Path, ids: list[str]) -> None:
@@ -53,6 +82,7 @@ def main() -> None:
     ap.add_argument("--otadata", required=True, type=Path, help="the framework's boot_app0.bin")
     ap.add_argument("--label", required=True)
     ap.add_argument("--version", required=True)
+    ap.add_argument("--page", type=Path, help="flasher page to publish in place of the live one")
     a = ap.parse_args()
 
     for f in ("index.html", "boards.json", "versions.json", "update/index.html", "emulator/index.html"):
@@ -84,7 +114,10 @@ def main() -> None:
         out = a.site / f"manifest-lab-{lab_id}.json"
         out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         added.append(lab_id)
-    add_to_picker(a.site, added)
+    if a.page:
+        install_page(a.site, a.page, added)
+    else:
+        add_to_picker(a.site, added)
     print("lab boards added:", ", ".join(added), "as", a.version)
 
 
