@@ -1,10 +1,10 @@
 // SquachWatch-CYD — the device pages. See include/device_info.h.
 //
 // Every claim here has to survive being read by somebody standing next to the
-// thing. Where the evidence is a field-observed/module address rather than a
-// product-owned registration, the page says so: a LOW Flock field prefix is a
-// lead, not proof of a camera. The grades in docs/DETECTIONS.md are the source
-// for which is which. Kept to seven lines of 34 characters -- the MORE INFO panel in
+// thing. Where the evidence is a chip rather than a product, the page says so:
+// an Espressif prefix under FLOCK is "maybe a Flock camera", never "a Flock
+// camera", and the grades in docs/DETECTIONS.md are the source for which is
+// which. Kept to seven lines of 34 characters -- the MORE INFO panel in
 // portrait -- which the host test checks by wrapping each one.
 #include "device_info.h"
 #include <string.h>
@@ -21,7 +21,7 @@ const Device kDevices[] = {
       "A Flipper Zero: a pocket tool for radio, NFC, RFID and infrared. Mostly a hobby toy, but it can replay signals, copy badges and flood phones with fake Bluetooth popups." },
     { DetectionType::HACKER, "PWNAGOTCHI", "Pwnagotchi", nullptr,
       "A Pwnagotchi: a tiny computer that collects WiFi handshakes so passwords can be cracked later. It broadcasts its own name and catch count to find others like it -- that is what matched." },
-    { DetectionType::HACKER, "PINEAPPLE", "Pineapple|PinePager", nullptr,
+    { DetectionType::HACKER, "PINEAPPLE", "Pineapple", nullptr,
       "A Hak5 WiFi Pineapple, spotted by its setup network. It pretends to be WiFi your phone already trusts and watches whatever joins. Security testers carry them; so do people up to no good." },
     { DetectionType::HACKER, "DEAUTHER", "Deauther", nullptr,
       "An ESP8266 or ESP32 deauther, spotted by its default network name, \"pwned\". It kicks devices off WiFi on command. Popular with hobbyists -- or it is just somebody's joke network name." },
@@ -36,14 +36,17 @@ const Device kDevices[] = {
     { DetectionType::FLOCK, "FLOCK CAMERA", "Flock-MA-L", nullptr,
       "A Flock Safety camera, on Flock's own radio block. Sold as a plate reader, but reporting found it spots people too, and police use it to search for and follow specific people." },
     { DetectionType::FLOCK, "FLOCK BLE", "Flock-BLE", nullptr,
-      "A Bluetooth radio from XUNTONG, the supplier behind Flock's Bluetooth parts. Flock reportedly turns Bluetooth off on newer units, and XUNTONG sells to others -- a lead." },
-    { DetectionType::FLOCK, "FLOCK FIELD", "Flock-Field", nullptr,
-      "A WiFi address seen on Flock infrastructure in field research. The address alone is a low-confidence lead; an empty-SSID probe makes it stronger because deployed Flock cameras show that behavior." },
-    { DetectionType::FLOCK, "FLOCK QCA", "Flock-QCA", nullptr,
-      "A Qualcomm QCA9377 default address found inside Flock camera firmware, seen with Flock's wildcard-probe pattern. Qualcomm alone is generic; SquachWatch requires both clues." },
-
+      "Bluetooth from Flock gear: a XUNTONG radio (Flock's supplier), Flock's own accessory service, or a battery pack named by a bare serial number. XUNTONG sells to others and a number is just a number -- a lead." },
     { DetectionType::FLOCK, "FLOCK HOTSPOT", "Flock-Cam", nullptr,
-      "A WiFi network beginning Flock Camera. It is a setup or service network name, not proof that a specific camera is operating or collecting plates." },
+      "A network named \"Flock Camera net.\", which Flock cameras have been caught putting up. Near a pole camera, it is almost certainly that camera." },
+    { DetectionType::FLOCK, "LITEON CHIP", "Flock-Liteo", nullptr,
+      "A Liteon wireless module. Flock hardware has used them, and so have millions of laptops. A maybe, not a match." },
+    { DetectionType::FLOCK, "WIFI MODULE", "Flock-UGSI|Flock-SiLab", nullptr,
+      "A USI or Silicon Labs wireless module. Other Flock detectors have caught Flock cameras on these blocks, and the same modules sit in plenty of other gadgets. A maybe, not a match." },
+    { DetectionType::FLOCK, "FACTORY MAC", "Flock-QCA", nullptr,
+      "An address still set to the Qualcomm chip's factory default, which a Flock camera's WiFi chip ships with. Most finished products replace it, so it is rare to see -- but not only Flock forgets to." },
+    { DetectionType::FLOCK, "FLOCK MAYBE", "Flock|Flock-OEM|Flock-DeFlk", nullptr,
+      "An address other Flock detectors list, but whose registration does not say Flock -- or names nobody. Kept because it has turned up on Flock gear; graded low because nothing proves it." },
 
     // ---- AXON ---------------------------------------------------------------
     { DetectionType::AXON, "AXON BODY 2", "Axon-Body2", nullptr, AXON_BODY },
@@ -57,11 +60,14 @@ const Device kDevices[] = {
       "An address other detectors tie to modern Axon body cameras. A lead rather than proof, so it is graded low." },
     { DetectionType::AXON, "AXON SIGNAL", "Axon-Signal", nullptr,
       "Axon Signal: small Bluetooth sensors on holsters and patrol cars that tell nearby body cameras to start recording when a gun is drawn or the lights go on. Graded low." },
-
     { DetectionType::AXON, "AXON BODY CAM", "Axon-BWC", nullptr,
-      "A body-camera activation radio carrying the exact BWCDEVICE marker, not a generic Bluetooth device. An announcement alone does not show recording status." },
+      "An Axon body camera, by the BWCDEVICE tag it puts in its own Bluetooth broadcast. Real cams carried it in field tests, and it survives Axon changing addresses. If a camera is recording, it is this." },
     { DetectionType::AXON, "BODYWORN", "BodyWorn", "BodyWorn",
-      "A BodyWorn body-camera accessory advertising its name. Names can be spoofed; treat the match as a lead rather than definite police equipment." },
+      "Utility's BodyWorn: a police body camera system. This is its activation remote, which officers clip on to start the camera recording." },
+    { DetectionType::AXON, "WATCHGUARD", "WatchGuard", nullptr,
+      "A radio on WatchGuard Video's block: Motorola's police body cameras and in-car video. Not the firewall company of the same name." },
+    { DetectionType::AXON, "DIGITAL ALLY", "DigitalAlly", nullptr,
+      "A radio on Digital Ally's block: body cameras and in-car video for police, ambulance and security fleets." },
 
     // ---- ALPR ---------------------------------------------------------------
     { DetectionType::ALPR, "MOTOROLA", "ALPR-Mtrla", nullptr,
@@ -70,7 +76,7 @@ const Device kDevices[] = {
       "A radio on a Genetec block. Genetec's AutoVu reads license plates for police and parking enforcement, often from cameras mounted on patrol cars." },
 
     // ---- SKIMMER: names first -- over Bluetooth the label is just "BLE" -------
-    { DetectionType::SKIMMER, "HC-05 MODULE", nullptr, "HC-0",
+    { DetectionType::SKIMMER, "HC-05 MODULE", "Skim-HC05", "HC-0",
       "An HC-series Bluetooth serial module: the $3 part hidden in gas-pump and ATM skimmers. Hobby projects use it too, so where you are matters. At a pump, take it seriously." },
     { DetectionType::SKIMMER, "RN42 MODULE", nullptr, "RN42",
       "An RN42 Bluetooth serial module, common in electronics projects and in older card skimmers. Near a card reader, worth a second look." },
@@ -78,14 +84,14 @@ const Device kDevices[] = {
       "A BT04-A Bluetooth serial module, a cheap HC-05 alternative. Fine inside a robot; suspicious inside a card reader." },
     { DetectionType::SKIMMER, "LINVOR", "Skim-Linvor", "linvor",
       "An HC-06-style module on the prefix its linvor boards use: a Bluetooth serial link of the kind skimmers use to hand over stolen card numbers." },
-    { DetectionType::SKIMMER, "BT SERIAL", "Skim-SPP|Skim-CSR|Skim-HC05", "BT05|JDY-|MLT-BT|SPP-C",
+    { DetectionType::SKIMMER, "BT SERIAL", "Skim-SPP|Skim-CSR", nullptr,
       "Something offering a Bluetooth serial port, the link skimmers use to pass on stolen card data. Printers, scanners and car dongles use it too -- where you are is the tell." },
 
     // ---- CAMERA -------------------------------------------------------------
-    { DetectionType::CAMERA, "SIMPLISAFE", "SimpliSafe", nullptr,
-      "A SimpliSafe radio prefix: cameras and doorbells use it, but so do base stations and other home alarm gear. The prefix alone does not prove a camera." },
     { DetectionType::CAMERA, "WYZE", "Wyze", nullptr,
       "A Wyze camera or smart-home device, on Wyze's own registered block. Cheap, popular home cameras, often pointed at front doors and driveways." },
+    { DetectionType::CAMERA, "SIMPLISAFE", "SimpliSafe", nullptr,
+      "A SimpliSafe home-security device, on SimpliSafe's own registered block. It may be one of their cameras or their video doorbell, or the alarm's base station or keypad: they all share the block." },
     { DetectionType::CAMERA, "WYZE MODULE", "Wyze-Mod", nullptr,
       "A wireless module of the kind Wyze builds its cameras around. Other gadgets use it too, so this one is a maybe." },
     { DetectionType::CAMERA, "AMAZON", "Amazon", nullptr,
@@ -106,6 +112,14 @@ const Device kDevices[] = {
       "An Avigilon camera, Motorola Solutions' business video line, found in offices, campuses and city systems." },
     { DetectionType::CAMERA, "AXIS", "Axis", nullptr,
       "An Axis Communications network camera, from one of the oldest professional CCTV makers. Common in shops, transit and city surveillance." },
+    { DetectionType::CAMERA, "I-PRO", "i-PRO", nullptr,
+      "An i-PRO camera: Panasonic's old security business, making CCTV and police body cameras. Found in cities, campuses and patrol cars." },
+    { DetectionType::CAMERA, "DASHCAM", "Viofo|BlackVue|70mai|Thinkware|Nextbase|Vantrue|Rove|Redtiger", nullptr,
+      "A dashcam's own WiFi, up for its phone app: the car it sits in is close and its camera is rolling. They film whatever is ahead, you included; some film the cabin too. Most only put the network up while the app is open." },
+    { DetectionType::CAMERA, "FLEET CAMERA", "Lytx|Samsara", nullptr,
+      "A fleet camera of the kind in delivery vans and trucks: road-facing, often driver-facing too, uploading clips over cellular. Samsara's block also covers its plain vehicle trackers, so that one is a weaker guess." },
+    { DetectionType::CAMERA, "HIDDEN CAMERA", "P2P-Cam|HDWifiCam|LookCam|TinyCam|V380|YCC365|Sricam|Yoosee|Zosi", nullptr,
+      "A cheap WiFi camera in setup mode, putting up its own network under a name from its app's firmware. The mini and hidden cameras sold for home security do this until paired. In a rental, worth a look round the room." },
 
     // ---- META ---------------------------------------------------------------
     { DetectionType::META, "RAY-BAN META", "RayBanMeta", nullptr,
@@ -116,31 +130,10 @@ const Device kDevices[] = {
       "A radio from Luxottica, the eyewear giant behind Ray-Ban and Oakley, which builds Meta's camera glasses." },
     { DetectionType::META, "SPECTACLES", "Snap", nullptr,
       "Snap Spectacles: camera glasses from Snapchat's maker that record clips from the wearer's point of view." },
-    // v1.50 families
-    { DetectionType::AXON, "FLEET ROUTER", "Cradlepoint|AirLink", nullptr,
-      "A rugged in-vehicle router, the kind that gives a patrol car its own WiFi and links its cameras and laptop to the station. Buses, ambulances and utility trucks carry the same boxes, so it is a hint, graded low." },
-    { DetectionType::AXON, "WATCHGUARD", "WatchGuard", nullptr,
-      "A radio on WatchGuard Video's block: Motorola's police body cameras and in-car video. Not the firewall company of the same name." },
-    { DetectionType::AXON, "DIGITAL ALLY", "DigitalAlly", nullptr,
-      "A radio on Digital Ally's block: body cameras and in-car video for police, ambulance and security fleets." },
-    { DetectionType::CAMERA, "I-PRO", "i-PRO", nullptr,
-      "An i-PRO camera: Panasonic's old security business, making CCTV and police body cameras. Found in cities, campuses and patrol cars." },
-    { DetectionType::CAMERA, "DASHCAM", "Viofo|BlackVue|70mai|Thinkware|Nextbase|Vantrue|Rove|Redtiger", nullptr,
-      "A dashcam's own WiFi, up for its phone app: the car it sits in is close and its camera is rolling. They film whatever is ahead, you included; some film the cabin too. Most only put the network up while the app is open." },
-    { DetectionType::CAMERA, "FLEET CAMERA", "Lytx|Samsara", nullptr,
-      "A fleet camera of the kind in delivery vans and trucks: road-facing, often driver-facing too, uploading clips over cellular. Samsara's block also covers its plain vehicle trackers, so that one is a weaker guess." },
-    { DetectionType::CAMERA, "HIDDEN CAMERA", "P2P-Cam|HDWifiCam|LookCam|TinyCam|V380|YCC365|Sricam|Yoosee|Zosi", nullptr,
-      "A cheap WiFi camera in setup mode, putting up its own network under a name from its app's firmware. The mini and hidden cameras sold for home security do this until paired. In a rental, worth a look round the room." },
     { DetectionType::META, "ROKID", "Rokid", nullptr,
       "A radio on the block registered to Rokid's parent company. Rokid Glasses carry a camera; its other headsets do not. A weak guess, graded low." },
     { DetectionType::META, "VUZIX", "Vuzix", nullptr,
       "Vuzix smart glasses, sold mostly to warehouses, hospitals and police. Many models have a camera." },
-    { DetectionType::LISTENER, "SONOS", "Sonos", nullptr,
-      "A Sonos speaker or audio device. Some models have microphones and some do not. Its maker prefix alone is not proof that audio is being recorded." },
-    { DetectionType::LISTENER, "HOMEPOD", "HomePod", nullptr,
-      "Apple HomePod identified through its Siri wake-word advertisement. This alone says nothing about recordings or their storage." },
-    { DetectionType::LISTENER, "GOOGLE HOME", "Google speaker", nullptr,
-      "A Google Home or Nest speaker in setup mode. The hotspot is visible while configuring the speaker; ordinary Google devices do not prove one." },
 };
 const uint8_t kDeviceCount = sizeof(kDevices) / sizeof(kDevices[0]);
 

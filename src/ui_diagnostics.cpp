@@ -1,18 +1,16 @@
 // SquachWatch-CYD — on-device diagnostics screen implementation
 #include "ui_diagnostics.h"
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-#include "gps_runtime.h"
-#include "wardrive.h" // UTC stamp formatting only; no WiGLE row export
-#endif
 #include "clock.h"
 #include "theme.h"
-#include "settings.h"
 #include "detection.h"
 #if SQUACH_MESH
 #include "meshtalk.h"
 #endif
 #include <Arduino.h>
 #include <stdarg.h>
+#if defined(CYD_GPS)
+#include "sd_row.h"   // degreesText() for the FIX line
+#endif
 
 static void backButtonRect(int screenW, int screenH, int& x, int& y, int& w, int& h) {
     Theme::ButtonBarGeom g = Theme::computeButtonBar(screenW, screenH);
@@ -22,176 +20,64 @@ static void backButtonRect(int screenW, int screenH, int& x, int& y, int& w, int
     y = g.y;
 }
 
-// Diagnostics are built as a small fixed array of complete rows. The old
-// scrolling display painted each field on a single line, so long values
-// vanished off the right edge, while page steps could stop in mid-row.
-// A static array (no heap allocations) allows measured word wrapping and
-// deterministic, whole-row pages on both CYD orientations and both bands.
-static const int DIAG_MAX_ROWS = 40;
-static const int DIAG_VALUE_CAP = 112;
-struct DiagRow {
-    const char* label; // All caller labels are string literals
-    uint16_t color;
-    char value[DIAG_VALUE_CAP];
-};
-static DiagRow s_diagRows[DIAG_MAX_ROWS];
-static int s_diagRowCount = 0;
-static int s_diagPage = 0;
-static int s_diagPageCount = 1;
-static uint8_t s_diagPageStarts[DIAG_MAX_ROWS + 1];
-
 void uiDiagnosticsInit(TFT_eSPI& t) {
-    s_diagPage = 0;
-    s_diagPageCount = 1;
-    s_diagRowCount = 0;
     t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
-}
-
-void uiDiagnosticsPage(int direction) {
-    const int next = s_diagPage + (direction > 0 ? 1 : direction < 0 ? -1 : 0);
-    s_diagPage = next < 0 ? 0 : next >= s_diagPageCount ? s_diagPageCount - 1 : next;
-}
-
-void uiDiagnosticsScroll(int delta) {
-    // A swipe changes one whole page. It cannot strand half of a report row
-    // above or beneath the visible area.
-    uiDiagnosticsPage(delta);
-}
-
-int uiDiagnosticsHitPage(int x, int y, int screenW, int screenH) {
-    const Theme::ButtonBarGeom bar = Theme::computeButtonBar(screenW, screenH);
-    if (y < bar.y - 20 || y >= bar.y) return 0;
-    if (x >= 0 && x < screenW / 3) return -1;
-    if (x >= (screenW * 2) / 3 && x < screenW) return 1;
-    return 0;
 }
 
 bool uiDiagnosticsHitBack(int x, int y, int screenW, int screenH) {
     int bx, by, bw, bh;
     backButtonRect(screenW, screenH, bx, by, bw, bh);
-    return x >= bx && x <= bx + bw && y >= by && y < screenH;
+    return x >= bx && x <= bx + bw && y >= by && y <= by + bh;
 }
 
-static int drawLine(TFT_eSPI& t, int y, uint16_t labelColor,
-                    const char* label, const char* fmt, ...) {
-    (void)t;
-    if (s_diagRowCount < DIAG_MAX_ROWS) {
-        DiagRow& row = s_diagRows[s_diagRowCount++];
-        row.label = label;
-        row.color = labelColor;
-        va_list args;
-        va_start(args, fmt);
-        vsnprintf(row.value, sizeof(row.value), fmt, args);
-        va_end(args);
-    }
-    return y + 1; // Compatibility with the existing report assembler
-}
+// A compact screen (240x135) shows the report a page at a time: lines are
+// laid out as usual, shifted up by the page, and the ones outside the body
+// are not drawn. A tap on the body turns the page.
+static int s_page = 0, s_pages = 1, s_clipTop = 0, s_clipBottom = 32767, s_off = 0;
+void uiDiagnosticsNextPage() { s_page = (s_page + 1) % (s_pages > 0 ? s_pages : 1); }
 
-// Draw font 1 at 1x: six pixels per glyph. Copy a bounded fragment into a
-// local buffer rather than changing rows' stored values or using String.
-// Break at the last whitespace that fits, and hard-break long version/hex
-// tokens when they have no spaces. Measure and paint using the SAME helper
-// so pagination always matches the actual rendered line count.
-static int diagRowHeight(TFT_eSPI& t, const DiagRow& row,
-                         int screenW, int y, bool paint) {
-    // TEXT changes real diagnostic body type. The row's measured height and
-    // character width are shared by pagination and printing, so large font
-    // values never shift touch/footer geometry or clip whole rows.
-    const int textDelta = Theme::fontDelta(Settings::FontKind::TEXT);
-    const int size = textDelta > 0 && strlen(row.value) <= 48 &&
-                     strlen(row.label) <= 12 ? 2 : 1;
-    t.setTextFont(1); t.setTextSize((uint8_t)size);
-    const int lineH = t.fontHeight() + 3;
-    const int xLabel = 8;
-    const int xValue = xLabel + t.textWidth(row.label) + 7;
-    const char* p = row.value;
-    int nLines = 0;
+static int drawLine(TFT_eSPI& t, int y, uint16_t labelColor, const char* label, const char* fmt, ...) {
+    const int fh = t.fontHeight();
+    const int sy = y - s_off;
+    if (sy < s_clipTop || sy + fh > s_clipBottom) return y + fh + 2;
+    y = sy;
+    t.setTextColor(labelColor, Theme::BG);
+    t.setCursor(6, y);
+    t.print(label);
 
-    if (paint) {
-        t.setTextColor(row.color, Theme::BG);
-        t.setCursor(xLabel, y);
-        t.print(row.label);
-    }
+    char buf[48];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
 
-    do {
-        const int x = nLines == 0 ? xValue : xLabel;
-        int maxChars = (screenW - 8 - x) / (6 * size);
-        if (maxChars < 1) maxChars = 1;
-        const size_t available = strlen(p);
-        size_t take = available < (size_t)maxChars ? available : (size_t)maxChars;
-        if (take < available) {
-            // Prefer a word boundary, but never leave an empty segment.
-            size_t cut = take;
-            while (cut > 0 && p[cut] != ' ' && p[cut - 1] != ' ') --cut;
-            if (cut > 0) take = cut;
-        }
-        // Avoid drawing a trailing blank at the end of a wrapped segment.
-        while (take > 0 && p[take - 1] == ' ') --take;
-        if (take == 0 && available != 0) take = available < (size_t)maxChars ? available : (size_t)maxChars;
-        if (paint && take) {
-            char fragment[DIAG_VALUE_CAP];
-            memcpy(fragment, p, take);
-            fragment[take] = '\0';
-            t.setTextColor(Theme::WHITE, Theme::BG);
-            t.setCursor(x, y + nLines * lineH);
-            t.print(fragment);
-        }
-        p += take;
-        while (*p == ' ') ++p;
-        ++nLines;
-    } while (*p);
-
-    t.setTextFont(1); t.setTextSize(1);
-    return nLines * lineH + 4;
+    t.setTextColor(Theme::WHITE, Theme::BG);
+    t.setCursor(6 + t.textWidth(label) + 6, y);
+    t.print(buf);
+    return y + s_off + t.fontHeight() + 2;
 }
 
 void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, const DiagnosticsInfo& info) {
-    const int w = t.width(), h = t.height();
-    // Reset inherited canvas font state before measuring or printing.
-    t.setTextFont(1);
+    (void)now;
+    int w = t.width(), h = t.height();
+
+    Theme::drawTitleBar(t, ">> DIAGNOSTICS <<");
+
+    Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
+    int bodyTop = 16, bodyBottom = bar.y - 4;
+    t.fillRect(0, bodyTop, w, bodyBottom - bodyTop, Theme::BG);
+
     t.setTextSize(1);
     t.setTextWrap(false);
+    int y = bodyTop + 2;
+    const bool paged = Theme::compact();
+    const int pageH = (bodyBottom - bodyTop - 2) / (t.fontHeight() + 2) * (t.fontHeight() + 2);
+    s_clipTop = paged ? bodyTop : 0;
+    s_clipBottom = paged ? bodyBottom : 32767;
+    s_off = paged ? s_page * pageH : 0;
 
-    // Build the entire report before deciding where page breaks belong.
-    // This runs independently in both halves of the 3.2's sprite pass.
-    s_diagRowCount = 0;
-    int y = 0;
     y = drawLine(t, y, Theme::CYAN, "BOARD:", "%s (%s)", info.boardName,
                  info.usingCapTouch ? "capacitive" : "resistive");
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    // Live receiver diagnostics, rather than the LAB's synthetic AP/WiGLE test.
-    {
-        const GpsRuntime::Status g = GpsRuntime::status(now);
-        y = drawLine(t, y, g.fresh ? Theme::GREEN : Theme::AMBER, "GPS:",
-                     "%s %lu baud", g.fresh ? "FIX" :
-                     (g.fix.valid ? "STALE" : "NO FIX"), (unsigned long)GpsRuntime::BAUD);
-        y = drawLine(t, y, Theme::CYAN, "UBX:", "%lu OK %lu bad",
-                     (unsigned long)g.ubxGood, (unsigned long)g.ubxBad);
-        y = drawLine(t, y, Theme::CYAN, "NAV:", "PVT %lu SAT %lu",
-                     (unsigned long)g.ubxPvt, (unsigned long)g.ubxSat);
-        y = drawLine(t, y, Theme::CYAN, "NMEA:", "%lu OK %lu bad (%lu bytes)",
-                     (unsigned long)g.nmeaGood, (unsigned long)g.nmeaBad,
-                     (unsigned long)g.bytes);
-        y = drawLine(t, y, Theme::CYAN, "SAT:", "%u used %u view %u heard",
-                     (unsigned)g.fix.used, (unsigned)g.sky.view, (unsigned)g.sky.heard);
-        if (g.fresh) {
-            const int64_t la = g.fix.lat7, lo = g.fix.lon7;
-            const uint64_t ala = (uint64_t)(la < 0 ? -la : la);
-            const uint64_t alo = (uint64_t)(lo < 0 ? -lo : lo);
-            y = drawLine(t, y, Theme::GREEN, "LAT:", "%s%lu.%07lu",
-                         la < 0 ? "-" : "", (unsigned long)(ala / 10000000ULL),
-                         (unsigned long)(ala % 10000000ULL));
-            y = drawLine(t, y, Theme::GREEN, "LON:", "%s%lu.%07lu",
-                         lo < 0 ? "-" : "", (unsigned long)(alo / 10000000ULL),
-                         (unsigned long)(alo % 10000000ULL));
-        }
-        if (g.fix.epoch) {
-            char stamp[24];
-            Wardrive::utcStamp(g.fix.epoch, stamp, sizeof stamp);
-            y = drawLine(t, y, Theme::CYAN, "UTC:", "%s", stamp);
-        }
-    }
-#endif
     y = drawLine(t, y, Theme::CYAN, "RESET:", "%s", info.resetReason);
     // Only after an actual panic, and only when the breadcrumb survived. A
     // blank line here means a clean boot, not a missing feature.
@@ -234,6 +120,40 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
     }
     y = drawLine(t, y, Theme::CYAN, "HEAP:", "%lu free / %lu largest",
                  (unsigned long)info.freeHeap, (unsigned long)info.largestBlock);
+#if defined(CYD_GPS)
+    if (info.gpsShown) {
+        if (info.gpsGood == 0)
+            y = drawLine(t, y, Theme::CYAN, "GPS:", "no data from the module");
+        else
+            y = drawLine(t, y, Theme::CYAN, "GPS:", "%u in view, %u heard, %u used",
+                         info.view, info.heard, info.used);
+        // Which language the module speaks, and how cleanly (fork extra).
+        if (info.gpsGood || info.gpsBad)
+            y = drawLine(t, y, Theme::CYAN, "GPS RX:", "NMEA %lu/%lu bad, UBX %lu/%lu bad",
+                         (unsigned long)(info.gpsGood - info.ubxGood), (unsigned long)(info.gpsBad - info.ubxBad),
+                         (unsigned long)info.ubxGood, (unsigned long)info.ubxBad);
+        if (info.fixAgeMs == UINT32_MAX) {
+            y = drawLine(t, y, Theme::CYAN, "FIX:", "none");
+        } else {
+            char la[16], lo[16], acc[12];
+            SdRow::degreesText(la, sizeof la, info.lat7, 5);
+            SdRow::degreesText(lo, sizeof lo, info.lon7, 5);
+            if (info.faked) snprintf(acc, sizeof acc, "FAKE");
+            else            snprintf(acc, sizeof acc, "+-%u m", info.accM);
+            y = drawLine(t, y, info.fresh ? Theme::GREEN : Theme::CYAN, "FIX:", "%s,%s %s %lus",
+                         la, lo, acc, (unsigned long)(info.fixAgeMs / 1000));
+        }
+        // Two lines: the file name does not fit beside the counts at 320 px.
+        static const char* const WD[] = { "OFF", "NO CARD", "LOW MEMORY", "WAITING FOR FIX", "ON" };
+        if (!info.wdOn)
+            y = drawLine(t, y, Theme::CYAN, "WARDRIVE:", "off");
+        else
+            y = drawLine(t, y, Theme::CYAN, "WARDRIVE:", "%s, %lu written, %lu repeats, %lu dropped",
+                         info.wdState < 5 ? WD[info.wdState] : "?", (unsigned long)info.wdWritten,
+                         (unsigned long)info.wdSkipped, (unsigned long)info.wdDropped);
+        y = drawLine(t, y, Theme::CYAN, "WIGLE:", "%s", info.wdFile && *info.wdFile ? info.wdFile : "no file yet");
+    }
+#endif
 #if SQUACH_MESH
     // Unlike BLE SEEN's old "advertising" flag, this is read from NimBLE's
     // actual controller state. Failed starts can leave the UI looking like
@@ -370,68 +290,17 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
     }
 #endif
 
-    // The fixed title/icon band, report and navigation never overlap.
-    // Pages are composed from *complete* measured rows, not pixel offsets.
-    const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
-    const int footerTop = bar.y - 20;
-    const int bodyTop = Theme::TITLE_ICON_BAND_H + 22; // title below the icons
-    const int bodyBottom = footerTop - 5;
-    const int availableH = bodyBottom - bodyTop;
-    s_diagPageCount = 1;
-    s_diagPageStarts[0] = 0;
-    int usedH = 0;
-    for (int i = 0; i < s_diagRowCount; ++i) {
-        const int rh = diagRowHeight(t, s_diagRows[i], w, 0, false);
-        if (usedH > 0 && usedH + rh > availableH) {
-            s_diagPageStarts[s_diagPageCount++] = (uint8_t)i;
-            usedH = 0;
-        }
-        usedH += rh;
+    if (paged) {
+        s_pages = (y - bodyTop - 2 + pageH - 1) / pageH;
+        if (s_pages < 1) s_pages = 1;
+        if (s_page >= s_pages) s_page = 0;
+        char pg[12];
+        snprintf(pg, sizeof pg, "%d/%d", s_page + 1, s_pages);
+        t.setTextColor(Theme::W95_SHADOW, Theme::BG);
+        t.setCursor(6, bar.y + (bar.h - t.fontHeight()) / 2);
+        t.print(pg);
     }
-    s_diagPageStarts[s_diagPageCount] = (uint8_t)s_diagRowCount;
-    if (s_diagPage >= s_diagPageCount) s_diagPage = s_diagPageCount - 1;
-
-    // IMPORTANT on the CYD 3.2 ST7798: the same half-height sprite is
-    // reused for both physical bands and for every diagnostics page.
-    // Clearing only [TITLE_ICON_BAND_H, bar.y) left stale glyphs in
-    // rows 0..19 (behind the status icons) and in the bottom strip
-    // (under BACK). The 2.8 full-frame canvas did not exhibit this.
-    // Repaint the entire LOGICAL page inside each band's existing
-    // buffered viewport before drawing the current page. The viewport
-    // clips this full-screen clear to that band's own sprite rows.
-    // Never clear the physical TFT or push an incomplete page.
-    t.fillRect(0, 0, w, h, Theme::BG);
-    Theme::drawTitleBar(t, ">> DIAGNOSTICS <<");
-    t.setTextFont(1);
-    t.setTextSize(1);
-    t.setTextWrap(false);
-    t.setTextColor(Theme::CYAN, Theme::BG);
-    t.setCursor(8, Theme::TITLE_ICON_BAND_H + 5);
-    t.print("DIAGNOSTICS");
-
-    int rowY = bodyTop;
-    for (int i = s_diagPageStarts[s_diagPage];
-         i < s_diagPageStarts[s_diagPage + 1]; ++i) {
-        rowY += diagRowHeight(t, s_diagRows[i], w, rowY, true);
-    }
-
-    // The footer is always visible. Both its labels and the page count
-    // remain completely above the pinned BACK button, in either rotation.
-    char pager[20];
-    snprintf(pager, sizeof pager, "%d/%d", s_diagPage + 1, s_diagPageCount);
-    const int footY = footerTop + 6;
-    t.setTextColor(s_diagPage > 0 ? Theme::CYAN : Theme::W95_SHADOW, Theme::BG);
-    t.setCursor(8, footY);
-    t.print("< PREV");
-    t.setTextColor(Theme::WHITE, Theme::BG);
-    t.setCursor((w - t.textWidth(pager)) / 2, footY);
-    t.print(pager);
-    t.setTextColor(s_diagPage + 1 < s_diagPageCount ? Theme::CYAN : Theme::W95_SHADOW,
-                   Theme::BG);
-    const char* next = "NEXT >";
-    t.setCursor(w - 8 - t.textWidth(next), footY);
-    t.print(next);
-
+    s_clipTop = 0; s_clipBottom = 32767; s_off = 0;
     int bx, by, bw, bh;
     backButtonRect(w, h, bx, by, bw, bh);
     Theme::drawButton(t, bx, by, bw, bh, "[ BACK ]", false);

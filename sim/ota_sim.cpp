@@ -1,3 +1,4 @@
+#include <cstdlib>
 // SquachWatch-Sim — pretend firmware updates, so the UPDATE FIRMWARE screen
 // can be walked through in the emulator. No radio, no flash: each transport
 // plays a scripted run on a timer.
@@ -30,6 +31,13 @@ const char* failWords(Fail f) {
     switch (f) {
         case Fail::WIFI_PASSWORD: return "Couldn't join that WiFi network. Check the password and try again.";
         case Fail::CANCELLED:     return "Cancelled. Nothing was changed.";
+        // The reasons a fetch from the site can fail, as the board words them.
+        case Fail::NO_SITE:       return "Joined WiFi, but couldn't connect to squachwatch.com. Is this network online?";
+        case Fail::SIGN_IN:       return "This WiFi wants you to sign in first. Do that on your phone, then try again.";
+        case Fail::NET_BLOCKED:   return "This network blocks squachwatch.com. Try a phone hotspot or the USB flasher.";
+        case Fail::SITE_SLOW:     return "squachwatch.com didn't answer in time. Try again in a minute.";
+        case Fail::SITE_DOWN:     return "squachwatch.com is having trouble. Try again later.";
+        case Fail::HTTPS_ONLY:    return "squachwatch.com wants a secure link this board can't make. Use the USB flasher.";
         default:                  return "Something went wrong. Nothing was changed.";
     }
 }
@@ -81,7 +89,10 @@ namespace OtaBle {
 static State    s_state = State::OFF;
 static uint32_t s_t0    = 0;
 
-bool available() { return true; }
+// SQUACHSIM_NO_BT: render as a CYD does, with no Bluetooth update server
+// compiled in (see nimble_flags_cyd in platformio.ini) -- the update screen
+// then has no Bluetooth button. Unset, the sim shows the watch's layout.
+bool available() { return getenv("SQUACHSIM_NO_BT") == nullptr; }
 bool begin() { s_state = State::WAITING; s_t0 = millis(); return true; }
 void end()   { s_state = State::OFF; }
 
@@ -140,7 +151,9 @@ void tick(uint32_t now) {
     switch (s_state) {
         case State::SCANNING:    if (e > 1500) s_state = State::PICK; break;
         case State::CONNECTING:  if (e > 2000) { if (s_badPass) s_state = State::FAILED; else { s_state = State::CHECKING; s_t0 = now; } } break;
-        case State::CHECKING:    if (e > 2000) s_state = State::READY; break;
+        // SQUACHSIM_OTAFAIL=N: the check fails with Fail N (see ota_core.h),
+        // for filming the new failure screens.
+        case State::CHECKING:    if (e > 2000) s_state = getenv("SQUACHSIM_OTAFAIL") ? State::FAILED : State::READY; break;
         case State::DOWNLOADING: if (e > 8000) { s_state = State::VERIFYING; s_t0 = now; } break;
         case State::VERIFYING:   if (e > 1500) { s_state = State::DONE; s_t0 = now; } break;
         case State::DONE:        if (e > 3000) s_state = State::OFF; break;
@@ -149,8 +162,6 @@ void tick(uint32_t now) {
 }
 
 State      state()    { return s_state; }
-// Emulator has no asynchronous HTTPS worker or heap to wait on.
-bool       taskActive() { return false; }
 uint8_t    netCount() { return sizeof NETS / sizeof NETS[0]; }
 const Net* net(uint8_t i) { return i < netCount() ? &NETS[i] : nullptr; }
 struct SimSaved { char ssid[33]; SavedResult result; };
@@ -160,8 +171,6 @@ static SimSaved s_list[SAVED_MAX] = {
     { "Coffee Shop", SavedResult::UNTRIED },
 };
 static uint8_t s_n = 3, s_use = 0;
-static SavedTest s_test = SavedTest::IDLE;
-static uint32_t s_testAt = 0;
 bool        hasSaved()  { return s_saved && s_n > 0; }
 bool        bootCheck(uint32_t) { return false; }
 bool        savedPassAt(uint8_t i, char* out, size_t cap) { if (i >= savedCount() || !cap) return false; snprintf(out, cap, "hunter2"); return true; }
@@ -191,23 +200,6 @@ void        removeSaved(uint8_t i) {
     if (s_use == i) s_use = 0; else if (s_use > i) s_use--;
 }
 void        useSaved(uint8_t i) { if (i < s_n) s_use = i; }
-bool        testSavedAt(uint8_t i) {
-    if (i >= s_n || s_test != SavedTest::IDLE) return false;
-    s_use = i;
-    s_test = SavedTest::CONNECTING;
-    s_testAt = millis();
-    return true;
-}
-SavedTest   savedTestState() {
-    if (s_test == SavedTest::CONNECTING && millis() - s_testAt >= 1500) {
-        const bool fail = !strcmp(s_list[s_use].ssid, "WrongPassword");
-        s_list[s_use].result = fail ? SavedResult::BAD_PASSWORD : SavedResult::JOINED;
-        s_test = fail ? SavedTest::BAD_PASSWORD : SavedTest::JOINED;
-    }
-    return s_test;
-}
-void        clearSavedTest() { if (s_test != SavedTest::CONNECTING) s_test = SavedTest::IDLE; }
-const char* savedTestStartIssue() { return "WiFi test worker active"; }
 void        printSaved() {}
 void        connectSavedAt(uint8_t i) { connect(i < s_n ? s_list[i].ssid : "SquachNet", "", false); }
 
@@ -234,6 +226,15 @@ uint8_t percent() {
     const uint32_t x = bytesExpected();
     return x ? (uint8_t)((uint64_t)bytesReceived() * 100 / x) : 0;
 }
-const char* failureText() { return OtaCore::failWords(OtaCore::Fail::WIFI_PASSWORD); }
+const char* failureText() {
+    static char buf[160];
+    if (const char* f = getenv("SQUACHSIM_OTAFAIL")) {
+        // The detail the board appends, in brackets, as ota_wifi.cpp does.
+        const char* why = getenv("SQUACHSIM_OTAWHY");
+        snprintf(buf, sizeof buf, "%s%s%s%s", OtaCore::failWords((OtaCore::Fail)atoi(f)), why ? " (" : "", why ? why : "", why ? ")" : "");
+        return buf;
+    }
+    return OtaCore::failWords(OtaCore::Fail::WIFI_PASSWORD);
+}
 
 }  // namespace OtaWifi

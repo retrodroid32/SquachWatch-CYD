@@ -62,8 +62,30 @@ namespace Squachy {
     void grabTo(int x, int y);
 
     // Let go. He falls back to where he was standing and lands in a
-    // squash. Safe to call when nothing was ever grabbed.
+    // squash -- or, when the finger was still moving fast as it let go, he
+    // is thrown: he flies off with its speed, bounces off the floor and the
+    // edges, sits there a moment and walks back. Safe to call when nothing
+    // was ever grabbed.
     void release();
+    // A throw with no finger to measure, for the boards with buttons: a
+    // press-and-hold on him, let go, sends him up and off to one side.
+    void toss(int8_t dir);
+    // In the air after a throw, or sitting dazed, or walking back from it.
+    bool thrown();
+    // Where his speech bubble rises to, when it rises: a screen row, or -1
+    // for the usual BUBBLE_RISE above his band. The main screen puts his
+    // band under the counter tiles and sends the bubble back up to row 1,
+    // above them, where it always sat.
+    void setBubbleRiseTo(int y);
+    // The other way: a row his bubble's BOTTOM sits on, or -1 for off. The
+    // small boards' main screen puts it at his feet: at 135 rows he fills
+    // his band, and a bubble at its top sat on his face. Beats the rise.
+    void setBubbleSinkTo(int y);
+    // Anything going on with him that someone else should not talk over:
+    // his bubble, a pet or held reaction still playing, in the air.
+    bool reacting();
+    // His own bubble as drawn last frame, if he had one up.
+    bool ownBubble(int& x, int& y, int& w, int& h);
 
     // A background telling him something is about to hit him, in screen
     // coordinates -- the reverse of lastFootprint(), which backgrounds
@@ -106,6 +128,9 @@ namespace Squachy {
     // about, so without this there is no way to see the set. Any tap
     // ends it; it also ends on its own after the last pose.
     void startShowOff();
+    // His wander, now, towards dir (+1 right, -1 left): edge to edge and back,
+    // as the idle roll starts it. For the emulator's motion checks.
+    void wanderNow(int8_t dir);
     // A percentage on every duration of his. See setTempo() in squachy.cpp.
     void setTempo(uint8_t pct);
     void stopShowOff();
@@ -174,6 +199,9 @@ namespace Squachy {
     // sequence (9x CLR, 1x SCAN, 1x CLR) and calls this when it
     // completes. Persists immediately, same as any other cosmetic.
     void unlockAllOutfits();
+    // Has it been done on this board? It opens the P key's dice scenes on
+    // the boards with a keyboard (main.cpp).
+    bool superUnlocked();
 
     // ---- the pet -------------------------------------------------------
     // VAPOR SHAGGY, who turns up on CLEAR and climbs him. The unlock lives
@@ -191,22 +219,90 @@ namespace Squachy {
     // reboots -- the fact that the card has been shown is saved.
     bool consumePetUnlockCard();
     bool petUnlocked();
-    // Legend stage, where the aura comes in -- and so where the
-    // APPEARANCE page's AURA row appears.
+    // Legend stage or the master unlock, where the aura comes in -- and so
+    // where the APPEARANCE page's AURA row appears.
     bool hasAura();
     // Wear the Legend look before it is earned, until the next boot: the
     // emulator, the console's LEGEND, and builds that are not a release.
     void previewLegend(bool on);
     bool legendPreview();
+    // The console's OUTFIT n: wear costume n until the next boot, unowned and
+    // unsaved, so one can be timed on a board. -1 takes it off.
+    void wearForBench(int8_t idx);
     bool petEnabled();         // any companion at all: what pet.cpp asks
     void togglePet();          // kept for callers that only want on/off
 
     // Which one. There are two now, so the Settings row cycles rather than
     // toggles: OFF, then each companion in turn.
-    enum class PetId : uint8_t { OFF = 0, SHAGGY, YETI, COUNT };
+    enum class PetId : uint8_t { OFF = 0, SHAGGY, YETI, CLIPPY, TOASTER, BALL, MEATY, MOTHMAN, COUNT };
     PetId       petChoice();
     const char* petName();     // for the row's value column
     void        cyclePet();
+
+    // C1iPPY, the bent paperclip, unlocked on his own. Backspace ten times in
+    // a row on the name or message keyboard (or, on the boards with no
+    // keyboard, Settings opened five times in thirty seconds). He is put on
+    // as the pet the moment he is earned, and introduces himself on CLEAR.
+    bool clippyUnlocked();
+    void unlockClippy(const char* why);
+    bool anyPetUnlocked();               // the Settings PET row's test
+    void noteBackspace();
+    void noteTyped();
+    void noteSettingsOpened();
+    // His first line after the unlock, handed over once; nullptr otherwise.
+    const char* takeClippyIntro();
+
+    // T0@$TY, the brave little toaster, unlocked on his own: tap the same
+    // flying toaster three times on the TOASTERS background and he drops out
+    // of the flock. Put on the moment he is earned, like C1iPPY.
+    bool toasterUnlocked();
+    void unlockToaster(const char* why);
+    const char* takeToasterIntro();
+    // MEATY, unlocked on his own: knock three times on the igloo that turns
+    // up in the SNOWFALL snow, and he rolls out of the door. Put on the moment
+    // he is earned, like the other two.
+    bool meatyUnlocked();
+    void unlockMeaty(const char* why);
+    // Mothman: found by tapping the red eyes in the FIREFLIES treeline, which
+    // brings MOTH HOOD with him; tapping him while he is out earns RED WINGS.
+    // relockMothman() is the console's MOTHMAN LOCK, false if NVS refused it.
+    bool mothmanUnlocked();
+    void unlockMothman();
+    bool relockMothman();
+    void equipMothman();
+    void unlockMothmanPowerOutfit();
+    void relockMeaty();      // the bench's MEATY LOCK: earn him again
+    const char* takeMeatyIntro();
+    // The ball and chain, as a pet: earned by serving a whole sentence. Out
+    // of custody he still sits chained to the ankle and still stops a throw
+    // short; he just has different things to say about it.
+    bool ballUnlocked();
+    void unlockBall();
+    bool ballPetOn();          // chosen, earned, and not already out as the jailer
+    // Where his mouth is this frame, for a slice of toast aimed at it; false
+    // before he has ever been drawn. And the bite: a hop and a word, a dance
+    // for the rare golden slice.
+    bool mouthPoint(int& x, int& y);
+    void eatToast(bool golden);
+
+    // Cell block. Throw a pet ten times inside a minute and it is taken into
+    // custody: Squachy does ten minutes in STRIPES, chained to a ball that
+    // talks (Pet draws the ball). Outfit and Pet are locked while he serves;
+    // the time left is saved, so a reboot does not let him out. When it is
+    // served the stripes are his for good.
+    bool     jailed();
+    uint32_t jailLeftMs();
+    void     jailStart();
+    void     jailFree();                 // console FREE, and the clock running out
+    bool     takeJailFreed();            // once, when he walks out: the ball says goodbye
+    // Where the chain hooks onto his ankle this frame; false while he is
+    // not wearing the cuff.
+    bool     chainPoint(int& x, int& y);
+    // The last time the chain stopped a throw short, 0 if never.
+    uint32_t yankedAt();
+    // A thrown pet has just hit the floor at screen x. Close to his feet and
+    // he flinches and says so; anywhere else, nothing.
+    void petLandedAt(int x);
 
     // True while a finger is carrying him, or he is dangling after being
     // dropped. The pet checks it: perching on a head that is itself flying
@@ -252,19 +348,19 @@ namespace Squachy {
     // tapped while it asks WHAT REEKS?! -- see Theme::consumeOwlReek(). Not a
     // no-op once earned: he answers the owl either way.
     void unlockShambler();
+    // Whether the SHAMBLER is wearable (earned, or the master unlock). The
+    // owl stops asking WHAT REEKS?! once it is -- see Theme::setOwlAsks().
     bool shamblerUnlocked();
-    // TH3 0N3: red DIGITAL glyph unlock and alert-responsive lenses.
+    // TH3 0N3: main.cpp calls this when the one red glyph in the DIGITAL rain
+    // is tapped -- see Theme::consumeRedGlyph().
     void unlockTh3();
-    // STRIPES: cell-block costume, ten-minute sentence.
-    void jailStart();
-    void jailFree();
-    bool jailed();
-    uint32_t jailLeftMs();
-    bool takeJailFreed();
-    bool chainPoint(int& x, int& y);
-    uint32_t yankedAt();
+    // Whether TH3 0N3 is wearable. The rain stops sending its red glyph once
+    // it is -- see Theme::setRedGlyph().
     bool th3Unlocked();
+    // Whether he is wearing it right now (the payphone rings for him).
     bool th3Wearing();
+    // The main screen, every frame: whether something serious is nearby. His
+    // lenses run red while it is, when he is wearing TH3 0N3.
     void setNearbyLit(bool on);
 
     // Unlock announcements. Any outfit that becomes available -- by
@@ -292,11 +388,22 @@ namespace Squachy {
     // as a reflection rather than as somebody else. -1 clears it.
     void setShadesPreview(int8_t idx);
 
+    // And for the Legend's aura: a visitor who has it lit arrives in it, and
+    // one who does not never borrows the host's. 1 on, 0 off, -1 clears it
+    // (and our own Squachy goes back to his own rule).
+    void setAuraPreview(int8_t on);
+
     // A name sticker on the next body drawn, centred on the torso, moving
     // with him. Set it, draw, clear it with nullptr -- the same contract as
     // the two previews above. Nobody but a cameo wears one; our own
     // Squachy knows who he is.
     void setNameTag(const char* name);
+
+    // A radio headset on his head -- band, ear cups and a mic -- for the
+    // watch alert's LOCKED ON screen. Drawn as part of his head, so it bobs,
+    // talks and scales with him. Same contract as the name tag: set it, draw,
+    // clear it.
+    void setHeadset(bool on);
 
     // A line from outside his own head, said once: the update notice. The
     // text must outlive the bubble -- a static buffer, not a stack one.
@@ -311,6 +418,33 @@ namespace Squachy {
     // Hold his speech bubble off the screen (he still moves). Desk mode
     // uses it while a message box shares the screen with him.
     void holdBubble(bool held);
+
+    // While on, a cameo (drawWaving) keeps its speech bubble instead of
+    // drawing it, and drawDeferredBubble() draws it later: the crowd draws the
+    // visitor, then our own Squachy in the middle seat, then the visitor's
+    // words on top, so ours never stands over them.
+    void deferBubble(bool on);
+    void drawDeferredBubble(TFT_eSPI& t, uint32_t now);
+    // How tall his speech bubble comes out for `text` on this panel, wrapped
+    // as drawn: for a screen that has to leave room for it (the boot splash).
+    int bubbleHeight(TFT_eSPI& t, const char* text);
+    // His bubble saying `text`, centred on cx with its top at topY, no tail:
+    // the FONTS page's preview.
+    void drawSampleBubble(TFT_eSPI& t, int cx, int topY, const char* text);
+    // A visitor's bubble in his style, its bottom edge at bottomY and its tail
+    // pointing down at tailX: for a guest that is not a Squachy (a goblin).
+    void drawGuestBubble(TFT_eSPI& t, int cx, int bottomY, const char* text, uint32_t now, int tailX);
+    // While on, his bubble keeps the 2.8"'s text size on the big panels too.
+    // Set around one draw and cleared after, like the previews.
+    void setBubbleSmall(bool on);
+    // tick()'s own speech bubble drawn again, unchanged, on top of whatever
+    // the caller drew after tick(): the visit draws the visitor after our
+    // Squachy, and he used to stand over our Squachy's words.
+    void redrawOwnBubble(TFT_eSPI& t, uint32_t now);
+    // The speech bubble the last drawWaving() call drew (a visitor's), so
+    // the visit can keep its message button out from under it. False when
+    // that call drew none.
+    bool cameoBubble(int& x, int& y, int& w, int& h);
 
 #if SQUACH_MESH
     // Which beat of a visit a line is wanted for. The pools live in
@@ -339,7 +473,15 @@ namespace Squachy {
     // looks like. It is also just wrong: he should not be muttering about
     // the airwaves while there is somebody standing next to him.
     void setVisiting(bool v);
+    // Hushed: no idle moods, no wander, no idle or watching lines -- what a
+    // visit does to him, for whatever else needs him standing still and
+    // listening (an encounter on the main screen, the emulator's lab clips).
+    // Anything said to him on purpose (announce, a catch) still goes.
+    void setHush(bool on);
     bool visiting();
+    // Whether he is dancing right now (a squad DANCE emote, party mode, a
+    // milestone): the yeti pet joins in when he is.
+    bool dancing();
 
     // Set around tick() while other Squachys share the scene (a visit, a
     // crowd). His size then ignores what he is wearing: no shrinking so a
@@ -348,6 +490,16 @@ namespace Squachy {
     // the top is the better trade than one Squachy -- and so all of them --
     // coming out smaller because of a hat.
     void setCompany(bool on);
+    // A multiplier on his size for the next tick() on a big panel, past the
+    // SIZE setting, held by the panel's width (half of it with company) and
+    // the height of the band he is handed. 1 is today's size. The main
+    // screen sets it for the 3.5" in portrait (ui_clear.cpp) and puts it
+    // back to 1 after; nothing else ever touches it.
+    void setSizeBoost(float k);
+    // How much of the panel's width each of them may take with company, for
+    // the boost's width limit. 0.5 by default: half each. The 3.5" in
+    // portrait asks for more and stands them closer, arms overlapping.
+    void setCompanyShare(float share);
 
     // True while the OTHER one is the one talking. It buys a slow nod, which
     // is the difference between a Squachy standing near a conversation and a
@@ -390,6 +542,15 @@ namespace Squachy {
 
     // Say an arbitrary visit line in the host's bubble. Returns its ms.
     uint32_t visitSay(const char* line);
+
+    // A goblin from Network Goblin Scout visiting (goblin.h). His own lines,
+    // and the host's for a goblin: the Squachy pools talk about outfits and
+    // squads a goblin has none of. setGoblinGuest() before the first line.
+    void        setGoblinGuest(const char* name, uint16_t level, uint8_t hoard);
+    const char* goblinGuestLine(VisitMoment m, uint32_t seed);   // his, to draw
+    uint32_t    goblinReaction(VisitMoment m, uint32_t seed);    // the host says it
+    uint32_t    goblinHangHost(uint32_t seed);
+    const char* goblinHangGuest(uint32_t seed);
 
     // The host cracks up: a short, fast bounce, the same one the idle
     // flourish uses. Called when the OTHER one's line lands, which is what
@@ -564,7 +725,13 @@ namespace Squachy {
                                      // three borrow his detection reactions.
                                      LAUGH, SALUTE, BOW, HUG, SAD, GRR, CROUCH, PULL,
                                      WIGGLE, CHEER, SELFIE, HOWL, POINT, STRAIN,
-                                     COVER, LOOK_AROUND, HANDS_UP };
+                                     COVER, LOOK_AROUND, HANDS_UP,
+                                     // Puzzled: a hand scratching the top of
+                                     // his head (the die that rolled nothing).
+                                     SCRATCH,
+                                     // A boot: his right foot out to the side
+                                     // and back, once (the die at his feet).
+                                     KICK };
 #if SQUACH_MESH
     // The host's half of an emote's beat: any VisitPose, held for `ms`. The
     // older ones go through the same moods visitReach() and friends use.

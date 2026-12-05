@@ -31,9 +31,11 @@ struct Sky {
     uint8_t heard = 0;         // of those, the ones with a signal (SNR given)
 };
 
-// Feed a byte stream containing either or both $NMEA and binary UBX.
-// Checksums and framing are independent, and both update the same Fix API.
+// One character off the UART. Lines are assembled internally; a complete,
+// checksum-valid sentence updates the state. `nowMs` stamps a new fix.
 void feed(char c, uint32_t nowMs);
+// Dev: copy each line the module sends to the console until `untilMs`.
+void echo(uint32_t untilMs);
 // A whole sentence at once, with or without its line ending. For tests.
 bool sentence(const char* s, uint32_t nowMs);
 
@@ -41,20 +43,30 @@ const Fix& fix();
 Sky sky();
 // UTC from the last RMC, or 0: set the clock from it once it has a fix.
 uint32_t utcEpoch();
-// Independent checksums, in mixed NMEA + UBX streams.
+// Sentences parsed and rejected (bad checksum), since the last reset.
 uint32_t good();
 uint32_t bad();
+// UBX binary frames alone (fork extra; good()/bad() count them too): checksum
+// passed, failed, and the NAV-PVT and NAV-SAT messages among them.
 uint32_t ubxGood();
 uint32_t ubxBad();
 uint32_t ubxPvt();
 uint32_t ubxSat();
-uint8_t ubxLastClass();
-uint8_t ubxLastId();
+// Raw bytes off the UART, and millis() of the newest good sentence (0: none).
+uint32_t bytes();
+uint32_t lastGoodMs();
+// The module's newest TXT message (e.g. "ANTENNA OPEN"), "" if none, and
+// millis() it came.
+const char* text(uint32_t* atMs);
 
 // A fix older than this is not a position any more (the watch has moved on,
 // or the sky closed). Rows are only written against a fresh one.
 constexpr uint32_t FRESH_MS = 5000;
 bool fresh(uint32_t nowMs);
+
+// In a few words, why there is or is not a fix: NO GPS,
+// FINDING 3 SATS, FIX 9 SATS. Written into `buf`, which is returned.
+const char* status(uint32_t nowMs, char* buf, size_t n);
 
 void reset();
 
@@ -66,5 +78,14 @@ uint32_t toEpoch(int year, int month, int day, int h, int m, int s);
 // desk. Marked, so an export can leave those rows out.
 void fake(int32_t lat7, int32_t lon7, uint32_t epoch, uint32_t nowMs);
 bool faked();
+
+// A position from a phone in the squad (the companion app's FIX frame), for a
+// board with no GPS of its own. A real position, so nothing leaves it out; it
+// stays fresh for PHONE_FRESH_MS, because the phone sends one every ten
+// seconds or so rather than every second. A board's own GPS, when it has a
+// fresh fix, wins: the phone is somewhere near, the module is right here.
+constexpr uint32_t PHONE_FRESH_MS = 60000;
+void phone(int32_t lat7, int32_t lon7, uint8_t accM, uint32_t epoch, uint32_t nowMs);
+bool fromPhone();
 
 }  // namespace Gnss

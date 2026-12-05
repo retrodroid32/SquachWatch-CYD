@@ -103,16 +103,31 @@ struct DiagnosticsInfo {
     const char* otaSlot;
     const char* otaOther;
     bool        usingCapTouch;
+#if defined(CYD_GPS)
+    // The GPS module: sentences, satellites, and the last fix. Drawn only
+    // when gpsShown, next to the HEAP line, so the RAM cost of the module
+    // can be read with and without it.
+    bool     gpsShown = false;
+    uint32_t gpsGood = 0, gpsBad = 0;   // sentences parsed and rejected
+    uint32_t ubxGood = 0, ubxBad = 0;   // of those, UBX binary frames (fork extra)
+    uint8_t  view = 0, heard = 0, used = 0;
+    uint8_t  accM = 0;
+    int32_t  lat7 = 0, lon7 = 0;
+    uint32_t fixAgeMs = UINT32_MAX;     // UINT32_MAX: never a fix
+    bool     fresh = false, faked = false;
+    // Wardriving: the state (Wardrive::SdState as a number), this boot's
+    // counts, and the session's file name.
+    bool     wdOn = false;
+    uint8_t  wdState = 0;
+    uint32_t wdWritten = 0, wdSkipped = 0, wdDropped = 0;
+    const char* wdFile = "";
+#endif
 };
 
 void uiDiagnosticsInit(TFT_eSPI& t);
 void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, const DiagnosticsInfo& info);
-// Swipe in either direction: move by one complete diagnostic page.
-void uiDiagnosticsScroll(int delta);
-// Page-step fallback for the left/right controls in the fixed footer.
-void uiDiagnosticsPage(int direction);
-// -1 = page up, 1 = page down, 0 = no footer page key.
-int uiDiagnosticsHitPage(int x, int y, int screenW, int screenH);
 
-// The BACK button stays fixed while the diagnostic lines scroll.
+// Single [ BACK ] button, same shape as the raw-scan screen's.
+// The next page of the report, on a screen too short for all of it.
+void uiDiagnosticsNextPage();
 bool uiDiagnosticsHitBack(int x, int y, int screenW, int screenH);

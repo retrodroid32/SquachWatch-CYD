@@ -1,7 +1,7 @@
 // SquachWatch-CYD — theme implementation
 #include "theme.h"
-#include "button_font_metrics.h"
 #include "draw_band.h"
+#include "info_card.h"
 #include "frame_prof.h"
 #include "caustic_tile.h"
 #include "lil_guy.h"
@@ -10,8 +10,9 @@
 #include "squachy.h"
 #include "settings.h"
 #include "security.h"
-#include "ota_wifi.h"
-#include "ui_fit.h"
+#include "ota_wifi.h"     // the Wi-Fi status icon
+#include <new>
+#include <type_traits>
 
 namespace Theme {
 
@@ -77,6 +78,10 @@ const Palette kPalettes[PALETTE_COUNT] = {
     { "BUBBL3GUM",  0x1002, 0x2004, 0xF81F, 0xFB9D, 0xF96F, 0xFB99, 0xE01F, 0xFA1F, 0xFFF0, 0xFB56, 0xFD20, 0xF800 },
     { "GH0ST",      0x0000, 0x2104, 0xFFFF, 0xF79E, 0xC638, 0xEF7D, 0xB5B6, 0xDEFB, 0xFFFF, 0xFFFF, 0xFFFF, 0xF800 },
     { "BL00D",      0x1000, 0x2000, 0xF800, 0xFB2C, 0xFAEB, 0xF9AB, 0xC0C4, 0xF9CB, 0xFC60, 0xF800, 0xFD20, 0xF800 },
+    // The opener's dusk, every value one an 8-bit frame holds exactly: an
+    // indigo night, plum, aqua, dusty pink, peach, lavender, teal, the sun's
+    // yellow, mint, gold, and a rose for RED. Softer than the rest on purpose.
+    { "DU5K",       0x200A, 0x000A, 0x4935, 0x6EDF, 0xDB75, 0xFDB5, 0xB5BF, 0x05B5, 0xFECA, 0x6ED5, 0xFDAA, 0xDA4A },
 };
 
 void applyPalette(uint8_t idx) {
@@ -121,6 +126,10 @@ uint16_t colorFor(DetectionType t) {
             return VAPOR_YELLOW;
         case DetectionType::RAVEN:
         case DetectionType::ALPR:
+        // MY ALERTS: amber, with the police kit. It was asked for to spot
+        // patrol cars by their routers, and whatever else it ends up
+        // watching for, it is something the owner wanted to be warned about.
+        case DetectionType::MINE:
             return AMBER;
         case DetectionType::AIRTAG:
         case DetectionType::DRONE:
@@ -134,6 +143,8 @@ uint16_t colorFor(DetectionType t) {
             return VAPOR_PURPLE;
         case DetectionType::CAMERA:
         case DetectionType::RING:
+        // A microphone in the room, filed with the cameras in the room.
+        case DetectionType::LISTENER:
             return CYAN;
         case DetectionType::DEAUTH:
         case DetectionType::EVILTWIN:
@@ -144,6 +155,11 @@ uint16_t colorFor(DetectionType t) {
         // flood or a rogue AP -- and often literally the box producing one.
         case DetectionType::HACKER:
             return RED;
+        // Infrastructure, and said so: a utility's meter network is not
+        // watching anybody and is not attacking anything. It gets the colour
+        // nothing else on this screen uses for a warning.
+        case DetectionType::LORAWAN:
+            return GREEN;
         default:
             return GREEN;
     }
@@ -213,9 +229,6 @@ static void drawRotateIcon(TFT_eSPI& t, int w, int barH) {
 }
 
 bool rotateButtonHit(int x, int y, int w) {
-    // Preserve the generous hit area below the icons, but don't treat a
-    // tap on the adjacent noninteractive Wi-Fi badge as a rotate request.
-    if (y < TITLE_ICON_BAND_H && x < w - ROTATE_ICON_W) return false;
     return x >= w - ROTATE_HIT_W && x < w && y >= 0 && y < ROTATE_HIT_H;
 }
 
@@ -291,101 +304,59 @@ static int lockIconX(int w) {
     return rotateShown() ? (w - ROTATE_ICON_W - LOCK_ICON_W) : (w - LOCK_ICON_W);
 }
 
-static const int WIFI_ICON_W = 26;
-static const int SD_ICON_W = 24;
-static const int GPS_ICON_W = 24;
-static volatile SdStatus s_sdStatus = SdStatus::ABSENT;
-static volatile GpsIconStatus s_gpsStatus = GpsIconStatus::ABSENT;
-void setSdStatus(SdStatus status) { s_sdStatus = status; }
-SdStatus sdStatus() { return s_sdStatus; }
-void setGpsIconStatus(GpsIconStatus status) { s_gpsStatus = status; }
-GpsIconStatus gpsIconStatus() { return s_gpsStatus; }
-// Compact only VISIBLE status indicators beside the PIN/rotation controls.
-// The GPS icon is on the left of SD; its box is not reserved until a real
-// GNSS stream has been decoded. Existing boards and hidden indicators get
-// their horizontal space back for status text and WATCH/HUNT content.
-static int statusRightX(int w) {
-    return Security::enabled() ? lockIconX(w) :
-           rotateShown() ? w - ROTATE_ICON_W : w;
-}
-static int wifiIconX(int w) { return statusRightX(w) - WIFI_ICON_W; }
-static int sdIconX(int w) {
-    return statusRightX(w) - (Settings::showWifiIcon() ? WIFI_ICON_W : 0) - SD_ICON_W;
-}
-static int gpsIconX(int w) {
-    return statusRightX(w) - (Settings::showWifiIcon() ? WIFI_ICON_W : 0) -
-           (Settings::showSdIcon() ? SD_ICON_W : 0) - GPS_ICON_W;
-}
-int titleBarRightIconsX(int w) {
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    if (Settings::showGpsIcon() && s_gpsStatus != GpsIconStatus::ABSENT)
-        return gpsIconX(w);
-#endif
-    if (Settings::showSdIcon()) return sdIconX(w);
-    if (Settings::showWifiIcon()) return wifiIconX(w);
-    return statusRightX(w);
+// The padlock or the rotate button's left edge: where the status icons end.
+static int controlsLeftX(int w) {
+    if (Security::enabled()) return lockIconX(w);
+    if (rotateShown()) return w - ROTATE_ICON_W;
+    return w;
 }
 
-static void drawGpsIcon(TFT_eSPI& t, int w, int barH) {
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    if (!Settings::showGpsIcon() || s_gpsStatus == GpsIconStatus::ABSENT) return;
-    const int x0 = gpsIconX(w);
-    const int cx = x0 + GPS_ICON_W / 2, cy = barH / 2;
-    const uint16_t ink = s_gpsStatus == GpsIconStatus::FIX ? GREEN : AMBER;
-    t.fillRect(x0, 0, GPS_ICON_W, barH, BG);
-    // Compact satellite/position crosshair, not text that would change the
-    // caller's font size and disturb portrait/landscape layouts.
-    t.drawCircle(cx, cy, 6, ink);
-    t.fillCircle(cx, cy, 2, ink);
-    t.drawFastHLine(cx - 10, cy, 4, ink);
-    t.drawFastHLine(cx + 7, cy, 4, ink);
-    t.drawFastVLine(cx, cy - 9, 3, ink);
-    t.drawFastVLine(cx, cy + 7, 3, ink);
-#else
-    (void)t; (void)w; (void)barH;
-#endif
+// ---- status icons (fork extra) ---------------------------------------------
+static const int SD_ICON_W   = 22;
+static const int WIFI_ICON_W = 24;
+static volatile SdStatus s_sdStatus = SdStatus::NO_SLOT;
+void     setSdStatus(SdStatus s) { s_sdStatus = s; }
+SdStatus sdStatus()              { return s_sdStatus; }
+static bool sdIconShown()   { return Settings::showSdIcon() && s_sdStatus != SdStatus::NO_SLOT; }
+static bool wifiIconShown() { return Settings::showWifiIcon() && OtaWifi::savedCount() > 0; }
+int titleBarStatusW() {
+    return (sdIconShown() ? SD_ICON_W : 0) + (wifiIconShown() ? WIFI_ICON_W : 0);
 }
+static int wifiIconX(int w) { return controlsLeftX(w) - WIFI_ICON_W; }
+static int sdIconX(int w)   { return controlsLeftX(w) - (wifiIconShown() ? WIFI_ICON_W : 0) - SD_ICON_W; }
 
+int titleBarRightIconsX(int w) { return controlsLeftX(w) - titleBarStatusW(); }
+
+// A microSD card, its corner clipped: green mounted, red failed, grey none.
 static void drawSdIcon(TFT_eSPI& t, int w, int barH) {
-    const int x0 = sdIconX(w);
-    const int cx = x0 + SD_ICON_W / 2, cy = barH / 2;
+    const int x0 = sdIconX(w), cx = x0 + SD_ICON_W / 2, cy = barH / 2;
     t.fillRect(x0, 0, SD_ICON_W, barH, BG);
-    const uint16_t ink = s_sdStatus == SdStatus::READY ? GREEN :
-                         s_sdStatus == SdStatus::ERROR ? RED : W95_SHADOW;
-    // Familiar microSD card silhouette, with its clipped top-right corner.
-    t.fillRect(cx - 7, cy - 8, 12, 16, BG);
-    t.drawRect(cx - 7, cy - 8, 14, 16, ink);
-    t.fillTriangle(cx + 2, cy - 8, cx + 7, cy - 8, cx + 7, cy - 3, BG);
-    t.drawLine(cx + 2, cy - 8, cx + 7, cy - 3, ink);
-    t.drawFastHLine(cx - 4, cy - 3, 6, ink);
-    t.drawFastVLine(cx - 3, cy + 1, 4, ink);
-    if (s_sdStatus != SdStatus::READY) {
-        t.drawLine(cx - 4, cy + 5, cx + 3, cy - 2, ink);
-    }
+    const SdStatus st = s_sdStatus;
+    const uint16_t ink = st == SdStatus::READY ? GREEN : st == SdStatus::ERROR ? RED : W95_SHADOW;
+    t.drawRect(cx - 6, cy - 7, 12, 14, ink);
+    t.fillTriangle(cx + 2, cy - 7, cx + 5, cy - 7, cx + 5, cy - 4, BG);
+    t.drawLine(cx + 2, cy - 7, cx + 5, cy - 4, ink);
+    t.drawFastHLine(cx - 3, cy - 3, 5, ink);
+    t.drawFastVLine(cx - 2, cy + 1, 3, ink);
+    if (st != SdStatus::READY) t.drawLine(cx - 4, cy + 5, cx + 3, cy - 2, ink);
 }
 
+// Three arcs and a dot, coloured by how the saved network last went.
 static void drawWifiIcon(TFT_eSPI& t, int w, int barH) {
     const int x0 = wifiIconX(w), cx = x0 + WIFI_ICON_W / 2, cy = barH / 2;
     t.fillRect(x0, 0, WIFI_ICON_W, barH, BG);
-    uint16_t ink = W95_SHADOW;
-    if (OtaWifi::savedCount()) {
-        switch (OtaWifi::savedResult(OtaWifi::savedUse())) {
-            case OtaWifi::SavedResult::JOINED:       ink = GREEN; break;
-            case OtaWifi::SavedResult::BAD_PASSWORD: ink = RED; break;
-            case OtaWifi::SavedResult::NOT_FOUND:
-            case OtaWifi::SavedResult::FAILED:       ink = AMBER; break;
-            default:                                 ink = CYAN; break;
-        }
+    uint16_t ink = CYAN;
+    switch (OtaWifi::savedResult(OtaWifi::savedUse())) {
+        case OtaWifi::SavedResult::JOINED:       ink = GREEN; break;
+        case OtaWifi::SavedResult::BAD_PASSWORD: ink = RED;   break;
+        case OtaWifi::SavedResult::NOT_FOUND:    ink = AMBER; break;
+        default: break;
     }
-    if (OtaWifi::savedTestState() == OtaWifi::SavedTest::CONNECTING) ink = VAPOR_YELLOW;
-    // Three neon signal arcs and a dot, small enough for the 20px chrome.
-    t.drawLine(cx - 9, cy - 3, cx, cy - 8, ink);
-    t.drawLine(cx, cy - 8, cx + 9, cy - 3, ink);
-    t.drawLine(cx - 6, cy, cx, cy - 4, ink);
-    t.drawLine(cx, cy - 4, cx + 6, cy, ink);
-    t.drawLine(cx - 3, cy + 3, cx, cy + 1, ink);
-    t.drawLine(cx, cy + 1, cx + 3, cy + 3, ink);
-    t.fillCircle(cx, cy + 5, 2, ink);
+    t.drawLine(cx - 8, cy - 3, cx, cy - 7, ink);
+    t.drawLine(cx, cy - 7, cx + 8, cy - 3, ink);
+    t.drawLine(cx - 5, cy, cx, cy - 3, ink);
+    t.drawLine(cx, cy - 3, cx + 5, cy, ink);
+    t.fillCircle(cx, cy + 4, 2, ink);
 }
 
 static void drawLockIcon(TFT_eSPI& t, int w, int barH) {
@@ -404,7 +375,6 @@ static void drawLockIcon(TFT_eSPI& t, int w, int barH) {
 bool lockButtonHit(int x, int y, int w) {
     if (!Security::enabled()) return false;
     const int x0 = lockIconX(w);
-    if (y < TITLE_ICON_BAND_H && x < x0) return false; // Wi-Fi badge
     return x >= x0 - (LOCK_HIT_W - LOCK_ICON_W) && x < x0 + LOCK_ICON_W &&
            y >= 0 && y < ROTATE_HIT_H;
 }
@@ -439,26 +409,9 @@ bool lockButtonHit(int x, int y, int w) {
 #define BUBBLE_FONT 2
 #endif
 #if BUBBLE_FONT == 2
-// The font/height are a unit: Squachy's wrap and box calculation reads the
-// same height as the actual face. Default 0/2 stays the historical font 2.
-static int s_bubbleHeight = 16;
-void bubbleFontOn(TFT_eSPI& t) {
-    const int delta = (int)Settings::fontStep(Settings::FontKind::BUBBLES) - 2;
-    const bool pixel = Settings::fontFace(Settings::FontKind::BUBBLES) == 1;
-    if (pixel) {
-        t.setTextFont(1);
-        t.setTextSize((uint8_t)(delta < 0 ? 1 : delta > 0 ? 3 : 2));
-    } else if (delta < 0) {
-        t.setTextFont(1);
-        t.setTextSize(1);
-    } else {
-        t.setTextFont(2);
-        t.setTextSize((uint8_t)(delta > 0 ? 2 : 1));
-    }
-    s_bubbleHeight = t.fontHeight();
-}
-void bubbleFontOff(TFT_eSPI& t) { t.setTextFont(1); t.setTextSize(1); }
-int  bubbleTextH()  { return s_bubbleHeight; }
+void bubbleFontOn(TFT_eSPI& t)  { t.setTextFont(2); }
+void bubbleFontOff(TFT_eSPI& t) { t.setTextFont(1); }
+int  bubbleTextH()  { return 16; }
 int  bubbleAscent() { return 0; }
 #else
 static int s_bubAb = -1, s_bubBb = 0;
@@ -479,12 +432,31 @@ int  bubbleTextH()  { bubbleMeasure(); return s_bubAb + s_bubBb; }
 int  bubbleAscent() { bubbleMeasure(); return s_bubAb; }
 #endif
 
-void drawListHeading(TFT_eSPI& t, const char* text, uint16_t color) {
-    t.setTextSize(1);
-    t.setTextColor(color, BG);
-    t.setCursor(8, LIST_TOP + (LIST_HEADING_H - t.fontHeight()) / 2);
-    t.print(text);
+// On the large panels the size-2 heading sits low in a taller band, clear of
+// the corner icons above it (TITLE_ICON_BAND_H), which a centred one touched.
+int listHeadingH() { return large() ? 20 : 14; }
+
+int listHeadingY(TFT_eSPI& t) {
+    return large() ? TITLE_ICON_BAND_H + (16 - t.fontHeight()) / 2
+                   : LIST_TOP + (listHeadingH() - t.fontHeight()) / 2;
 }
+
+void drawListHeading(TFT_eSPI& t, const char* text, uint16_t color) {
+    t.setTextSize(large() && fontDelta(Settings::FontKind::TEXT) >= 0 ? 2 : 1);
+    t.setTextColor(color, BG);
+    t.setCursor(8, listHeadingY(t));
+    t.print(text);
+    t.setTextSize(1);
+}
+
+void bodyFontOn(TFT_eSPI& t) {
+    t.setTextFont(large() && fontDelta(Settings::FontKind::TEXT) >= 0 ? 2 : 1);
+    t.setTextSize(1);
+}
+void bodyFontOff(TFT_eSPI& t) { t.setTextFont(1); }
+int bodyY(int px)              { return large() ? px * 19 / 12 : px; }
+int dialogBtnH(int base)       { return large() ? base + 8 : base; }
+uint8_t upSize(uint8_t base)   { return large() && fontDelta(Settings::FontKind::TEXT) >= 0 ? base + 1 : base; }
 
 void drawListRowPanel(TFT_eSPI& t, int w, int y, int hgt) {
     // Four rows of backdrop between tiles, not two, so they read as tiles
@@ -496,7 +468,14 @@ void drawListRowPanel(TFT_eSPI& t, int w, int y, int hgt) {
     t.drawRect(x0, y + 1, ww, hh, PURPLE);
 }
 
-int pinnedBackH(int panelW) { return panelW >= 400 ? 36 : PINNED_BACK_H; }
+static bool s_compact = false;
+void setCompact(bool on) { s_compact = on; }
+bool compact()           { return s_compact; }
+static bool s_large = false;
+void setLarge(bool on)   { s_large = on; }
+bool large()             { return s_large; }
+int  listRowPad()        { return s_compact ? 5 : 10; }
+int pinnedBackH(int panelW) { return s_compact ? 18 : (panelW >= 400 ? 36 : PINNED_BACK_H); }
 
 void drawPinnedBack(TFT_eSPI& t, const char* label) {
     const int w = t.width(), h = pinnedBackH(w), y = t.height() - h;
@@ -507,7 +486,11 @@ void drawPinnedBack(TFT_eSPI& t, const char* label) {
     // setWindow(), which does not apply the viewport datum, so on the 3.5"'s
     // second band it lands outside the buffer and draws nothing at all. A
     // strip with no label on it. Shared helpers say what they want.
-    drawButtonLabel(t,0,y,w,h,label,CYAN,BG);
+    t.setTextFont(1);
+    t.setTextSize(s_compact ? 1 : uiMenuTextSize(t));
+    t.setTextColor(CYAN, BG);
+    t.setCursor((w - t.textWidth(label)) / 2, y + (h - t.fontHeight()) / 2);
+    t.print(label);
 }
 
 bool pinnedBackHit(int x, int y, int screenW, int screenH) {
@@ -543,275 +526,297 @@ void drawTitleBar(TFT_eSPI& t, const char* title) {
     // was there last frame and is not now leaves nothing behind -- no erase
     // needed, unlike the rotate icon above, which predates that repaint.
     if (Security::enabled()) drawLockIcon(t, w, ICON_BOX_H);
-    if (Settings::showWifiIcon()) drawWifiIcon(t, w, ICON_BOX_H);
-    if (Settings::showSdIcon()) drawSdIcon(t, w, ICON_BOX_H);
-    drawGpsIcon(t, w, ICON_BOX_H);
+    if (wifiIconShown()) drawWifiIcon(t, w, ICON_BOX_H);
+    if (sdIconShown())   drawSdIcon(t, w, ICON_BOX_H);
 }
 
 uint8_t uiTextSize(TFT_eSPI& t, uint8_t base) {
-    // Apply TEXT where the caller already opted into scalable body type.
-    // Fixed-height diagnostic rows and info panels measure their own text.
-    const int size = (int)base + fontDelta(Settings::FontKind::TEXT);
-    const int safe = size < 1 ? 1 : size > 3 ? 3 : size;
-    return (uint8_t)safe;
+    // The large panels in portrait too: 320 wide, but on 3.5" glass.
+    return (base == 1 && (t.width() >= 400 || large())) ? 2 : base;
 }
 
+uint8_t uiMenuTextSize(TFT_eSPI& t) {
+    if (t.height() < 200) s_compact = true;
+    const int s = (t.width() >= 400 ? 3 : 2) + fontDelta(Settings::FontKind::MENUS);
+    return (uint8_t)(s < 1 ? 1 : s > 4 ? 4 : s);
+}
+
+// ---- FONTS ------------------------------------------------------------------
+#ifdef LOAD_FONT4
+static const int PET_FACES_N = 4;   // the pets' ladder, below
+#else
+static const int PET_FACES_N = 3;
+#endif
+// See theme.h. A stored step is -2..+2 around the size each board was built
+// with; every consumer clamps it to the sizes it actually has. A stored face
+// is 0 (as built), 1 PIXEL (the 6x8 system font) or 2 SMOOTH (font 2).
 int8_t fontDelta(Settings::FontKind k) {
-    const int v = (int)Settings::fontStep(k) - 2;
-    return (int8_t)(v < -2 ? -2 : v > 2 ? 2 : v);
+    int s = (int)Settings::fontStep(k) - 2;
+    return (int8_t)(s < -2 ? -2 : s > 2 ? 2 : s);
 }
-
 void fontRange(TFT_eSPI& t, Settings::FontKind k, int8_t& lo, int8_t& hi) {
     using Settings::FontKind;
     switch (k) {
-        case FontKind::MENUS:
-            lo = (int8_t)(t.width() >= 400 ? -2 : -1);
-            hi = (int8_t)(t.height() < 200 ? 0 : 1);
-            return;
-        case FontKind::TEXT:
-            lo = (int8_t)(t.width() >= 400 ? -1 : 0); hi = 0; return;
-        case FontKind::BUTTONS:
-            lo = 0; hi = 2; return; // actual labels must fit their boxes
-        case FontKind::BUBBLES:
-            lo = -1; hi = 1; return; // wrapText + bubbleTextH provide layout
-        case FontKind::PETS:
-            lo = 0; hi = 1; return;
-        case FontKind::XP_TILES:
-            lo = 0; hi = 0; return; // XP counter UI backport is separate
-        default:
-            lo = hi = 0; return;
+        case FontKind::MENUS: {
+            // The system font at sizes 1 to 4, around the 2 or 3 rows are.
+            const int base = t.width() >= 400 ? 3 : 2;
+            lo = (int8_t)(1 - base);
+            hi = (int8_t)(s_compact ? 0 : 4 - base);
+            break;
+        }
+        // Down to the 2.8in's sizes on the large panels, and never up: the
+        // screens place their lines for the size they were built with.
+        case FontKind::TEXT:     lo = s_large ? -1 : 0; hi = 0; break;
+        // Labels are measured against their boxes, so up is always safe to
+        // ask for; down only where they were stepped up to begin with.
+        case FontKind::BUTTONS:  lo = s_large ? -1 : 0; hi = 2; break;
+        // His bubble: four rungs (see speechApply()).
+        case FontKind::BUBBLES:  lo = (int8_t)(s_large ? -2 : -1); hi = (int8_t)(s_compact ? 0 : s_large ? 1 : 2); break;
+        // The XP tiles come in two sizes, 1x and 2x; a compact screen draws
+        // its own mini tiles and has neither.
+        case FontKind::XP_TILES: lo = (int8_t)(s_large && !s_compact ? -1 : 0); hi = (int8_t)(s_large || s_compact ? 0 : 1); break;
+        // The pets' balloons: the 6x8 font, font 2, (font 4,) font 2 doubled.
+        case FontKind::PETS:     lo = (int8_t)(s_large ? -1 : 0); hi = (int8_t)(s_compact ? 0 : PET_FACES_N - 1 - (s_large ? 1 : 0)); break;
+        default:                 lo = hi = 0; break;
     }
 }
-
+const char* fontStepName(int8_t step) {
+    static const char* const N[5] = { "TINY", "SMALLER", "NORMAL", "BIGGER", "HUGE" };
+    return N[(step < -2 ? -2 : step > 2 ? 2 : step) + 2];
+}
 void setFontDelta(TFT_eSPI& t, Settings::FontKind k, int step) {
-    int8_t lo = 0, hi = 0;
+    int8_t lo, hi;
     fontRange(t, k, lo, hi);
     if (step < lo) step = lo;
     if (step > hi) step = hi;
     Settings::setFontStep(k, (uint8_t)(step + 2));
 }
-
-const char* fontStepName(int8_t s) {
-    static const char* const names[5] = {"TINY", "SMALLER", "NORMAL", "BIGGER", "HUGE"};
-    if (s < -2) s = -2;
-    if (s > 2) s = 2;
-    return names[s + 2];
-}
-
 bool fontHasFace(Settings::FontKind k) {
-    return k == Settings::FontKind::MENUS ||
-           k == Settings::FontKind::BUTTONS ||
-           k == Settings::FontKind::BUBBLES ||
-           k == Settings::FontKind::PETS;
+    return k == Settings::FontKind::MENUS || k == Settings::FontKind::BUTTONS ||
+           k == Settings::FontKind::BUBBLES || k == Settings::FontKind::PETS;
 }
 bool fontSmooth(Settings::FontKind k) {
-    const uint8_t face = Settings::fontFace(k);
-    if (face == 1) return false;
-    if (face == 2) return true;
-    return k == Settings::FontKind::BUBBLES;
+    const uint8_t f = fontHasFace(k) ? Settings::fontFace(k) : 0;
+    if (f == 1) return false;
+    if (f == 2) return true;
+    // As built: menus in the system font, buttons in font 2 on the large
+    // panels; his bubble and the pets' balloons in font 2 from the rung that
+    // has it (the 6x8 font below that).
+    if (k == Settings::FontKind::BUBBLES) return (s_large ? 2 : 1) + fontDelta(k) >= 1;
+    if (k == Settings::FontKind::PETS)    return (s_large ? 1 : 0) + fontDelta(k) >= 1;
+    return k == Settings::FontKind::BUTTONS && s_large;
 }
 void toggleFontFace(Settings::FontKind k) {
-    if (fontHasFace(k))
-        Settings::setFontFace(k, fontSmooth(k) ? 1 : 2);
+    if (fontHasFace(k)) Settings::setFontFace(k, fontSmooth(k) ? 1 : 2);
 }
-uint8_t uiMenuTextSize(TFT_eSPI& t) {
-    int size = (t.width() >= 400 ? 3 : 2) + fontDelta(Settings::FontKind::MENUS);
-    if (size < 1) size = 1;
-    if (size > 4) size = 4;
-    return (uint8_t)size;
+int xpTileScale() {
+    const int k = (s_large ? 2 : 1) + fontDelta(Settings::FontKind::XP_TILES);
+    return k < 1 ? 1 : k > 2 ? 2 : k;
+}
+
+// How tall a face is: the system font 8 rows a size, font 2 16, font 4 26.
+static int faceH(uint8_t font, uint8_t size) { return (font == 4 ? 26 : font == 2 ? 16 : 8) * size; }
+
+// The face menuFontOn() last set, for menuFontSmaller() to step down from.
+// Asked for as the system font at a size; a menu set to SMOOTH gets the
+// smooth face nearest below it -- font 2 (16 rows), font 4 (26) on the boards
+// that carry it, font 2 doubled (32) -- and one set to PIXEL gets the system
+// font where it would have had font 2.
+static uint8_t s_menuFont = 1, s_menuSize = 1;
+static void menuFace(TFT_eSPI& t, uint8_t font, uint8_t size) {
+    const uint8_t face = Settings::fontFace(Settings::FontKind::MENUS);
+    if (face == 2 && font == 1) {
+#ifdef LOAD_FONT4
+        if (size == 3) { font = 4; size = 1; }
+        else
+#endif
+        { font = 2; size = size >= 4 ? 2 : 1; }
+    }
+    else if (face == 1 && font == 2) { font = 1; size = (uint8_t)(size * 2); }
+    s_menuFont = font; s_menuSize = size;
+    t.setTextFont(font);
+    t.setTextSize(size);
+}
+void menuFontSized(TFT_eSPI& t, int size) { menuFace(t, 1, (uint8_t)(size < 1 ? 1 : size > 4 ? 4 : size)); }
+void menuFontOn(TFT_eSPI& t, bool narrow) {
+    if (!narrow) {
+        menuFontSized(t, uiMenuTextSize(t));
+        return;
+    }
+    // A narrow row's face was the body font -- font 2 on the large panels,
+    // the system font elsewhere -- and that, not TEXT, is what MENUS moves:
+    // down to the system font, up through its sizes 2 and 3.
+    const int8_t s = fontDelta(Settings::FontKind::MENUS);
+    if (s < 0)        menuFace(t, 1, 1);
+    else if (s > 0)   menuFace(t, 1, (uint8_t)(1 + s));
+    else              menuFace(t, s_large ? 2 : 1, 1);
+}
+void subListTextSize(TFT_eSPI& t, bool compact, const char* label, const char* value, int w) {
+    const int base = compact ? 1 : 2;
+    int ts = base + fontDelta(Settings::FontKind::MENUS);
+    if (ts < 1) ts = 1;
+    if (ts > 4) ts = 4;
+    menuFontSized(t, ts);
+    while (ts > base && t.textWidth(label) + (value ? t.textWidth(value) + 8 : 0) > w - 26) menuFontSized(t, --ts);
+}
+bool menuFontSmaller(TFT_eSPI& t) {
+    if (s_menuFont == 4) { s_menuFont = 2; t.setTextFont(2); return true; }
+    if (s_menuSize > 1)  { s_menuSize--; t.setTextSize(s_menuSize); return true; }
+    if (s_menuFont == 2) { s_menuFont = 1; t.setTextFont(1); return true; }
+    return false;
+}
+
+// His bubble, a rung at a time. In font 2 (SMOOTH, as built): the 6x8 font,
+// font 2, font 2 doubled, font 2 tripled -- the 2.8in boards speak on the
+// second rung and the large panels on the third. In PIXEL: the system font
+// at 1, 2, 3, 4. BUBBLES moves the rung. speechFontOn() picks it and the
+// rest answer for the rung it picked, so a caller that steps down with
+// speechFontSmaller() gets measurements that match.
+static int  s_speechLvl = 1, s_speechBase = 1;
+static bool s_speechPixel = false;
+static void speechApply(TFT_eSPI& t) {
+    if (s_speechPixel)    { t.setTextFont(1); t.setTextSize((uint8_t)(s_speechLvl + 1)); return; }
+    if (s_speechLvl == 0) { t.setTextFont(1); t.setTextSize(1); return; }
+    bubbleFontOn(t);
+    t.setTextSize(s_speechLvl);
+}
+void speechFontOn(TFT_eSPI& t, bool small) {
+    s_speechBase  = small ? 1 : (s_large ? 2 : 1);
+    s_speechPixel = !small && Settings::fontFace(Settings::FontKind::BUBBLES) == 1;
+    int lvl = small ? 1 : s_speechBase + fontDelta(Settings::FontKind::BUBBLES);
+    s_speechLvl = lvl < 0 ? 0 : lvl > 3 ? 3 : lvl;
+    speechApply(t);
+}
+bool speechAboveNormal()        { return s_speechLvl > s_speechBase; }
+void speechFontSmaller(TFT_eSPI& t) { if (s_speechLvl > 0) { s_speechLvl--; speechApply(t); } }
+int speechScale()  { return s_speechPixel ? s_speechLvl + 1 : (s_speechLvl == 0 ? 1 : s_speechLvl); }
+int speechTextH()  { return (s_speechPixel || s_speechLvl == 0) ? 8 : bubbleTextH(); }
+int speechAscent() { return (s_speechPixel || s_speechLvl == 0) ? 0 : bubbleAscent(); }
+
+// A button label's faces, smallest first: the system font, font 2 (as tall
+// as size 2, about as narrow as size 1), then the system font at 2, 3, 4.
+// BUTTONS moves a label along this from the face it would have had, and the
+// label takes the biggest face at or below that which its box can hold. Set
+// to PIXEL or SMOOTH, it moves along that face's own sizes instead.
+struct LabelFace { uint8_t font, size; };
+static const LabelFace LABEL_FACES[]  = { {1, 1}, {2, 1}, {1, 2}, {1, 3}, {1, 4} };
+static const LabelFace PIXEL_FACES[]  = { {1, 1}, {1, 2}, {1, 3}, {1, 4} };
+#ifdef LOAD_FONT4
+static const LabelFace SMOOTH_FACES[] = { {2, 1}, {4, 1}, {2, 2}, {2, 3} };
+#else
+static const LabelFace SMOOTH_FACES[] = { {2, 1}, {2, 2}, {2, 3} };
+#endif
+static const int SMOOTH_N = sizeof(SMOOTH_FACES) / sizeof(SMOOTH_FACES[0]);
+// The pets' balloons, smallest first. As built: the 6x8 font on the small
+// panels, font 2 (bold) on the large ones; PETS moves along this, and a
+// PIXEL or SMOOTH pick along that face's own sizes.
+#ifdef LOAD_FONT4
+static const LabelFace PET_FACES[] = { {1, 1}, {2, 1}, {4, 1}, {2, 2} };
+#else
+static const LabelFace PET_FACES[] = { {1, 1}, {2, 1}, {2, 2} };
+#endif
+static const LabelFace PET_PIXEL[] = { {1, 1}, {1, 2}, {1, 3} };
+static uint8_t s_petFont = 1, s_petSize = 1;
+static void petFace(TFT_eSPI& t, uint8_t font, uint8_t size) {
+    s_petFont = font; s_petSize = size;
+    t.setTextFont(font);
+    t.setTextSize(size);
 }
 void petFontOn(TFT_eSPI& t) {
-    const bool smooth = fontSmooth(Settings::FontKind::PETS);
-    const int delta = fontDelta(Settings::FontKind::PETS);
-    t.setTextFont(smooth ? 2 : 1);
-    t.setTextSize((uint8_t)(smooth ? 1 : (delta > 0 ? 2 : 1)));
+    const uint8_t face = Settings::fontFace(Settings::FontKind::PETS);
+    const LabelFace* L = face == 1 ? PET_PIXEL : face == 2 ? PET_FACES + 1 : PET_FACES;
+    const int n = face == 1 ? 3 : face == 2 ? PET_FACES_N - 1 : PET_FACES_N;
+    // The rung the board was built with, on this ladder.
+    const int native = face == 2 ? 0 : (s_large ? 1 : 0);
+    int lvl = native + fontDelta(Settings::FontKind::PETS);
+    if (lvl < 0) lvl = 0;
+    if (lvl >= n) lvl = n - 1;
+    petFace(t, L[lvl].font, L[lvl].size);
 }
-void petFontOff(TFT_eSPI& t) {
-    t.setTextFont(1); t.setTextSize(1);
+bool petFontSmaller(TFT_eSPI& t) {
+    if (s_petFont == 4) { petFace(t, 2, 1); return true; }
+    if (s_petSize > 1)  { petFace(t, s_petFont, s_petSize - 1); return true; }
+    if (s_petFont == 2) { petFace(t, 1, 1); return true; }
+    return false;
 }
-int xpTileScale() { return (int)Settings::fontStep(Settings::FontKind::XP_TILES); }
 
-// Shared by ordinary buttons, keyboard keys, alert actions and XP tabs.
-// Every caller supplies the SAME actual label and its pixel rectangle.
-// Large settings fall back safely; font 1 at 1x is the smallest built-in glyph.
-void selectCategoryFont(TFT_eSPI& t, Settings::FontKind kind, const char* label,
-                        int maxW, int maxH, uint8_t baseSize, uint8_t baseFont) {
-    const int delta = fontDelta(kind);
-    const uint8_t face = Settings::fontFace(kind);
-    const uint8_t wantedFont = face == 2 ? 2 : face == 1 ? 1 : baseFont;
-    int wantedSize = (wantedFont == 2 ? 1 : (int)baseSize) + delta;
-    if (wantedSize < 1) wantedSize = 1;
-    if (wantedSize > 4) wantedSize = 4;
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        const uint8_t font = attempt == 0 ? wantedFont : 1;
-        const int size = attempt == 0 ? wantedSize : ((int)baseSize + delta > 4 ? 4 : (int)baseSize + delta);
-        t.setTextFont(font);
-        for (int scale = size < 1 ? 1 : size; scale >= 1; --scale) {
-            t.setTextSize((uint8_t)scale);
-            if ((!label || !*label ||
-                 (t.textWidth(label) <= maxW && t.fontHeight() <= maxH))) return;
+// Moves from (font, size) by the BUTTONS step to the biggest face that fits
+// maxW x maxH, and leaves it set. Nothing smaller than the ladder's first.
+static void labelFaceStep(TFT_eSPI& t, const char* label, uint8_t& font, uint8_t& size, int maxW, int maxH) {
+    const int8_t step = fontDelta(Settings::FontKind::BUTTONS);
+    const uint8_t face = Settings::fontFace(Settings::FontKind::BUTTONS);
+    if (step == 0 && face == 0) return;
+    const LabelFace* L = face == 1 ? PIXEL_FACES : face == 2 ? SMOOTH_FACES : LABEL_FACES;
+    const int n = face == 1 ? 4 : face == 2 ? SMOOTH_N : 5;
+    // Where the face it would have had sits on this ladder: the tallest
+    // rung no taller than it (the first, if all are).
+    const int h0 = faceH(font, size);
+    int at = 0;
+    for (int i = 0; i < n; i++) {
+        const int hi = faceH(L[i].font, L[i].size);
+        if (hi < h0 || (hi == h0 && (face != 0 || (L[i].font == font && L[i].size == size)))) at = i;
+    }
+    int target = at + step;
+    if (target < 0) target = 0;
+    if (target >= n) target = n - 1;
+    // The biggest that fits; when not even the ladder's first does (a box
+    // sized for the 6x8 font, set to SMOOTH), the face it would have had.
+    for (int i = target; i >= 0; i--) {
+        t.setTextFont(L[i].font);
+        t.setTextSize(L[i].size);
+        if (t.textWidth(label) <= maxW && t.fontHeight() <= maxH) {
+            font = L[i].font; size = L[i].size;
+            break;
         }
     }
-    t.setTextFont(1);
-    t.setTextSize(1);
+    t.setTextFont(font);
+    t.setTextSize(size);
 }
 
-// Separate XP/Desk message-card typography from Squachy's BUBBLES setting.
-// Default face/step 0/2 preserves the original 16px proportional message.
-static int s_xpTextH = 16;
-void xpTileFontOn(TFT_eSPI& t) {
-    const int delta = fontDelta(Settings::FontKind::XP_TILES);
-    const uint8_t face = Settings::fontFace(Settings::FontKind::XP_TILES);
-    // Five default steps: tiny pixel, standard pixel, original smooth,
-    // large pixel, extra-large smooth. All use the same measured box height.
-    if (face == 1) {
-        t.setTextFont(1);
-        t.setTextSize((uint8_t)(delta <= -2 ? 1 : delta < 0 ? 2 :
-                               delta == 0 ? 2 : delta == 1 ? 3 : 4));
-    } else if (face == 2) {
-        t.setTextFont(2); t.setTextSize((uint8_t)(delta > 0 ? 2 : 1));
-    } else if (delta == -2) {
-        t.setTextFont(1); t.setTextSize(1);
-    } else if (delta == -1) {
-        t.setTextFont(1); t.setTextSize(2);
-    } else if (delta == 1) {
-        t.setTextFont(1); t.setTextSize(3);
-    } else {
-        t.setTextFont(2); t.setTextSize((uint8_t)(delta > 1 ? 2 : 1));
+#if defined(CARDPUTER_ADV)
+static const uint8_t HOT_MAX = 32;
+static HotButton s_hot[HOT_MAX];
+static uint8_t   s_hotN = 0;
+static uint32_t  s_hotSeq = 0;
+
+void hotButton(int x, int y, int w, int h, const char* label) {
+    if (!label) return;
+    char c = 0;
+    for (const char* p = label; *p; p++) {
+        const char u = (*p >= 'a' && *p <= 'z') ? (char)(*p - 32) : *p;
+        if (u >= 'A' && u <= 'Z') { c = (char)(u + 32); break; }
     }
-    s_xpTextH = t.fontHeight();
-}
-void xpTileFontOff(TFT_eSPI& t) { t.setTextFont(1); t.setTextSize(1); }
-int xpTileTextH() { return s_xpTextH; }
-int xpTileAscent() { return 0; }
-
-// A compact 5x7 bitmap for uppercase action text. No dynamic sprites or
-// heap allocations: both CYDs render into their existing frame buffers.
-static const uint8_t kButtonCaps[26][5] = {
-    {0x7e,0x11,0x11,0x11,0x7e}, {0x7f,0x49,0x49,0x49,0x36},
-    {0x3e,0x41,0x41,0x41,0x22}, {0x7f,0x41,0x41,0x22,0x1c},
-    {0x7f,0x49,0x49,0x49,0x41}, {0x7f,0x09,0x09,0x09,0x01},
-    {0x3e,0x41,0x49,0x49,0x7a}, {0x7f,0x08,0x08,0x08,0x7f},
-    {0x00,0x41,0x7f,0x41,0x00}, {0x20,0x40,0x41,0x3f,0x01},
-    {0x7f,0x08,0x14,0x22,0x41}, {0x7f,0x40,0x40,0x40,0x40},
-    {0x7f,0x02,0x0c,0x02,0x7f}, {0x7f,0x04,0x08,0x10,0x7f},
-    {0x3e,0x41,0x41,0x41,0x3e}, {0x7f,0x09,0x09,0x09,0x06},
-    {0x3e,0x41,0x51,0x21,0x5e}, {0x7f,0x09,0x19,0x29,0x46},
-    {0x46,0x49,0x49,0x49,0x31}, {0x01,0x01,0x7f,0x01,0x01},
-    {0x3f,0x40,0x40,0x40,0x3f}, {0x1f,0x20,0x40,0x20,0x1f},
-    {0x3f,0x40,0x38,0x40,0x3f}, {0x63,0x14,0x08,0x14,0x63},
-    {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43}
-};
-static const uint8_t kButtonDigits[10][5] = {
-    {0x3e,0x51,0x49,0x45,0x3e}, {0x00,0x42,0x7f,0x40,0x00},
-    {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4b,0x31},
-    {0x18,0x14,0x12,0x7f,0x10}, {0x27,0x45,0x45,0x45,0x39},
-    {0x3c,0x4a,0x49,0x49,0x30}, {0x01,0x71,0x09,0x05,0x03},
-    {0x36,0x49,0x49,0x49,0x36}, {0x06,0x49,0x49,0x29,0x1e}
-};
-static bool buttonGlyph(char c, uint8_t out[5]) {
-    const uint8_t* glyph = nullptr;
-    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-    if (c >= 'A' && c <= 'Z') glyph = kButtonCaps[c-'A'];
-    else if (c >= '0' && c <= '9') glyph = kButtonDigits[c-'0'];
-    else {
-        static const char symbols[] = " []<>-+/:.!?*_|=";
-        static const uint8_t symbolGlyphs[][5] = {
-            {0,0,0,0,0}, {0,0x7f,0x41,0x41,0}, {0,0x41,0x41,0x7f,0},
-            {0x08,0x14,0x22,0x41,0}, {0,0x41,0x22,0x14,0x08},
-            {0x08,0x08,0x08,0x08,0x08}, {0x08,0x08,0x3e,0x08,0x08},
-            {0x20,0x10,0x08,0x04,0x02}, {0,0x36,0x36,0,0},
-            {0,0x60,0x60,0,0}, {0,0,0x5f,0,0},
-            {0x02,0x01,0x51,0x09,0x06}, {0x14,0x08,0x3e,0x08,0x14},
-            {0x40,0x40,0x40,0x40,0x40}, {0,0,0x7f,0,0},
-            {0x14,0x14,0x14,0x14,0x14}
-        };
-        for (uint8_t i=0; i<sizeof(symbols)-1; ++i)
-            if (symbols[i]==c) { glyph=symbolGlyphs[i]; break; }
-    }
-    if (!glyph) return false;
-    for (int i=0; i<5; ++i) out[i]=glyph[i];
-    return true;
-}
-static bool buttonGlyphsSupported(const char* label) {
-    uint8_t glyph[5];
-    for (const char* p=label; p && *p; ++p)
-        if (!buttonGlyph(*p,glyph)) return false;
-    return true;
-}
-
-// Supports the five physical heights 8,11,14,18,22px and all font faces.
-// Short words are not resized according to their neighbours' length.
-// The compact bar grows as the step increases; fixed legacy buttons may
-// still clamp when the actual rectangle cannot hold the chosen height.
-static bool drawFiveStepButtonText(TFT_eSPI& t, int x, int y, int w, int h,
-                                   const char* label, uint16_t ink,
-                                   uint16_t background, uint8_t requested) {
-    if (!label || !*label) return true;
-    if (!buttonGlyphsSupported(label)) return false;
-    const int fit=ButtonFont::bestStep(label, w-6, h-4, requested);
-    if (fit < 0) return false;
-    const int glyphH=ButtonFont::height((uint8_t)fit);
-    const int adv=ButtonFont::advance((uint8_t)fit), glyphW=adv-1;
-    const int startX=x+(w-ButtonFont::width(label,(uint8_t)fit))/2;
-    const int startY=y+(h-glyphH)/2;
-    const bool soft=Settings::fontFace(Settings::FontKind::BUTTONS)==2;
-    const uint16_t fringe=soft?blend(ink,background,150):ink;
-    int cursorX=startX;
-    for (const char* p=label; *p; ++p,cursorX+=adv) {
-        uint8_t cols[5]; buttonGlyph(*p, cols);
-        for (int sy=0; sy<7; ++sy) {
-            const int py0=startY+sy*glyphH/7;
-            const int py1=startY+(sy+1)*glyphH/7;
-            if (py1<=py0) continue;
-            for (int sx=0; sx<5;) {
-                if (!(cols[sx] & (1u<<sy))) { ++sx; continue; }
-                const int first=sx;
-                while(sx<5 && (cols[sx] & (1u<<sy))) ++sx;
-                const int px0=cursorX+first*glyphW/5;
-                const int px1=cursorX+sx*glyphW/5;
-                if (px1<=px0) continue;
-                if(soft) t.fillRect(px0+1,py0+1,px1-px0,py1-py0,fringe);
-                t.fillRect(px0,py0,px1-px0,py1-py0,ink);
-            }
+    uint8_t slot = HOT_MAX;
+    for (uint8_t i = 0; i < s_hotN; i++)
+        if (s_hot[i].x == x && s_hot[i].y == y && s_hot[i].w == w && s_hot[i].h == h) { slot = i; break; }
+    if (slot == HOT_MAX) {
+        if (s_hotN < HOT_MAX) slot = s_hotN++;
+        else {
+            slot = 0;
+            for (uint8_t i = 1; i < HOT_MAX; i++) if (s_hot[i].seq < s_hot[slot].seq) slot = i;
         }
     }
-    return true;
+    s_hot[slot] = { (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h, c, ++s_hotSeq, millis() };
 }
 
-// One real five-step renderer for both standard buttons and custom-drawn
-// labels, including keyboard keys, notification controls and WATCH pills.
-// The same measured bounds govern drawing, so no caller has a private
-// two-size clamp. Tiny fixed boxes may safely fall back when necessary.
-int buttonLabelWidth(TFT_eSPI& t, const char* label, int w, int h) {
-    if (!label || !*label) return 0;
-    if (buttonGlyphsSupported(label)) {
-        const int fit=ButtonFont::bestStep(label,w-6,h-4,
-                                Settings::fontStep(Settings::FontKind::BUTTONS));
-        if (fit>=0) return ButtonFont::width(label,(uint8_t)fit);
-    }
-    selectCategoryFont(t,Settings::FontKind::BUTTONS,label,w-6,h-4,1);
-    const int tw=t.textWidth(label);
-    t.setTextFont(1); t.setTextSize(1);
-    return tw;
+uint8_t hotButtons(const HotButton** out) {
+    const uint32_t now = millis();
+    uint8_t k = 0;
+    for (uint8_t i = 0; i < s_hotN; i++)
+        if (now - s_hot[i].at <= 400) s_hot[k++] = s_hot[i];
+    s_hotN = k;
+    *out = s_hot;
+    return s_hotN;
 }
-void drawButtonLabel(TFT_eSPI& t, int x, int y, int w, int h,
-                     const char* label, uint16_t ink, uint16_t background) {
-    if (!label || !*label) return;
-    if (!drawFiveStepButtonText(t,x,y,w,h,label,ink,background,
-                               Settings::fontStep(Settings::FontKind::BUTTONS))) {
-        selectCategoryFont(t,Settings::FontKind::BUTTONS,label,w-6,h-4,1);
-        t.setTextColor(ink,background);
-        t.setTextWrap(false);
-        const int tw=t.textWidth(label), th=t.fontHeight();
-        t.setCursor(x+(w-tw)/2,y+(h-th)/2);
-        t.print(label);
-    }
-    t.setTextFont(1); t.setTextSize(1);
-}
+#else
+void hotButton(int, int, int, int, const char*) {}
+#endif
 
 void drawButton(TFT_eSPI& t, int x, int y, int w, int h,
                 const char* label, bool pressed, uint8_t textSize) {
+#if defined(CARDPUTER_ADV)
+    hotButton(x, y, w, h, label);
+#endif
     uint16_t fill = pressed ? PURPLE : BG;
     uint16_t fg   = pressed ? labelOn(PURPLE) : CYAN;
     t.fillRect(x, y, w, h, fill);
@@ -823,15 +828,38 @@ void drawButton(TFT_eSPI& t, int x, int y, int w, int h,
     // cut off. So the step-up has to earn its place -- measure it, and keep
     // the smaller size if it does not fit. That makes this self-limiting for
     // every button on every screen instead of a list of exceptions.
-    // A button stays in the BUTTONS family even when body TEXT is enlarged.
-    const uint8_t selected=Settings::fontStep(Settings::FontKind::BUTTONS);
-    (void)selected;
-    (void)textSize;
-    drawButtonLabel(t,x,y,w,h,label,fg,fill);
+    uint8_t ts = uiTextSize(t, textSize);
+    if (ts != textSize) {
+        t.setTextSize(ts);
+        if (t.textWidth(label) > w - 6 || t.fontHeight() > h - 2) ts = textSize;
+    }
+    // A large panel's label that cannot take size 2 gets font 2 rather than
+    // the 8-row system font: about as wide, half again as tall.
+    bool body = false;
+    if (ts == 1 && textSize == 1 && large() && h >= 20) {
+        t.setTextFont(2);
+        t.setTextSize(1);
+        body = t.textWidth(label) <= w - 6;
+        if (!body) t.setTextFont(1);
+    }
+    // FONTS > BUTTONS moves that along the label faces, measured against
+    // the box like the step-up above.
+    uint8_t font = body ? 2 : 1;
+    t.setTextSize(ts);
+    labelFaceStep(t, label, font, ts, w - 6, h - 2);
+    t.setTextColor(fg, fill);
+    int tw = t.textWidth(label);
+    int th = t.fontHeight();
+    t.setCursor(x + (w - tw) / 2, y + (h - th) / 2);
+    t.print(label);
+    if (font != 1) t.setTextFont(1);
 }
 
 void drawWin95Button(TFT_eSPI& t, int x, int y, int w, int h,
-                     const char* label, bool sunken) {
+                     const char* label, bool sunken, bool bold) {
+#if defined(CARDPUTER_ADV)
+    hotButton(x, y, w, h, label);
+#endif
     // Face first, inset by the two bevel rings so the edges below draw over
     // nothing they need to keep.
     t.fillRect(x + 2, y + 2, w - 4, h - 4, W95_FACE);
@@ -862,20 +890,73 @@ void drawWin95Button(TFT_eSPI& t, int x, int y, int w, int h,
     // the tell that it is a costume. Centred on the FACE rather than on the
     // whole rect, so the bevel does not pull the text off-centre, then the
     // one-pixel press offset on top.
-    t.setTextFont(1);
+    // On the large panels the label is font 2, which is also nearer the
+    // proportional face Win95 itself used -- where the button is tall and
+    // wide enough for it; a squeezed one keeps the system font.
+    const uint8_t callerFont = t.textfont;
     t.setTextSize(1);
     t.setTextWrap(false);
     t.setTextColor(BLACK, W95_FACE);
-    const int ox=sunken?1:0;
-    drawButtonLabel(t,x+2+ox,y+2+ox,w-4-ox,h-4-ox,label,BLACK,W95_FACE);
+    const bool swapped = large() && h >= 20;
+    uint8_t font = 1, size = 1;
+    if (swapped) {
+        t.setTextFont(2);
+        if (t.textWidth(label) > w - 8) t.setTextFont(1);
+        else font = 2;
+    }
+    // FONTS > BUTTONS moves the face, measured against the button's face.
+    labelFaceStep(t, label, font, size, w - 8, h - 4);
+    const int tw = t.textWidth(label) + (bold ? 1 : 0);
+    const int th = t.fontHeight();
+    const int ox = sunken ? 1 : 0;
+    const int lx = x + 2 + (w - 4 - tw) / 2 + ox, ly = y + 2 + (h - 4 - th) / 2 + ox;
+    // Bold is the same label twice, a pixel apart. Drawn with no background
+    // (the face is already filled) so the second pass does not wipe the
+    // first one's left edge.
+    if (bold) t.setTextColor(BLACK);
+    t.setCursor(lx, ly);
+    t.print(label);
+    if (bold) { t.setCursor(lx + 1, ly); t.print(label); }
+    if (swapped || font != 1 || size != 1) { t.setTextSize(1); t.setTextFont(callerFont); }   // only ever touched here
+}
+
+int drawWin95Window(TFT_eSPI& t, int x, int y, int w, int h, const char* title) {
+    const uint16_t NAVY = 0x0010;          // System Properties' title bar
+    const int TB = 22;
+    t.fillRect(x + 2, y + 2, w - 4, h - 4, W95_FACE);
+    t.drawFastHLine(x, y, w, W95_HILITE);
+    t.drawFastVLine(x, y, h, W95_HILITE);
+    t.drawFastHLine(x, y + h - 1, w, W95_DKSHADOW);
+    t.drawFastVLine(x + w - 1, y, h, W95_DKSHADOW);
+    t.drawFastHLine(x + 1, y + 1, w - 2, W95_LIGHT);
+    t.drawFastVLine(x + 1, y + 1, h - 2, W95_LIGHT);
+    t.drawFastHLine(x + 1, y + h - 2, w - 2, W95_SHADOW);
+    t.drawFastVLine(x + w - 2, y + 1, h - 2, W95_SHADOW);
+    t.fillRect(x + 3, y + 3, w - 6, TB, NAVY);
+    const uint8_t callerFont = t.textfont;
+    t.setTextFont(2);
+    t.setTextSize(1);
+    t.setTextWrap(false);
+    t.setTextColor(WHITE, NAVY);
+    t.setCursor(x + 8, y + 3 + (TB - 16) / 2);
+    t.print(title);
+    t.setTextFont(callerFont);
+    const int cx = x + w - 6 - 18, cy = y + 6;
+    drawWin95Button(t, cx, cy, 18, TB - 6, "", false);
+    t.drawLine(cx + 5, cy + 4, cx + 11, cy + 10, W95_DKSHADOW);
+    t.drawLine(cx + 11, cy + 4, cx + 5, cy + 10, W95_DKSHADOW);
+    t.drawLine(cx + 6, cy + 4, cx + 12, cy + 10, W95_DKSHADOW);
+    t.drawLine(cx + 12, cy + 4, cx + 6, cy + 10, W95_DKSHADOW);
+    return y + 3 + TB + 6;
 }
 
 ButtonBarGeom computeButtonBar(int screenW, int screenH) {
     ButtonBarGeom g;
-    // The footer height and hit-test boundaries grow together with BUTTONS.
-    // Five physical glyph heights, instead of size 3-5 silently reverting
-    // to font 1x because a 20px-high box cannot hold their glyphs.
-    g.h = ButtonFont::barHeight(Settings::fontStep(Settings::FontKind::BUTTONS));
+    // Half of the original 40px (which was sized to comfortably clear
+    // ~9mm finger-touch-target guidance) — explicitly requested smaller
+    // to free up more room above for content. Still tappable, just a
+    // tighter target than the original guidance-driven size.
+    g.h = 20;
     const int margin = 8, gap = 8;
     g.y = screenH - g.h - 6;
     int bw = (screenW - 2 * margin - 2 * gap) / 3;
@@ -888,27 +969,40 @@ ButtonBarGeom computeButtonBar(int screenW, int screenH) {
 
 void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode) {
     ButtonBarGeom g = computeButtonBar(t.width(), t.height());
-    const uint8_t step=Settings::fontStep(Settings::FontKind::BUTTONS);
-    // 240px portrait has 69px-wide slots. At the large font steps the
-    // decorative brackets alone caused SCAN/DESK to fall back while LOG
-    // grew. Switch the THREE labels as a unit, preserving full words.
-    const bool compact=ButtonFont::width("[ SCAN ]",step)>g.w[0]-6;
-    if (mode == ButtonBarMode::SCAN_PICKER) {
-        drawButton(t,g.x[0],g.y,g.w[0],g.h,compact?"BLE":"[ BLE ]",highlighted==ButtonId::SCAN);
-        drawButton(t,g.x[1],g.y,g.w[1],g.h,compact?"WIFI":"[ WIFI ]",highlighted==ButtonId::LOG);
-        drawButton(t,g.x[2],g.y,g.w[2],g.h,compact?"BACK":"[ BACK ]",highlighted==ButtonId::CLR);
+    if (mode == ButtonBarMode::BACK_ONLY) {
+        // Cleared first: panels drawn over this strip leave their buttons
+        // behind otherwise (the stale BACK / GOT IT the fork once shipped).
+        t.fillRect(0, g.y - 4, t.width(), t.height() - (g.y - 4), BG);
+        drawButton(t, g.x[1], g.y, g.w[1], g.h, "[ BACK ]", highlighted == ButtonId::LOG);
         return;
     }
-    drawButton(t,g.x[0],g.y,g.w[0],g.h,compact?"SCAN":"[ SCAN ]",highlighted==ButtonId::SCAN);
-    drawButton(t,g.x[1],g.y,g.w[1],g.h,compact?"LOG":"[ LOG ]",highlighted==ButtonId::LOG);
-    drawButton(t,g.x[2],g.y,g.w[2],g.h,
-               mode==ButtonBarMode::LOG?(compact?"CLR":"[ CLR ]")
-                                       :(compact?"DESK":"[ DESK ]"),highlighted==ButtonId::CLR);
+    if (mode == ButtonBarMode::BACK_CLR) {
+        t.fillRect(0, g.y - 4, t.width(), t.height() - (g.y - 4), BG);
+        drawButton(t, g.x[1], g.y, g.w[1], g.h, "[ BACK ]", highlighted == ButtonId::LOG);
+        drawButton(t, g.x[2], g.y, g.w[2], g.h, "[ CLR ]",  highlighted == ButtonId::CLR);
+        return;
+    }
+    if (mode == ButtonBarMode::SCAN_PICKER) {
+        drawButton(t, g.x[0], g.y, g.w[0], g.h, "[ BLE ]",  highlighted == ButtonId::SCAN);
+        drawButton(t, g.x[1], g.y, g.w[1], g.h, "[ WIFI ]", highlighted == ButtonId::LOG);
+        drawButton(t, g.x[2], g.y, g.w[2], g.h, "[ BACK ]", highlighted == ButtonId::CLR);
+        return;
+    }
+    drawButton(t, g.x[0], g.y, g.w[0], g.h, "[ SCAN ]", highlighted == ButtonId::SCAN);
+    drawButton(t, g.x[1], g.y, g.w[1], g.h, "[ LOG ]",  highlighted == ButtonId::LOG);
+#if defined(STICKS3)
+    // On the StickS3 that slot opens FOB MODE, the keychain screen.
+    drawButton(t, g.x[2], g.y, g.w[2], g.h, mode == ButtonBarMode::LOG ? "[ CLR ]" : "[ FOB ]",
+#else
+    // MODE: the main screen, the desk and TERMINAL MODE in turn (main.cpp).
+    drawButton(t, g.x[2], g.y, g.w[2], g.h, mode == ButtonBarMode::LOG ? "[ CLR ]" : "[ MODE ]",
+#endif
+               highlighted == ButtonId::CLR);
 }
 
 ButtonId hitTestButtonBar(int x, int y, int screenW, int screenH) {
     ButtonBarGeom g = computeButtonBar(screenW, screenH);
-    if (y < g.y || y >= screenH) return ButtonId::NONE;
+    if (y < g.y || y > g.y + g.h) return ButtonId::NONE;
     if (x >= g.x[0] && x <= g.x[0] + g.w[0]) return ButtonId::SCAN;
     if (x >= g.x[1] && x <= g.x[1] + g.w[1]) return ButtonId::LOG;
     if (x >= g.x[2] && x <= g.x[2] + g.w[2]) return ButtonId::CLR;
@@ -922,7 +1016,28 @@ void drawScanline(TFT_eSPI& t, int y, uint16_t color) {
 void drawScrollbar(TFT_eSPI& t, int x, int y, int h,
                    int totalItems, int visibleItems, int scrollOffset) {
     if (totalItems <= visibleItems || visibleItems <= 0) return;
-    t.drawFastVLine(x, y, h, PURPLE);
+#if defined(SQW_SMALL)
+    // Shown while the list moves, then gone: on a 240x135 screen a bar that
+    // never leaves is one more thing in the way. A new list, or the same
+    // list scrolled, brings it back for SB_SHOW_MS and it fades out over
+    // the last SB_FADE_MS.
+    static const uint32_t SB_SHOW_MS = 1200, SB_FADE_MS = 400;
+    static int sbX = -1, sbY = -1, sbH = -1, sbTotal = -1, sbOff = -1;
+    static uint32_t sbAt = 0;
+    const uint32_t nowMs = millis();
+    if (x != sbX || y != sbY || h != sbH || totalItems != sbTotal || scrollOffset != sbOff) {
+        sbX = x; sbY = y; sbH = h; sbTotal = totalItems; sbOff = scrollOffset;
+        sbAt = nowMs;
+    }
+    const uint32_t age = nowMs - sbAt;
+    if (age >= SB_SHOW_MS + SB_FADE_MS) return;
+    const uint16_t fade = age <= SB_SHOW_MS ? 0 : (uint16_t)((age - SB_SHOW_MS) * 256 / SB_FADE_MS);
+    const uint16_t lineCol  = blend(PURPLE, BG, fade);
+    const uint16_t thumbCol = blend(CYAN, BG, fade);
+#else
+    const uint16_t lineCol = PURPLE, thumbCol = CYAN;
+#endif
+    t.drawFastVLine(x, y, h, lineCol);
     int thumbH = h * visibleItems / totalItems;
     if (thumbH < 6) thumbH = 6;
     int maxScroll = totalItems - visibleItems;
@@ -930,241 +1045,13 @@ void drawScrollbar(TFT_eSPI& t, int x, int y, int h,
     if (scrollOffset < 0) scrollOffset = 0;
     int travel = h - thumbH;
     int thumbY = y + (maxScroll > 0 ? (travel * scrollOffset / maxScroll) : 0);
-    t.fillRect(x - 1, thumbY, 3, thumbH, CYAN);
+    t.fillRect(x - 1, thumbY, 3, thumbH, thumbCol);
 }
 
-// The per-type artwork. Positionable, because the ALERT screen now draws it
-// inside a gauge rather than at a fixed anchor near the bottom of the panel.
-//
-// One rule runs through all of it, and it is the one the redesign paid for:
-// nothing is drawn in a value close to the ground. BG is (10,0,15), so
-// anything below roughly (70,70,80) disappears into it -- which is how a set
-// of sunglasses, a raven and a camera dome all came out as holes the first
-// time. A black object at forty pixels is a MID tone with dark accents and a
-// lit edge, the same way film lights a black cat.
-//
-// The two helpers below are what make the five cameras read as a family of
-// related products rather than five unrelated drawings, while staying
-// individually tellable -- which the old art was not: one camera glyph
-// served FLOCK, AXON, ALPR, CAMERA and RING, and one pebble served the three
-// trackers.
-static uint16_t SHELL, SHELL_HI, SHELL_LO, ICO_INK, ICO_GLASS, ICO_LENS, ICO_METAL,
-                ICO_METAL2, ICO_WARN, ICO_LED, ICO_APPLE, ICO_APPLE_HI,
-                ICO_APPLE_LO, ICO_STEM, ICO_LEAF, ICO_SHEEN, ICO_PLASTIC;
-static bool s_icoPalReady = false;
-
-static void icoPalette(TFT_eSPI& t) {
-    if (s_icoPalReady) return;
-    SHELL       = t.color565(104,110,132); SHELL_HI    = t.color565(158,166,192);
-    SHELL_LO    = t.color565(58,62,80);    ICO_INK     = t.color565(26,26,38);
-    ICO_GLASS   = t.color565(36,104,132); ICO_LENS    = t.color565(0,210,220);
-    ICO_METAL   = t.color565(150,150,160); ICO_METAL2  = t.color565(214,214,224);
-    ICO_WARN    = t.color565(255,60,40);   ICO_LED     = t.color565(255,220,60);
-    ICO_APPLE   = t.color565(226,44,40);   ICO_APPLE_HI= t.color565(255,124,98);
-    ICO_APPLE_LO= t.color565(148,20,24);   ICO_STEM    = t.color565(126,84,42);
-    ICO_LEAF    = t.color565(60,192,80);   ICO_SHEEN   = 0xFFFF;
-    ICO_PLASTIC = t.color565(232,228,214);
-    s_icoPalReady = true;
-}
-
-// A housing: mid shell, lit top edge, dark underside. Used by everything
-// that is a box, so they all catch the light from the same direction.
-static void housing(TFT_eSPI& t,int x,int y,int w,int h){
-    t.fillRect(x,y,w,h,SHELL);
-    t.fillRect(x,y,w,(h/6)?h/6:1,SHELL_HI);
-    t.fillRect(x,y+h-((h/8)?h/8:1),w,(h/8)?h/8:1,SHELL_LO);
-}
-// A lens: dark socket, glass, catchlight. Every camera in the set uses it,
-// which is what makes them a family rather than five unrelated drawings.
-static void lens(TFT_eSPI& t,int cx,int cy,int r){
-    t.fillCircle(cx,cy,r,ICO_INK);
-    t.fillCircle(cx,cy,(r*2)/3,ICO_GLASS);
-    t.fillCircle(cx-r/3,cy-r/3,(r/4)?r/4:1,ICO_SHEEN);
-}
-
-void drawTypeIcon(TFT_eSPI& t, DetectionType type, int cx, int cy, int s) {
-    icoPalette(t);
-    const DetectionType tt = type;
-
-    switch (tt) {
-    case DetectionType::FLOCK:
-        t.fillRect(cx-3, cy-s/4, 6, s*5/4, SHELL_LO);                 // pole
-        t.fillRect(cx-3, cy-s/4, 2, s*5/4, SHELL);
-        housing(t, cx-s, cy-s*3/4, s*2, s);
-        lens(t, cx-s/2, cy-s/4, s/3);
-        for(int i=0;i<3;i++) t.fillCircle(cx+s/4+i*s/4, cy-s/4, s/10, ICO_WARN);
-        t.fillRect(cx-s-2, cy-s*3/4-s/3, s*2+4, s/4, ICO_METAL);          // solar
-        t.fillRect(cx-s-2, cy-s*3/4-s/3, s*2+4, s/12, ICO_METAL2);
-        break;
-    case DetectionType::AXON:
-        housing(t, cx-s*2/3, cy-s*3/4, s*4/3, s*3/2);
-        lens(t, cx, cy-s/4, s/2);
-        t.fillRect(cx-s/3, cy+s/3, s*2/3, s/6, ICO_INK);                  // speaker
-        t.fillCircle(cx+s/3, cy+s*2/3, s/8, ICO_WARN);                    // REC
-        t.fillRect(cx-s/2, cy-s*3/4-s/4, s, s/4, ICO_METAL);              // clip
-        t.fillRect(cx-s/2, cy-s*3/4-s/4, s, s/12, ICO_METAL2);
-        break;
-    case DetectionType::META:
-        t.fillRect(cx-s*3/2, cy-s/2, s*3, s/4, SHELL_HI);             // brow
-        t.fillRect(cx-s*3/2, cy-s/2, s*3, s/12, ICO_SHEEN);
-        t.fillRect(cx-s*3/2, cy-s/4, s*5/4, s*5/9, SHELL);
-        t.fillRect(cx+s/4,   cy-s/4, s*5/4, s*5/9, SHELL);
-        t.fillRect(cx-s*3/2+2, cy-s/4+2, s*5/4-4, s*5/9-4, ICO_INK);
-        t.fillRect(cx+s/4+2,   cy-s/4+2, s*5/4-4, s*5/9-4, ICO_INK);
-        t.drawLine(cx-s*5/4, cy+s/6, cx-s*3/4, cy-s/8, SHELL_HI);
-        t.drawLine(cx-s,     cy+s/6, cx-s*2/3, cy,     SHELL_HI);
-        t.drawLine(cx+s/2,   cy+s/6, cx+s,     cy-s/8, SHELL_HI);
-        t.drawLine(cx+s*3/4, cy+s/6, cx+s*13/12, cy,   SHELL_HI);
-        t.fillRect(cx-s/4, cy-s/4, s/2, s/5, SHELL_HI);               // bridge
-        t.fillRect(cx-s*7/4, cy-s/2, s/3, s/5, SHELL);                // temples
-        t.fillRect(cx+s*3/2-2, cy-s/2, s/3, s/5, SHELL);
-        t.fillCircle(cx-s*3/2+s/5, cy, s/7, ICO_WARN);
-        t.fillCircle(cx-s*3/2+s/5, cy, s/14, ICO_LED);
-        break;
-    case DetectionType::SKIMMER:
-        t.fillRect(cx-s/2, cy-s*5/4, s*3/2, s*2/3, ICO_LED);              // card
-        t.fillRect(cx-s/2, cy-s*5/4, s*3/2, s/8, ICO_SHEEN);
-        t.fillRect(cx-s/2, cy-s*5/4+s/3, s*3/2, s/6, ICO_INK);            // magstripe
-        housing(t, cx-s, cy-s/2, s*2, s);
-        t.fillRect(cx-s+4, cy-s/4, s*2-8, s/4, ICO_INK);                  // the slot
-        break;
-    case DetectionType::RAVEN: {
-        // Heavier head, shorter bill, hunched. The wading bird pass 6 drew
-        // came from a long neck and a small head -- a raven is mostly head
-        // and shoulders with the bill buried in the profile, not held out.
-        t.fillTriangle(cx+s/2, cy+s/4, cx+s*7/5, cy+s, cx+s/3, cy+s*4/5, SHELL_LO);
-        t.fillEllipse(cx+s/6, cy+s/4, s*7/10, s*3/5, SHELL);          // body
-        t.fillEllipse(cx+s/6, cy+s/8, s*7/10, s*2/5, SHELL_HI);       // lit back
-        t.fillEllipse(cx+s/4, cy+s/3, s*2/5, s*2/5, SHELL_LO);        // wing
-        t.fillCircle(cx-s/2, cy-s/3, s/2, SHELL);                     // big head
-        t.fillCircle(cx-s/2, cy-s/2, s/3, SHELL_HI);                  // lit crown
-        t.fillTriangle(cx-s*9/10, cy-s*2/5, cx-s*8/5, cy-s/5,
-                       cx-s*9/10, cy,       SHELL_LO);                // short bill
-        t.fillTriangle(cx-s*9/10, cy-s*2/5, cx-s*8/5, cy-s/5,
-                       cx-s*9/10, cy-s/5,   SHELL);                   // lit edge
-        t.fillTriangle(cx-s/2, cy, cx+s/8, cy+s/3, cx-s*3/5, cy+s/3, SHELL_LO); // hackle
-        t.fillCircle(cx-s*3/5, cy-s*2/5, s/8, ICO_SHEEN);
-        t.fillCircle(cx-s*3/5, cy-s*2/5, s/16, ICO_INK);
-        t.fillRect(cx,      cy+s*3/4, 3, s/3, SHELL_LO);
-        t.fillRect(cx+s/3,  cy+s*3/4, 3, s/3, SHELL_LO);
-        break;
-    }
-    case DetectionType::AIRTAG:
-        t.fillCircle(cx-s/3, cy+s/6, s, ICO_APPLE);
-        t.fillCircle(cx+s/3, cy+s/6, s, ICO_APPLE);
-        t.fillRect(cx-s/3, cy-s*2/3, s*2/3, s, ICO_APPLE);
-        t.fillCircle(cx+s/2, cy+s/2, s/2, ICO_APPLE_LO);
-        t.fillCircle(cx-s/2, cy-s/6, s/3, ICO_APPLE_HI);
-        t.fillCircle(cx-s*7/12, cy-s/4, s/8, ICO_SHEEN);
-        t.fillCircle(cx+s*11/12, cy-s/3, s/2, BG);             // bite
-        t.fillCircle(cx+s/2,  cy-s*5/6, s/6, BG);
-        t.fillCircle(cx+s*7/6, cy+s/12, s/6, BG);
-        t.fillRect(cx-2, cy-s-s/3, 4, s/2, ICO_STEM);
-        t.fillTriangle(cx+2, cy-s-s/6, cx+s, cy-s-s/2, cx+s/2, cy-s+2, ICO_LEAF);
-        break;
-    case DetectionType::DRONE:
-        for(int k=0;k<4;k++){
-            const int dx=(k&1)?s:-s, dy=(k&2)?s:-s;
-            t.drawLine(cx,cy,cx+dx,cy+dy,SHELL_LO);
-            t.fillEllipse(cx+dx,cy+dy,s/2,s/6,ICO_METAL2);
-            t.fillCircle(cx+dx,cy+dy,s/8,SHELL);
-        }
-        t.fillEllipse(cx,cy,s*2/3,s/2,SHELL);
-        t.fillEllipse(cx-s/5,cy-s/6,s/4,s/6,SHELL_HI);
-        lens(t,cx,cy+s/3,s/4);
-        break;
-    case DetectionType::ALPR:
-        housing(t, cx-s, cy-s, s*2, s*3/4);
-        lens(t, cx-s/2, cy-s*5/8, s/4);
-        for(int i=0;i<3;i++) t.fillCircle(cx+s/4+i*s/4, cy-s*5/8, s/12, ICO_WARN);
-        t.fillRect(cx-s, cy+s/6, s*2, s*3/4, ICO_PLASTIC);                // the plate
-        t.fillRect(cx-s, cy+s/6, s*2, s/12, ICO_SHEEN);
-        t.drawRect(cx-s, cy+s/6, s*2, s*3/4, ICO_INK);
-        for(int i=0;i<5;i++) t.fillRect(cx-s+5+i*(s*2-10)/5, cy+s/3, 3, s*2/5, ICO_INK);
-        break;
-    case DetectionType::CAMERA: {
-        const int py=cy-s*2/3;
-        t.fillCircle(cx,cy,s,SHELL);
-        t.fillRect(cx-s-1,cy-s-1,s*2+2,(cy-py),BG);            // top half off
-        t.fillCircle(cx-s/2,cy+s/6,s/3,SHELL_HI);                     // glass sheen
-        lens(t,cx+s/5,cy+s/12,s*2/5);
-        t.fillRect(cx-s*5/4,py,s*5/2,s/4,ICO_METAL);                      // ceiling plate
-        t.fillRect(cx-s*5/4,py,s*5/2,s/12,ICO_METAL2);
-        break;
-    }
-    case DetectionType::SAMSUNG_TAG:
-        t.fillEllipse(cx,cy,s*3/4,s,ICO_PLASTIC);
-        t.fillEllipse(cx-s/4,cy-s/3,s/4,s/3,ICO_SHEEN);
-        t.fillCircle(cx,cy-s*2/3,s/5,BG);                      // keyring hole
-        t.fillRect(cx-s/3,cy+s/6,s*2/3,s/4,ICO_GLASS);
-        break;
-    case DetectionType::GOOGLE_TAG:
-        t.fillCircle(cx,cy-s/4,s*3/4,ICO_LEAF);
-        t.fillTriangle(cx-s*5/8,cy+s/8,cx+s*5/8,cy+s/8,cx,cy+s,ICO_LEAF);
-        t.fillCircle(cx-s/4,cy-s/2,s/5,tt == DetectionType::GOOGLE_TAG?ICO_SHEEN:ICO_LEAF);
-        t.fillCircle(cx,cy-s/4,s/3,BG);
-        break;
-    case DetectionType::TILE:
-        t.fillRect(cx-s*3/4,cy-s*3/4,s*3/2,s*3/2,ICO_PLASTIC);
-        t.fillRect(cx-s*3/4,cy-s*3/4,s*3/2,s/6,ICO_SHEEN);
-        t.fillCircle(cx+s/2,cy-s/2,s/5,BG);
-        t.fillRect(cx-s/4,cy-s/8,s/2,s/4,ICO_GLASS);
-        t.drawRect(cx-s*3/4,cy-s*3/4,s*3/2,s*3/2,SHELL_LO);
-        break;
-    case DetectionType::RING:
-        housing(t, cx-s*2/3, cy-s, s*4/3, s*2);
-        lens(t, cx, cy-s/2, s/2);
-        t.fillCircle(cx,cy+s/2,s/2,ICO_INK);
-        t.fillCircle(cx,cy+s/2,s/3,ICO_LENS);
-        t.fillCircle(cx,cy+s/2,s/5,ICO_INK);                              // lit ring
-        break;
-    case DetectionType::DEAUTH:
-        t.fillRect(cx-s/6,cy-s/4,s/3,s*5/4,ICO_METAL);
-        t.fillRect(cx-s/6,cy-s/4,s/8,s*5/4,ICO_METAL2);
-        t.fillTriangle(cx+s/4,cy-s,cx+s*3/4,cy-s/2,cx+s/2,cy-s/4,ICO_METAL); // snapped top
-        for(int i=1;i<=3;i++) t.drawCircle(cx-s/12,cy-s/3,i*s/3,ICO_WARN);
-        t.fillTriangle(cx-s/2,cy-s/2,cx-s/6,cy-s,cx-s/8,cy-s/3,ICO_LED);
-        t.fillTriangle(cx-s/3,cy-s/3,cx,cy-s*3/4,cx+s/12,cy-s/6,ICO_LED);
-        break;
-    case DetectionType::EVILTWIN:
-        // Simplified from the crowded pass 2: one solid box, one hollow
-        // copy, and a single shared nameplate under both.
-        housing(t, cx-s, cy-s/2, s*5/6, s/2);
-        t.drawRect(cx+s/6, cy-s/2, s*5/6, s/2, ICO_WARN);
-        t.drawRect(cx+s/6+2, cy-s/2+2, s*5/6-4, s/2-4, ICO_WARN);
-        for(int i=1;i<=2;i++){
-            t.drawCircle(cx-s*7/12, cy-s/2, i*s/3, ICO_LENS);
-            t.drawCircle(cx+s*7/12, cy-s/2, i*s/3, ICO_WARN);
-        }
-        t.fillRect(cx-s, cy+s/2, s*2, s/3, ICO_PLASTIC);                  // one SSID
-        t.fillRect(cx-s+3, cy+s/2+3, s*2-6, s/8, SHELL_LO);
-        break;
-    case DetectionType::IBEACON:
-        t.fillRect(cx-s,cy+s/2,s*2,s/3,ICO_METAL);                        // shelf
-        t.fillRect(cx-s,cy+s/2,s*2,s/12,ICO_METAL2);
-        t.fillEllipse(cx,cy+s/4,s*2/3,s/3,SHELL);
-        t.fillEllipse(cx,cy+s/6,s*2/3,s/3,ICO_PLASTIC);                   // puck
-        t.fillEllipse(cx,cy+s/6,s/3,s/6,ICO_GLASS);
-        for(int i=1;i<=3;i++) t.drawCircle(cx,cy+s/6,s/2+i*s/3,ICO_LENS);
-        break;
-    case DetectionType::HACKER:
-        // Untouched. It was right.
-        t.fillRect(cx-s,cy-s*2/3,s*2,s*4/3,ICO_LED);
-        t.fillRect(cx-s,cy-s*2/3,s*2,s/6,tt == DetectionType::HACKER?ICO_SHEEN:ICO_LED);
-        t.fillRect(cx-s+3,cy-s/2,s+4,s*3/4,ICO_INK);
-        t.fillRect(cx-s+5,cy-s/2+2,s,s/4,ICO_LEAF);
-        t.fillCircle(cx+s/2,cy+s/4,s/3,ICO_STEM);
-        t.fillRect(cx+s/2-s/5,cy+s/4-3,s*2/5,6,ICO_INK);
-        t.fillRect(cx+s/2-3,cy+s/4-s/5,6,s*2/5,ICO_INK);
-        break;
-    default:
-        t.drawCircle(cx,cy,s,ICO_METAL);
-        t.drawCircle(cx,cy,s-1,ICO_METAL);
-        t.setTextSize(3); t.setTextColor(ICO_METAL2,BG);
-        t.setCursor(cx-8,cy-12); t.print("?");
-        break;
-    }
-}
+// The per-type artwork, picked from the Icon Lab (2026-11-28). It lives in its
+// own file because it is long and generated from the lab's designs; see the
+// notes at the top of it.
+#include "type_icons_art.h"
 
 void drawPulsingBorder(TFT_eSPI& t, uint32_t now, uint16_t a, uint16_t b,
                        uint8_t thick) {
@@ -1191,13 +1078,90 @@ void drawPulsingBorder(TFT_eSPI& t, uint32_t now, uint16_t a, uint16_t b,
 // A pointer-to-array rather than a flat block so every charBuf[i][j] below
 // still reads as a grid. The two numbers that give it its shape live out
 // here with it rather than inside the function that draws.
-static const int MAX_COLS = 96;
+// The widest band a background is ever asked to fill on this build, in the
+// app's own (logical) pixels. The fixed-size buffers below are sized from it,
+// so a board with a small screen does not carry a big one's arrays. Every
+// board draws at 320 or less across, except the 3.5" (480) and the Tab5
+// (640x360 doubled up to its 1280x720 panel). The Tab5 is also the one with
+// RAM to spare, so it gets a little more of everything: SQW_BG_DENSITY is
+// how many times the usual number of toasters, stars and so on a background
+// spreads across the extra room. The emulator can be built with either set
+// by hand (EXTRA_CXXFLAGS) to render a Tab5-sized band the way the board does.
+#ifndef SQW_BG_MAX_W
+#if defined(TAB5)
+#define SQW_BG_MAX_W 640
+#elif defined(CYD35)
+#define SQW_BG_MAX_W 480
+#else
+#define SQW_BG_MAX_W 320
+#endif
+#endif
+#ifndef SQW_BG_DENSITY
+#if defined(TAB5)
+#define SQW_BG_DENSITY 2
+#else
+#define SQW_BG_DENSITY 1
+#endif
+#endif
+
+// One column every 5 px (drawDigitalRain's SPACING). 96 was set for the
+// 3.5"'s 480 and stays the floor so no board's rain changes; the Tab5's 640
+// needs 128, or the right half of its screen has no rain at all.
+static const int MAX_COLS = (SQW_BG_MAX_W / 5 > 96) ? SQW_BG_MAX_W / 5 : 96;
 static const int MAXTRAIL = 24;
 static uint8_t (*s_rainBuf)[MAXTRAIL] = nullptr;
 static bool      s_rainInited = false;
 static void releaseRain() {
     if (s_rainBuf) { free(s_rainBuf); s_rainBuf = nullptr; s_rainInited = false; }
 }
+
+// ---- one block of RAM for whichever background is showing -----------------
+// Every animated background keeps its flock, school, columns or sparks between
+// frames. As plain statics that was all of them at once, 7.7 KB of fixed RAM
+// on a 320-wide board, although only one background is ever drawn: the list
+// screens that draw one behind them all draw the same Settings::background().
+// Sharing one block makes it 1.5 KB (FIREFLIES is the largest), 6 KB back.
+// SYNTHWAVE is not in here: it is small, and the boot splash draws it before
+// the main background, so it would only cost the other one a fresh start.
+//
+// So each background's state is a struct (bgst_*::State, next to its draw
+// function), and they take turns in one arena the size of the largest. A
+// background claims it at the top of its draw call; if another one held it,
+// the struct is built fresh, which is the same start every static had at boot.
+// Coming back to a background starts it over rather than resuming it.
+//
+// bgState() and the arena are defined at the end of the file, after every
+// State, so the arena can be sized as the largest of them and each claim can
+// check at compile time that its State fits.
+enum BgStateId : uint8_t {
+    BGS_NONE = 0, BGS_RAIN, BGS_STARS, BGS_TOASTERS, BGS_AQUARIUM,
+    BGS_FIREFLIES, BGS_FIRE, BGS_SNOW, BGS_GIBSON
+};
+template <typename T> static T& bgState(uint8_t id);
+
+namespace bgst_rain {
+static const uint8_t NPOP = 5;
+struct State {
+    int16_t  yPos[MAX_COLS] = {};
+    uint8_t  ySpeed[MAX_COLS] = {};
+    float    yTick[MAX_COLS] = {};
+    uint8_t  colHue[MAX_COLS] = {};
+    uint8_t  colLen[MAX_COLS] = {};
+    uint8_t  colDepth[MAX_COLS] = {};
+    bool     colSurge[MAX_COLS] = {};
+    uint16_t popX[NPOP] = {}, popY[NPOP] = {};
+    uint8_t  popAge[NPOP] = {}, popHue[NPOP] = {}, popCh[NPOP] = {};
+    uint32_t boltAt = 0, boltNext = 0;
+    uint32_t sweepAt = 0;
+    uint32_t tearAt = 0, tearNext = 0;
+    uint16_t splashX[6] = {};
+    uint8_t  splashAge[6] = {}, splashHue[6] = {};
+    bool     fxInit = false;
+    int      lastCols = -1;
+    int      redCol = -1;
+    uint32_t redFrom = 0, redNext = 0;
+};
+}  // namespace bgst_rain
 
 // TH3 0N3's door. Every half a minute to a minute, one glyph in one slow
 // column falls red -- drawn big, so it is a target and not a speck -- and a
@@ -1240,28 +1204,29 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
     // One switch back to the old behaviour, where hue was rolled at random
     // per drop and had nothing to do with how far away it was.
     static const bool RAIN_DEPTH_HUE = true;
+    bgst_rain::State& bgS = bgState<bgst_rain::State>(BGS_RAIN);
 
     int cols = t.width() / SPACING;
     if (cols > MAX_COLS) cols = MAX_COLS;
     if (cols < 1) cols = 1;
 
-    static int16_t yPos[MAX_COLS];
-    static uint8_t ySpeed[MAX_COLS];
-    static float   yTick[MAX_COLS];      // frames' worth, in s_animK units
+    auto& yPos   = bgS.yPos;
+    auto& ySpeed = bgS.ySpeed;
+    auto& yTick  = bgS.yTick;            // frames' worth, in s_animK units
     // Per-DROP, re-rolled every time a column recycles. Hue used to be
     // HUES[i % 3], which made column 0 permanently pink, column 1
     // permanently cyan and so on -- a fixed stripe pattern across the whole
     // screen that never changed for the life of the boot, and the most
     // obviously machine-made thing about the effect.
-    static uint8_t colHue[MAX_COLS];
-    static uint8_t colLen[MAX_COLS];
+    auto& colHue = bgS.colHue;
+    auto& colLen = bgS.colLen;
     // Depth, 0 far .. 255 near, driving brightness and fall speed together.
     // Deliberately a NARROW range: pushing the far end down to 27% made half
     // the screen look washed out rather than distant.
-    static uint8_t colDepth[MAX_COLS];
+    auto& colDepth = bgS.colDepth;
     // A rare drop that is longer, faster and burns white most of the way
     // down. Costs nothing extra -- it is a column that already exists.
-    static bool    colSurge[MAX_COLS];
+    auto& colSurge = bgS.colSurge;
     if (!s_rainBuf) {
         s_rainBuf = (uint8_t(*)[MAXTRAIL])malloc(MAX_COLS * MAXTRAIL);
         // No room for it: a flat band, the same answer fire gives. The
@@ -1276,19 +1241,19 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
     // Glyphs that break loose, grow and fade. Drawn with a transparent
     // background so they read as rising OFF the rain rather than punching
     // holes in it -- at most five, so a handful of extra glyphs a frame.
-    static const uint8_t NPOP = 5;
-    static uint16_t popX[NPOP], popY[NPOP];
-    static uint8_t  popAge[NPOP], popHue[NPOP], popCh[NPOP];
-    static uint32_t boltAt = 0, boltNext = 0;
+    using bgst_rain::NPOP;
+    auto& popX = bgS.popX;     auto& popY = bgS.popY;
+    auto& popAge = bgS.popAge; auto& popHue = bgS.popHue; auto& popCh = bgS.popCh;
+    auto& boltAt = bgS.boltAt; auto& boltNext = bgS.boltNext;
     // CRT roll bar and the VHS head-switch tear. Both are decided once per
     // frame and applied as a per-cell comparison, so neither draws a single
     // extra glyph.
-    static uint32_t sweepAt = 0;
-    static uint32_t tearAt = 0, tearNext = 0;
-    static uint16_t splashX[6];
-    static uint8_t  splashAge[6], splashHue[6];
-    static bool     fxInit = false;
-    static int     lastCols = -1;
+    auto& sweepAt = bgS.sweepAt;
+    auto& tearAt = bgS.tearAt; auto& tearNext = bgS.tearNext;
+    auto& splashX = bgS.splashX;
+    auto& splashAge = bgS.splashAge; auto& splashHue = bgS.splashHue;
+    auto& fxInit = bgS.fxInit;
+    auto& lastCols = bgS.lastCols;
 
     auto respawn = [&](int i, bool anywhere) {
         colSurge[i] = (random(0, 14) == 0);
@@ -1382,13 +1347,9 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
     // The red glyph: which column carries it, when it started, when the next.
     // Picked from the columns whose heads have just come in at the top, the
     // slowest of them, and never one falling behind him.
-    static int      redCol = -1;
-    static uint32_t redFrom = 0, redNext = 0;
-    // One logical-frame clock across both LCD bands. Reading millis() here
-    // again can cross the 500 ms boundary between top and bottom, changing
-    // whether the red glyph appears partway through the same frame.
-    const bool redHere = s_redGlyphOn && s_redGlyphSaid &&
-                         (uint32_t)(now - s_redGlyphSaid) < 500u;
+    auto& redCol = bgS.redCol;
+    auto& redFrom = bgS.redFrom; auto& redNext = bgS.redNext;
+    const bool redHere = s_redGlyphOn && s_redGlyphSaid && (uint32_t)(millis() - s_redGlyphSaid) < 500u;
     if (!redHere) redCol = -1;
     if (advance && redHere) {
         if (redCol >= 0 && (redCol >= cols ||
@@ -1471,18 +1432,9 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
         }
     }
 
-    // The recovered framebuffer may render 2-16 separate bands. Bound the
-    // *drawing* loop to its current physical rows, instead of visiting the
-    // entire trail in each band (4 bands previously visited ~4x the cells).
-    // The animation/state loop above remains full-screen and runs only when
-    // advance=true, so the picture remains identical across bands.
-    const int paintTop = DrawBand::top(yStart);
-    const int paintBottom = DrawBand::bot(yEnd);
     for (int i = 0; i < cols; i++) {
-        const int len = colLen[i];
-        if (yPos[i] - (len - 1) * 8 >= paintBottom ||
-            yPos[i] + 8 <= paintTop) continue;
         const uint16_t hue   = HUES[colHue[i]];
+        const int      len   = colLen[i];
         const bool     surge = colSurge[i];
         // Depth as a brightness ceiling, 170..255. Narrow on purpose.
         const uint16_t deep = (uint16_t)(170u + ((uint16_t)colDepth[i] * 85u) / 255u);
@@ -1505,12 +1457,7 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
         }
         for (int j = 0; j < len; j++) {
             const int16_t ry = (int16_t)(yPos[i] - j * 8);
-            if (ry >= paintBottom) continue;  // still below the visible band
-            if (ry + 8 <= paintTop) break;     // all later glyphs are above it
             if (ry < yStart || ry >= yEnd) continue;
-            // A recovered sprite shows only one vertical strip at a time.
-            // Skip off-band glyphs before costly alpha/blend/text operations.
-            // State still advances once per logical frame in the loop above.
             // Near drops lean further than far ones, so a gust reads with
             // depth instead of shunting the whole screen at once.
             int x = xBase + sqPush;
@@ -1550,8 +1497,10 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
                 // drawn either way, so it is tinted rather than left at BG.
                 bg = blend(BG, hue, (uint16_t)(a / (surge ? 3u : 4u)));
             } else {
-                const float f = 1.0f - (float)(j - hot) / (float)(len - hot);
-                uint32_t a = (uint32_t)((surge ? 245.0f : 225.0f) * f * f);
+                // (len - j) / (len - hot), squared, in integers: a float
+                // divide per glyph is ~1,300 a frame, and the C5s have no FPU.
+                const uint32_t fn = (uint32_t)(len - j), fd = (uint32_t)(len - hot);
+                uint32_t a = ((surge ? 245u : 225u) * fn * fn) / (fd * fd);
                 a = (a * deep) / 255u;
                 a = (a * edge) / 255u;
                 // Lightning lifts the trail toward white without touching
@@ -1586,7 +1535,7 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
         const char rb[2] = { GLYPHS[charBuf[redCol][2]], 0 };
         const int gx = redX - 3, gy = redY - 4;
         t.setTextSize(2);
-        t.setTextColor(t.color565(255, 40, 40), t.color565(90, 0, 0));
+        t.setTextColor((uint16_t)0xF945, (uint16_t)0x5800);
         t.setCursor(gx, gy);
         t.print(rb);
         t.setTextSize(1);
@@ -1605,15 +1554,13 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
         if (!popAge[k]) continue;
         const uint8_t age = popAge[k];
         const uint8_t sz  = (age < 5) ? 1 : (age < 10 ? 2 : 3);
-        const int py = (int)popY[k] - age - (sz - 1) * 4;
-        if (!DrawBand::has(py, py + 8 * sz)) continue;
         const uint16_t a  = (uint16_t)(235u - (uint16_t)age * 15u);
         const char pb[2] = { GLYPHS[popCh[k]], 0 };
         t.setTextSize(sz);
         t.setTextColor(blend(BG, HUES[popHue[k]], a));
         // Re-centre as it grows so it swells about its own middle rather
         // than expanding down and to the right off its anchor.
-        t.setCursor((int)popX[k] - (sz - 1) * 3, py);
+        t.setCursor((int)popX[k] - (sz - 1) * 3, (int)popY[k] - age - (sz - 1) * 4);
         t.print(pb);
     }
     t.setTextSize(1);
@@ -1627,7 +1574,6 @@ void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advan
     for (uint8_t k = 0; k < 6; k++) {
         if (!splashAge[k]) continue;
         const uint8_t  age  = splashAge[k];
-        if (!DrawBand::has(yEnd - 2, yEnd - 1)) continue;
         const int      sp   = age * 2;
         const uint16_t a    = (uint16_t)(200u - (uint16_t)age * 24u);
         const uint16_t col  = blend(BG, HUES[splashHue[k]], a);
@@ -1712,25 +1658,25 @@ static void drawJunk(TFT_eSPI& t, uint8_t kind, int x, int y, int s, uint32_t no
     switch (kind) {
         case 0: {   // eyeball
             const uint16_t sclera = WHITE;
-            const uint16_t shade  = t.color565(236, 226, 234);
+            const uint16_t shade  = (uint16_t)0xEF1D;
             t.fillCircle(x, y, s + 1, BLACK);
             t.fillCircle(x, y, s, sclera);
             t.fillCircle(x - P(0.06f), y + P(0.10f), P(0.94f), shade);
             t.fillCircle(x, y - P(0.06f), P(0.90f), sclera);
-            t.fillCircle(x + P(0.16f), y, P(0.58f), t.color565(10, 48, 120));
-            t.fillCircle(x + P(0.16f), y, P(0.50f), t.color565(26, 112, 224));
+            t.fillCircle(x + P(0.16f), y, P(0.58f), (uint16_t)0x098F);
+            t.fillCircle(x + P(0.16f), y, P(0.50f), (uint16_t)0x1B9C);
             for (uint8_t k = 0; k < 12; k++) {          // iris spokes
                 const float a = (float)k * 0.5236f;
                 t.drawLine(x + P(0.16f) + (int)(cosf(a) * P(0.20f)),
                            y            + (int)(sinf(a) * P(0.20f)),
                            x + P(0.16f) + (int)(cosf(a) * P(0.48f)),
                            y            + (int)(sinf(a) * P(0.48f)),
-                           t.color565(13, 74, 168));
+                           (uint16_t)0x0A55);
             }
             t.fillCircle(x + P(0.16f), y, P(0.24f), BLACK);
             t.fillCircle(x - P(0.08f), y - P(0.36f), P(0.17f), sclera);
             t.fillCircle(x + P(0.40f), y + P(0.30f), P(0.07f) + 1, sclera);
-            const uint16_t vein = t.color565(208, 32, 32);
+            const uint16_t vein = (uint16_t)0xD104;
             t.drawLine(x - P(0.96f), y - P(0.34f), x - P(0.34f), y - P(0.16f), vein);
             t.drawLine(x - P(0.90f), y + P(0.44f), x - P(0.28f), y + P(0.24f), vein);
             t.drawLine(x - P(0.62f), y - P(0.62f), x - P(0.30f), y - P(0.40f), vein);
@@ -1738,40 +1684,40 @@ static void drawJunk(TFT_eSPI& t, uint8_t kind, int x, int y, int s, uint32_t no
         }
         case 1: {   // a face, mid-scream
             t.fillCircle(x, y, s + 1, BLACK);
-            t.fillCircle(x, y, s, t.color565(255, 233, 92));
-            t.fillCircle(x, y + P(0.10f), P(0.94f), t.color565(245, 197, 24));
-            t.fillCircle(x, y - P(0.08f), P(0.86f), t.color565(255, 233, 92));
-            t.fillCircle(x - P(0.60f), y + P(0.28f), P(0.20f), t.color565(240, 168, 0));
-            t.fillCircle(x + P(0.60f), y + P(0.28f), P(0.20f), t.color565(240, 168, 0));
+            t.fillCircle(x, y, s, (uint16_t)0xFF4B);
+            t.fillCircle(x, y + P(0.10f), P(0.94f), (uint16_t)0xF623);
+            t.fillCircle(x, y - P(0.08f), P(0.86f), (uint16_t)0xFF4B);
+            t.fillCircle(x - P(0.60f), y + P(0.28f), P(0.20f), (uint16_t)0xF540);
+            t.fillCircle(x + P(0.60f), y + P(0.28f), P(0.20f), (uint16_t)0xF540);
             t.fillEllipse(x - P(0.40f), y - P(0.24f), P(0.22f) + 1, P(0.30f) + 1, BLACK);
             t.fillEllipse(x + P(0.40f), y - P(0.24f), P(0.22f) + 1, P(0.30f) + 1, BLACK);
             t.fillCircle(x - P(0.34f), y - P(0.34f), P(0.08f), WHITE);
             t.fillCircle(x + P(0.46f), y - P(0.34f), P(0.08f), WHITE);
-            const uint16_t brow = t.color565(122, 82, 0);
+            const uint16_t brow = (uint16_t)0x7A80;
             t.drawWideLine(x - P(0.66f), y - P(0.62f), x - P(0.18f), y - P(0.48f), P(0.13f) + 1, brow);
             t.drawWideLine(x + P(0.18f), y - P(0.48f), x + P(0.66f), y - P(0.62f), P(0.13f) + 1, brow);
             t.fillEllipse(x, y + P(0.46f), P(0.42f), P(0.34f), BLACK);
-            t.fillEllipse(x, y + P(0.60f), P(0.24f), P(0.16f), t.color565(208, 48, 74));
+            t.fillEllipse(x, y + P(0.60f), P(0.24f), P(0.16f), (uint16_t)0xD189);
             t.fillRect(x - P(0.26f), y + P(0.16f), P(0.16f) + 1, P(0.13f) + 1, WHITE);
             t.fillRect(x + P(0.10f), y + P(0.16f), P(0.16f) + 1, P(0.13f) + 1, WHITE);
-            t.fillCircle(x + P(0.92f), y - P(0.62f), P(0.13f), t.color565(127, 212, 255));
+            t.fillCircle(x + P(0.92f), y - P(0.62f), P(0.13f), (uint16_t)0x7EBF);
             break;
         }
         case 2: {   // saucer, with an occupant
-            const uint16_t beam = blend(BG, t.color565(120, 240, 180), 80);
+            const uint16_t beam = blend(BG, (uint16_t)0x7F96, 80);
             t.fillTriangle(x - P(0.28f), y + P(0.24f), x + P(0.62f), y + P(1.05f),
                            x - P(0.62f), y + P(1.05f), beam);
             t.fillTriangle(x - P(0.28f), y + P(0.24f), x + P(0.28f), y + P(0.24f),
                            x + P(0.62f), y + P(1.05f), beam);
             t.fillEllipse(x, y + P(0.06f), s + 1, P(0.34f) + 2, BLACK);
-            t.fillEllipse(x, y + P(0.34f), P(0.80f), P(0.26f), t.color565(58, 42, 96));
-            t.fillEllipse(x, y + P(0.06f), s, P(0.34f), t.color565(125, 136, 168));
-            t.fillEllipse(x, y - P(0.02f), P(0.96f), P(0.26f), t.color565(170, 182, 212));
-            t.fillEllipse(x, y - P(0.08f), P(0.90f), P(0.16f), t.color565(214, 224, 244));
+            t.fillEllipse(x, y + P(0.34f), P(0.80f), P(0.26f), (uint16_t)0x394C);
+            t.fillEllipse(x, y + P(0.06f), s, P(0.34f), (uint16_t)0x7C55);
+            t.fillEllipse(x, y - P(0.02f), P(0.96f), P(0.26f), (uint16_t)0xADBA);
+            t.fillEllipse(x, y - P(0.08f), P(0.90f), P(0.16f), (uint16_t)0xD71E);
             t.fillCircle(x, y - P(0.34f), P(0.44f) + 1, BLACK);
-            t.fillCircle(x, y - P(0.34f), P(0.44f), t.color565(42, 208, 255));
-            t.fillCircle(x, y - P(0.32f), P(0.36f), t.color565(156, 240, 255));
-            t.fillCircle(x, y - P(0.30f), P(0.17f), t.color565(26, 106, 80));
+            t.fillCircle(x, y - P(0.34f), P(0.44f), (uint16_t)0x2E9F);
+            t.fillCircle(x, y - P(0.32f), P(0.36f), (uint16_t)0x9F9F);
+            t.fillCircle(x, y - P(0.30f), P(0.17f), (uint16_t)0x1B4A);
             t.fillCircle(x - P(0.07f), y - P(0.36f), P(0.05f) + 1, BLACK);
             t.fillCircle(x + P(0.07f), y - P(0.36f), P(0.05f) + 1, BLACK);
             t.fillCircle(x - P(0.16f), y - P(0.48f), P(0.10f), WHITE);
@@ -1780,13 +1726,13 @@ static void drawJunk(TFT_eSPI& t, uint8_t kind, int x, int y, int s, uint32_t no
                              (k & 1) ? AMBER : PINK);
             }
             t.drawWideLine(x - P(0.30f), y + P(0.30f), x - P(0.42f), y + P(0.62f),
-                           P(0.09f) + 1, t.color565(92, 102, 132));
+                           P(0.09f) + 1, (uint16_t)0x5B30);
             break;
         }
         case 3: {   // CRT television
-            const uint16_t chassis = t.color565(138, 138, 160);
-            const uint16_t hi      = t.color565(198, 198, 222);
-            const uint16_t lo      = t.color565(92, 96, 112);
+            const uint16_t chassis = (uint16_t)0x8C54;
+            const uint16_t hi      = (uint16_t)0xC63B;
+            const uint16_t lo      = (uint16_t)0x5B0E;
             t.drawWideLine(x - P(0.26f), y - P(0.62f), x - P(0.86f), y - P(1.30f), 2, hi);
             t.drawWideLine(x + P(0.26f), y - P(0.62f), x + P(0.86f), y - P(1.30f), 2, hi);
             t.fillCircle(x - P(0.86f), y - P(1.30f), P(0.09f) + 1, WHITE);
@@ -1797,7 +1743,7 @@ static void drawJunk(TFT_eSPI& t, uint8_t kind, int x, int y, int s, uint32_t no
             t.fillRect(x - s, y - P(0.66f), 2 * s, P(1.40f), chassis);
             t.fillRect(x - s, y - P(0.66f), 2 * s, P(0.14f) + 1, hi);
             t.fillRect(x - s, y + P(0.62f), 2 * s, P(0.12f) + 1, lo);
-            t.fillRect(x - P(0.86f), y - P(0.52f), P(1.42f), P(1.08f), t.color565(16, 16, 32));
+            t.fillRect(x - P(0.86f), y - P(0.52f), P(1.42f), P(1.08f), (uint16_t)0x1084);
             static const uint16_t BAR[5] = { 0, 0, 0, 0, 0 };
             (void)BAR;
             const uint16_t bars[5] = { PINK, AMBER, VAPOR_YELLOW, CYAN, GREEN };
@@ -1807,9 +1753,9 @@ static void drawJunk(TFT_eSPI& t, uint8_t kind, int x, int y, int s, uint32_t no
             }
             t.fillRect(x - P(0.82f), y - P(0.20f), P(1.35f), P(0.10f) + 1, WHITE);
             t.fillRect(x + P(0.56f), y - P(0.52f), P(0.30f), P(1.08f), chassis);
-            t.fillCircle(x + P(0.76f), y - P(0.24f), P(0.13f) + 1, t.color565(58, 58, 74));
+            t.fillCircle(x + P(0.76f), y - P(0.24f), P(0.13f) + 1, (uint16_t)0x39C9);
             t.fillCircle(x + P(0.76f), y - P(0.24f), P(0.07f), hi);
-            t.fillCircle(x + P(0.76f), y + P(0.10f), P(0.13f) + 1, t.color565(58, 58, 74));
+            t.fillCircle(x + P(0.76f), y + P(0.10f), P(0.13f) + 1, (uint16_t)0x39C9);
             t.fillCircle(x + P(0.76f), y + P(0.10f), P(0.07f), hi);
             for (uint8_t k = 0; k < 3; k++) {
                 t.fillRect(x + P(0.66f), y + P(0.34f) + k * (P(0.09f) + 1),
@@ -1818,8 +1764,8 @@ static void drawJunk(TFT_eSPI& t, uint8_t kind, int x, int y, int s, uint32_t no
             break;
         }
         case 4: {   // burger
-            const uint16_t bunTop = t.color565(240, 180, 92);
-            const uint16_t bunLo  = t.color565(217, 144, 56);
+            const uint16_t bunTop = (uint16_t)0xF5AB;
+            const uint16_t bunLo  = (uint16_t)0xDC87;
             t.fillEllipse(x, y - P(0.20f), s + 1, P(0.68f) + 1, BLACK);
             t.fillEllipse(x, y - P(0.20f), s, P(0.66f), bunTop);
             t.fillRect(x - s, y - P(0.20f), 2 * s, P(0.24f), bunLo);
@@ -1828,63 +1774,63 @@ static void drawJunk(TFT_eSPI& t, uint8_t kind, int x, int y, int s, uint32_t no
             const float sy[5] = { -0.62f, -0.72f, -0.68f, -0.56f, -0.50f };
             for (uint8_t k = 0; k < 5; k++) {
                 t.fillEllipse(x + P(sx[k]), y + P(sy[k]), P(0.11f) + 1, P(0.07f) + 1,
-                              t.color565(255, 242, 204));
+                              (uint16_t)0xFF99);
             }
-            const uint16_t lettuce = t.color565(63, 191, 95);
+            const uint16_t lettuce = (uint16_t)0x3DEB;
             t.fillRect(x - P(1.02f), y - P(0.16f), P(2.04f), P(0.16f) + 1, lettuce);
             for (int k = -3; k <= 3; k++) t.fillCircle(x + k * P(0.30f), y - P(0.04f), P(0.15f), lettuce);
-            t.fillEllipse(x, y + P(0.06f), P(0.94f), P(0.14f) + 1, t.color565(216, 56, 40));
-            t.fillEllipse(x, y + P(0.04f), P(0.72f), P(0.08f) + 1, t.color565(240, 96, 80));
-            t.fillRect(x - P(0.90f), y + P(0.14f), P(1.80f), P(0.16f) + 1, t.color565(255, 192, 32));
-            t.fillRect(x - P(0.58f), y + P(0.28f), P(0.20f), P(0.18f), t.color565(255, 192, 32));
-            t.fillRect(x + P(0.34f), y + P(0.28f), P(0.20f), P(0.16f), t.color565(255, 192, 32));
-            t.fillRect(x - P(0.94f), y + P(0.28f), P(1.88f), P(0.32f), t.color565(122, 61, 22));
-            t.fillRect(x - P(0.94f), y + P(0.28f), P(1.88f), P(0.08f) + 1, t.color565(152, 81, 31));
-            t.fillEllipse(x + P(0.74f), y + P(0.22f), P(0.22f), P(0.09f) + 1, t.color565(87, 176, 74));
+            t.fillEllipse(x, y + P(0.06f), P(0.94f), P(0.14f) + 1, (uint16_t)0xD9C5);
+            t.fillEllipse(x, y + P(0.04f), P(0.72f), P(0.08f) + 1, (uint16_t)0xF30A);
+            t.fillRect(x - P(0.90f), y + P(0.14f), P(1.80f), P(0.16f) + 1, (uint16_t)0xFE04);
+            t.fillRect(x - P(0.58f), y + P(0.28f), P(0.20f), P(0.18f), (uint16_t)0xFE04);
+            t.fillRect(x + P(0.34f), y + P(0.28f), P(0.20f), P(0.16f), (uint16_t)0xFE04);
+            t.fillRect(x - P(0.94f), y + P(0.28f), P(1.88f), P(0.32f), (uint16_t)0x79E2);
+            t.fillRect(x - P(0.94f), y + P(0.28f), P(1.88f), P(0.08f) + 1, (uint16_t)0x9A83);
+            t.fillEllipse(x + P(0.74f), y + P(0.22f), P(0.22f), P(0.09f) + 1, (uint16_t)0x5589);
             t.fillEllipse(x, y + P(0.56f), P(0.94f) + 1, P(0.32f) + 1, BLACK);
-            t.fillEllipse(x, y + P(0.54f), P(0.94f), P(0.30f), t.color565(224, 162, 78));
-            t.fillRect(x - P(0.94f), y + P(0.36f), P(1.88f), P(0.18f), t.color565(224, 162, 78));
+            t.fillEllipse(x, y + P(0.54f), P(0.94f), P(0.30f), (uint16_t)0xE509);
+            t.fillRect(x - P(0.94f), y + P(0.36f), P(1.88f), P(0.18f), (uint16_t)0xE509);
             break;
         }
         case 5: {   // pizza
             t.fillTriangle(x, y - s - 1, x - P(0.92f), y + P(0.84f),
                            x + P(0.92f), y + P(0.84f), BLACK);
             t.fillTriangle(x, y - P(1.02f), x - P(0.90f), y + P(0.82f),
-                           x + P(0.90f), y + P(0.82f), t.color565(232, 176, 64));
+                           x + P(0.90f), y + P(0.82f), (uint16_t)0xED88);
             t.fillTriangle(x, y - P(0.82f), x - P(0.72f), y + P(0.64f),
-                           x + P(0.72f), y + P(0.64f), t.color565(192, 72, 40));
+                           x + P(0.72f), y + P(0.64f), (uint16_t)0xC245);
             t.fillTriangle(x, y - P(0.66f), x - P(0.60f), y + P(0.52f),
-                           x + P(0.60f), y + P(0.52f), t.color565(248, 208, 96));
+                           x + P(0.60f), y + P(0.52f), (uint16_t)0xFE8C);
             t.fillTriangle(x, y - P(0.60f), x - P(0.34f), y + P(0.10f),
-                           x + P(0.34f), y + P(0.10f), t.color565(255, 230, 148));
-            t.fillEllipse(x, y + P(0.80f), P(0.94f), P(0.26f), t.color565(216, 152, 64));
-            t.fillRect(x - P(0.92f), y + P(0.66f), P(1.84f), P(0.16f) + 1, t.color565(216, 152, 64));
+                           x + P(0.34f), y + P(0.10f), (uint16_t)0xFF32);
+            t.fillEllipse(x, y + P(0.80f), P(0.94f), P(0.26f), (uint16_t)0xDCC8);
+            t.fillRect(x - P(0.92f), y + P(0.66f), P(1.84f), P(0.16f) + 1, (uint16_t)0xDCC8);
             const float bx[3] = { -0.55f, 0.0f, 0.55f };
             for (uint8_t k = 0; k < 3; k++) {
-                t.fillCircle(x + P(bx[k]), y + P(0.80f), P(0.09f) + 1, t.color565(168, 106, 32));
+                t.fillCircle(x + P(bx[k]), y + P(0.80f), P(0.09f) + 1, (uint16_t)0xAB44);
             }
             const float px[3] = {  0.00f, -0.28f,  0.30f };
             const float py[3] = { -0.20f,  0.26f,  0.22f };
             const float pr[3] = {  0.19f,  0.16f,  0.16f };
             for (uint8_t k = 0; k < 3; k++) {
                 const int r = P(pr[k]) + 1;
-                t.fillCircle(x + P(px[k]), y + P(py[k]), r, t.color565(142, 28, 28));
-                t.fillCircle(x + P(px[k]), y + P(py[k]), (r * 72) / 100, t.color565(212, 58, 42));
+                t.fillCircle(x + P(px[k]), y + P(py[k]), r, (uint16_t)0x88E3);
+                t.fillCircle(x + P(px[k]), y + P(py[k]), (r * 72) / 100, (uint16_t)0xD1C5);
                 t.fillCircle(x + P(px[k]) - (r * 28) / 100, y + P(py[k]) - (r * 28) / 100,
-                             (r * 24) / 100, t.color565(240, 106, 82));
+                             (r * 24) / 100, (uint16_t)0xF34A);
             }
             const float hx[3] = { -0.14f, 0.20f, -0.34f };
             const float hy[3] = {  0.50f, -0.44f, -0.10f };
             for (uint8_t k = 0; k < 3; k++) {
                 t.fillEllipse(x + P(hx[k]), y + P(hy[k]), P(0.09f) + 1, P(0.05f) + 1,
-                              t.color565(47, 143, 58));
+                              (uint16_t)0x2C67);
             }
             break;
         }
         case 6: {   // toilet, lid down
-            const uint16_t porc = t.color565(228, 233, 242);
+            const uint16_t porc = (uint16_t)0xE75E;
             const uint16_t lit  = WHITE;
-            const uint16_t shad = t.color565(185, 194, 212);
+            const uint16_t shad = (uint16_t)0xBE1A;
             t.fillRect(x - P(0.78f), y - P(1.08f), P(1.56f), P(0.22f) + 2, BLACK);
             t.fillRect(x - P(0.76f), y - P(1.06f), P(1.52f), P(0.18f) + 1, porc);
             t.fillRect(x - P(0.76f), y - P(1.06f), P(1.52f), P(0.07f) + 1, lit);
@@ -1892,29 +1838,29 @@ static void drawJunk(TFT_eSPI& t, uint8_t kind, int x, int y, int s, uint32_t no
             t.fillRect(x - P(0.68f), y - P(0.90f), P(1.36f), P(0.72f), BLACK);
             t.fillRect(x - P(0.66f), y - P(0.88f), P(1.32f), P(0.68f), porc);
             t.fillRect(x - P(0.66f), y - P(0.26f), P(1.32f), P(0.10f) + 1, shad);
-            t.fillRect(x + P(0.50f), y - P(0.66f), P(0.26f), P(0.14f) + 1, t.color565(200, 160, 32));
+            t.fillRect(x + P(0.50f), y - P(0.66f), P(0.26f), P(0.14f) + 1, (uint16_t)0xCD04);
             t.fillCircle(x - P(0.86f), y - P(0.60f), P(0.18f) + 1, lit);
             t.fillCircle(x - P(0.86f), y - P(0.60f), P(0.07f), shad);
             t.fillEllipse(x, y + P(0.14f), P(0.88f) + 1, P(0.48f) + 1, BLACK);
             t.fillEllipse(x, y + P(0.14f), P(0.88f), P(0.48f), porc);
             t.fillEllipse(x, y + P(0.06f), P(0.80f), P(0.40f), lit);
-            t.fillEllipse(x, y + P(0.10f), P(0.62f), P(0.30f), t.color565(147, 163, 192));
-            t.fillEllipse(x, y + P(0.12f), P(0.50f), P(0.23f), t.color565(47, 159, 216));
-            t.fillEllipse(x - P(0.14f), y + P(0.06f), P(0.22f), P(0.09f) + 1, t.color565(143, 224, 255));
+            t.fillEllipse(x, y + P(0.10f), P(0.62f), P(0.30f), (uint16_t)0x9518);
+            t.fillEllipse(x, y + P(0.12f), P(0.50f), P(0.23f), (uint16_t)0x2CFB);
+            t.fillEllipse(x - P(0.14f), y + P(0.06f), P(0.22f), P(0.09f) + 1, (uint16_t)0x8F1F);
             t.fillRect(x - P(0.32f), y + P(0.50f), P(0.64f), P(0.42f), BLACK);
-            t.fillRect(x - P(0.30f), y + P(0.52f), P(0.60f), P(0.40f), t.color565(223, 228, 238));
+            t.fillRect(x - P(0.30f), y + P(0.52f), P(0.60f), P(0.40f), (uint16_t)0xDF3D);
             t.fillRect(x - P(0.30f), y + P(0.52f), P(0.12f) + 1, P(0.40f), lit);
             t.fillEllipse(x, y + P(0.92f), P(0.56f), P(0.16f) + 1, porc);
             break;
         }
         default: {  // rubber duck
-            const uint16_t body = t.color565(255, 200, 32);
-            const uint16_t lit  = t.color565(255, 224, 96);
-            const uint16_t shad = t.color565(240, 170, 0);
+            const uint16_t body = (uint16_t)0xFE44;
+            const uint16_t lit  = (uint16_t)0xFF0C;
+            const uint16_t shad = (uint16_t)0xF540;
             t.fillEllipse(x - P(0.05f), y + P(0.66f), P(1.05f), P(0.22f) + 1,
-                          blend(BG, t.color565(120, 200, 255), 90));
+                          blend(BG, (uint16_t)0x7E5F, 90));
             t.fillTriangle(x - P(0.78f), y + P(0.10f), x - P(1.24f), y - P(0.28f),
-                           x - P(0.66f), y - P(0.16f), t.color565(255, 180, 0));
+                           x - P(0.66f), y - P(0.16f), (uint16_t)0xFDA0);
             t.fillEllipse(x - P(0.08f), y + P(0.30f), P(0.94f) + 1, P(0.54f) + 1, BLACK);
             t.fillEllipse(x - P(0.08f), y + P(0.30f), P(0.94f), P(0.54f), body);
             t.fillEllipse(x - P(0.08f), y + P(0.16f), P(0.86f), P(0.36f), lit);
@@ -1922,18 +1868,18 @@ static void drawJunk(TFT_eSPI& t, uint8_t kind, int x, int y, int s, uint32_t no
             for (int k = -2; k <= 2; k++) {
                 t.fillCircle(x - P(0.18f) + k * P(0.17f), y + P(0.50f), P(0.10f) + 1, shad);
             }
-            t.fillEllipse(x - P(0.22f), y + P(0.22f), P(0.34f), P(0.16f) + 1, t.color565(255, 210, 60));
+            t.fillEllipse(x - P(0.22f), y + P(0.22f), P(0.34f), P(0.16f) + 1, (uint16_t)0xFE87);
             t.fillCircle(x + P(0.50f), y - P(0.42f), P(0.46f) + 1, BLACK);
             t.fillCircle(x + P(0.50f), y - P(0.42f), P(0.46f), body);
             t.fillCircle(x + P(0.44f), y - P(0.52f), P(0.34f), lit);
-            t.fillRect(x + P(0.84f), y - P(0.38f), P(0.46f), P(0.22f) + 1, t.color565(255, 140, 16));
-            t.fillRect(x + P(0.84f), y - P(0.24f), P(0.36f), P(0.11f) + 1, t.color565(216, 96, 0));
-            t.fillCircle(x + P(1.02f), y - P(0.34f), P(0.04f) + 1, t.color565(160, 70, 0));
+            t.fillRect(x + P(0.84f), y - P(0.38f), P(0.46f), P(0.22f) + 1, (uint16_t)0xFC62);
+            t.fillRect(x + P(0.84f), y - P(0.24f), P(0.36f), P(0.11f) + 1, (uint16_t)0xDB00);
+            t.fillCircle(x + P(1.02f), y - P(0.34f), P(0.04f) + 1, (uint16_t)0xA220);
             t.fillCircle(x + P(0.56f), y - P(0.56f), P(0.13f) + 1, BLACK);
             t.fillCircle(x + P(0.60f), y - P(0.60f), P(0.05f) + 1, WHITE);
             t.drawWideLine(x + P(0.44f), y - P(0.74f), x + P(0.68f), y - P(0.72f),
-                           P(0.07f) + 1, t.color565(201, 138, 0));
-            t.fillCircle(x + P(0.26f), y - P(0.26f), P(0.11f) + 1, t.color565(255, 157, 176));
+                           P(0.07f) + 1, (uint16_t)0xCC40);
+            t.fillCircle(x + P(0.26f), y - P(0.26f), P(0.11f) + 1, (uint16_t)0xFCF6);
             break;
         }
     }
@@ -1972,7 +1918,36 @@ static void bandLine(TFT_eSPI& t, int x0, int y0, int x1, int y1,
     t.drawLine(x0, y0, x1, y1, col);
 }
 
+namespace bgst_stars {
+static const uint8_t NS = 72;     // warp stars
+static const uint8_t NP = 2;      // planets
+static const uint8_t NJ = 2;      // junk
+struct State {
+    float    sx[NS] = {}, sy[NS] = {}, sz[NS] = {};
+    bool     starsInit = false;
+    uint32_t warpNext = 0;
+    float    warp = 1.0f;
+    uint32_t tunLast  = 0;
+    float    tunPhase = 0.0f, tunSpin = 0.0f;
+    float    px_[NP] = {}, py_[NP] = {}, pvx[NP] = {};
+    uint8_t  pr_[NP] = {}, ppal[NP] = {};
+    bool     planetsInit = false;
+    float    jx[NJ] = {}, jy[NJ] = {}, jz[NJ] = {};
+    uint8_t  jkind[NJ] = {};
+    bool     jlive[NJ] = {};
+    bool     junkInit = false;
+    uint32_t jNextAt = 0;
+    uint32_t glitchAt = 0;
+    bool     glitchInit = false;
+};
+}  // namespace bgst_stars
+
+// The eye catch keeps per-slot bookkeeping beside the junk; a fresh junk
+// field has nothing in flight, so it is cleared with it. Defined below.
+static void bigEyesForget();
+
 void drawStarfield(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
+    bgst_stars::State& bgS = bgState<bgst_stars::State>(BGS_STARS);
     const int w     = t.width();
     const int bandH = yEnd - yStart;
     if (bandH < 8) return;
@@ -1983,7 +1958,12 @@ void drawStarfield(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     const float wob = (float)now / 2860.0f;
     const int   cx  = w / 2              + (int)(sinf(wob) * 14.0f);
     const int   cy  = yStart + bandH / 2 + (int)(cosf(wob * 1.29f) * 9.0f);
-    const float aspect = (float)bandH / (float)w * 1.25f;
+    // The rings take the band's shape: a little squashed on a landscape board,
+    // a little tall on a portrait one. Past 8:5 tall -- the phone app, upright;
+    // no board is that shape -- that stretched them into long thin ovals, so
+    // there they stay round and run off the sides instead, like looking down
+    // the same tube through a narrower window.
+    const float aspect = (bandH * 5 > w * 8) ? 1.0f : (float)bandH / (float)w * 1.25f;
     const float maxR   = sqrtf((float)(w * w + bandH * bandH)) * 0.62f;
 
     // Flat clear. The old nebula gradient was ~190 dithered drawFastHLine
@@ -1992,11 +1972,11 @@ void drawStarfield(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     t.fillRect(0, yStart, w, bandH, BG);
 
     // ---- warp stars, behind the tube ------------------------------------
-    static const uint8_t NS = 72;
-    static float  sx[NS], sy[NS], sz[NS];
-    static bool   starsInit = false;
-    static uint32_t warpNext = 0;
-    static float  warp = 1.0f;
+    using bgst_stars::NS;
+    auto& sx = bgS.sx; auto& sy = bgS.sy; auto& sz = bgS.sz;
+    auto& starsInit = bgS.starsInit;
+    auto& warpNext = bgS.warpNext;
+    auto& warp = bgS.warp;
     if (!starsInit) {
         for (uint8_t i = 0; i < NS; i++) {
             sx[i] = (float)random(-200, 201);
@@ -2074,8 +2054,8 @@ void drawStarfield(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // jumping, because the value has to stay continuous while its
     // derivative changes. dt is clamped so a long stall (a scan, a screen
     // that blocked) cannot fling the tunnel forward on the next frame.
-    static uint32_t tunLast  = 0;
-    static float    tunPhase = 0.0f, tunSpin = 0.0f;
+    auto& tunLast  = bgS.tunLast;
+    auto& tunPhase = bgS.tunPhase; auto& tunSpin = bgS.tunSpin;
     uint32_t dt = (tunLast && now > tunLast) ? (now - tunLast) : 16u;
     if (dt > 100u) dt = 100u;
     tunLast = now;
@@ -2142,10 +2122,10 @@ void drawStarfield(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // Drawn as horizontal chords rather than stacked circles: one span per
     // row means the bands and the terminator come out of the same loop,
     // and a planet costs about 2r line draws instead of a pile of fills.
-    static const uint8_t NP = 2;
-    static float   px_[NP], py_[NP], pvx[NP];
-    static uint8_t pr_[NP], ppal[NP];
-    static bool    planetsInit = false;
+    using bgst_stars::NP;
+    auto& px_ = bgS.px_; auto& py_ = bgS.py_; auto& pvx = bgS.pvx;
+    auto& pr_ = bgS.pr_; auto& ppal = bgS.ppal;
+    auto& planetsInit = bgS.planetsInit;
     if (!planetsInit) {
         for (uint8_t i = 0; i < NP; i++) {
             px_[i]  = (float)random(0, w);
@@ -2196,14 +2176,15 @@ void drawStarfield(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // one turning up every 4-7 seconds, flying out of the vanishing point
     // straight at the viewer. Five of them milling about was both busier
     // than the scene wanted and, measured on hardware, about 14ms a frame.
-    static const uint8_t NJ = 2;
-    static float   jx[NJ], jy[NJ], jz[NJ];
-    static uint8_t jkind[NJ];
-    static bool    jlive[NJ];
-    static bool    junkInit = false;
-    static uint32_t jNextAt = 0;
+    using bgst_stars::NJ;
+    auto& jx = bgS.jx; auto& jy = bgS.jy; auto& jz = bgS.jz;
+    auto& jkind = bgS.jkind;
+    auto& jlive = bgS.jlive;
+    auto& junkInit = bgS.junkInit;
+    auto& jNextAt = bgS.jNextAt;
     if (!junkInit) {
         for (uint8_t i = 0; i < NJ; i++) jlive[i] = false;
+        bigEyesForget();
         jNextAt  = now + (uint32_t)random(1500, 4000);
         junkInit = true;
     }
@@ -2260,8 +2241,8 @@ void drawStarfield(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     drawEyeCatchFx(t, now);
 
     // ---- channel change ---------------------------------------------------
-    static uint32_t glitchAt = 0;
-    static bool     glitchInit = false;
+    auto& glitchAt = bgS.glitchAt;
+    auto& glitchInit = bgS.glitchInit;
     if (!glitchInit) { glitchAt = now + (uint32_t)random(6000, 14000); glitchInit = true; }
     if (now >= glitchAt && now < glitchAt + 240) {
         for (int k = 0; k < 5; k++) {
@@ -2410,7 +2391,7 @@ static void drawToasterAt(TFT_eSPI& t, int x, int y, uint32_t now, uint16_t body
     auto S = [scale](float v) { return v * scale; };
     const int bw = (int)S(44.0f), bh = (int)S(30.0f);
 
-    const uint16_t chHi  = t.color565(250, 250, 250);
+    const uint16_t chHi  = (uint16_t)0xFFDF;
     // Shade toward a dark BLUE, not toward BG. RGB332 has no neutral
     // mid-grey: anything around 100-130 brightness has its blue snap down
     // to 85 while red and green hold at 109, giving (109,109,85) -- olive,
@@ -2419,18 +2400,18 @@ static void drawToasterAt(TFT_eSPI& t, int x, int y, uint32_t now, uint16_t body
     // the three shade tones were olive. Carrying blue through the blend
     // keeps them on (146,146,170) and (109,109,170), and a slightly cool
     // chrome is right where a warm one is simply wrong.
-    const uint16_t shadeTo = t.color565(48, 48, 168);
+    const uint16_t shadeTo = (uint16_t)0x3195;
     const uint16_t chMid = blend(bodyCol, shadeTo, 70);
     const uint16_t chLo  = blend(bodyCol, shadeTo, 130);
     const uint16_t chDk  = blend(bodyCol, shadeTo, 200);
     // (52,52,60) quantises to (36,36,0) -- a dark olive keyline round a
     // chrome body. Blue needs to clear 64 to land on 85 at all.
-    const uint16_t edge  = t.color565(52, 52, 96);
-    const uint16_t slot  = t.color565(18, 18, 24);
-    const uint16_t glow  = t.color565(150, 88, 30);
-    const uint16_t glow2 = t.color565(110, 50, 20);
-    const uint16_t wh    = t.color565(252, 252, 252);
-    const uint16_t wh3   = t.color565(170, 174, 190);
+    const uint16_t edge  = (uint16_t)0x31AC;
+    const uint16_t slot  = (uint16_t)0x1083;
+    const uint16_t glow  = (uint16_t)0x92C3;
+    const uint16_t glow2 = (uint16_t)0x6982;
+    const uint16_t wh    = (uint16_t)0xFFFF;
+    const uint16_t wh3   = (uint16_t)0xAD77;
 
     // 500 ms beat, offset per sprite so a flock does not pulse in unison.
     const float flap = sinf((float)((now + (uint32_t)x * 37u) % 500u) / 500.0f * 6.2831853f);
@@ -2506,10 +2487,10 @@ static void drawToastAt(TFT_eSPI& t, int x, int y, uint32_t now, bool hasFace,
     // lands on (109,73,0) and (80,50,15) on (73,36,0), both real browns,
     // where an obvious-looking charcoal would collapse to flat black and
     // lose the slab's faces entirely.
-    const uint16_t top   = burnt ? t.color565(120,  90, 20) : t.color565(233, 190, 120);
-    const uint16_t crumb = burnt ? t.color565(150, 115, 30) : t.color565(246, 213, 158);
-    const uint16_t crust = burnt ? t.color565( 80,  50, 15) : t.color565(198, 132, 56);
-    const uint16_t edge  = burnt ? t.color565( 40,  14, 10) : t.color565(150,  90, 34);
+    const uint16_t top   = burnt ? (uint16_t)0x7AC2 : (uint16_t)0xEDEF;
+    const uint16_t crumb = burnt ? (uint16_t)0x9383 : (uint16_t)0xF6B3;
+    const uint16_t crust = burnt ? (uint16_t)0x5181 : (uint16_t)0xC427;
+    const uint16_t edge  = burnt ? (uint16_t)0x2861 : (uint16_t)0x92C4;
 
     int16_t px[4], py[4];
     // Front-left crust wall, then front-right: the two faces you can see.
@@ -2559,7 +2540,7 @@ static void drawToastAt(TFT_eSPI& t, int x, int y, uint32_t now, bool hasFace,
     // The fan-favourite face, kept for the minority of slices that already
     // got one, now sitting on the crumb panel.
     if (hasFace) {
-        const uint16_t ink = t.color565(60, 36, 12);
+        const uint16_t ink = (uint16_t)0x3921;
         t.fillRect((int)(cx - S(7)), (int)(cy - S(3)), (int)S(3), (int)S(3), ink);
         t.fillRect((int)(cx + S(4)), (int)(cy - S(3)), (int)S(3), (int)S(3), ink);
         if (sinf((float)now / 500.0f + (float)x) > 0.0f) {
@@ -2582,10 +2563,10 @@ static void drawToastAt(TFT_eSPI& t, int x, int y, uint32_t now, bool hasFace,
 // beyond eyes and a nose just turns him into a smudge.
 static void drawBorisAt(TFT_eSPI& t, int x, int y, uint32_t now, float scale, bool swipe) {
     auto S = [scale](float v) { return (int)(v * scale + 0.5f); };
-    const uint16_t furD = t.color565(96, 96, 118);
-    const uint16_t furL = t.color565(150, 150, 172);
-    const uint16_t eye  = t.color565(210, 230, 90);
-    const uint16_t pink = t.color565(230, 140, 160);
+    const uint16_t furD = (uint16_t)0x630E;
+    const uint16_t furL = (uint16_t)0x94B5;
+    const uint16_t eye  = (uint16_t)0xD72B;
+    const uint16_t pink = (uint16_t)0xE474;
 
     // Tail: a swishing arc behind him, three segments so it curls.
     const float sw = sinf((float)now / 300.0f) * 0.55f;
@@ -2637,9 +2618,9 @@ static void drawBorisAt(TFT_eSPI& t, int x, int y, uint32_t now, float scale, bo
 void drawLilGuy(TFT_eSPI& t, int x, int baseY, uint32_t now, uint8_t scale, bool flip) {
     static const uint16_t PAL[4] = { 0, 0, 0, 0 };
     (void)PAL;
-    const uint16_t hair = t.color565(0, 255, 245);
-    const uint16_t skin = t.color565(255, 208, 240);
-    const uint16_t body = t.color565(185, 103, 255);
+    const uint16_t hair = (uint16_t)0x07FE;
+    const uint16_t skin = (uint16_t)0xFE9E;
+    const uint16_t body = (uint16_t)0xBB3F;
     const uint8_t  f    = (uint8_t)((now / 80u) % LILGUY_FRAMES);
     const int      s    = scale ? scale : 2;
     const int      top  = baseY - LILGUY_H * s;
@@ -2662,11 +2643,11 @@ void drawLilGuy(TFT_eSPI& t, int x, int baseY, uint32_t now, uint8_t scale, bool
 // him, which is the same joke without needing something to destroy.
 static void drawMowinManAt(TFT_eSPI& t, int x, int baseY, uint32_t now, float scale) {
     auto S = [scale](float v) { return (int)(v * scale + 0.5f); };
-    const uint16_t skin  = t.color565(232, 186, 140);
-    const uint16_t shirt = t.color565(70, 120, 200);
-    const uint16_t trous = t.color565(60, 60, 90);
-    const uint16_t mower = t.color565(200, 60, 50);
-    const uint16_t metal = t.color565(150, 150, 172);
+    const uint16_t skin  = (uint16_t)0xEDD1;
+    const uint16_t shirt = (uint16_t)0x43D9;
+    const uint16_t trous = (uint16_t)0x39EB;
+    const uint16_t mower = (uint16_t)0xC9E6;
+    const uint16_t metal = (uint16_t)0x94B5;
 
     // Legs alternate on a walk cycle; the body bobs with it.
     const bool step = ((now / 180u) & 1u) != 0;
@@ -2677,7 +2658,7 @@ static void drawMowinManAt(TFT_eSPI& t, int x, int baseY, uint32_t now, float sc
     t.fillRoundRect(x + S(4), baseY - S(19) + bob, S(10), S(11), S(3), shirt);
     t.fillRect(x + S(13), baseY - S(17) + bob, S(7), S(3), skin);        // arms out to the handle
     t.fillCircle(x + S(9), baseY - S(22) + bob, S(4), skin);
-    t.fillRect(x + S(5), baseY - S(26) + bob, S(9), S(3), t.color565(40, 40, 60));
+    t.fillRect(x + S(5), baseY - S(26) + bob, S(9), S(3), (uint16_t)0x2947);
 
     // Mower: handle up to his hands, deck on the ground, wheels.
     t.drawLine(x + S(19), baseY - S(16) + bob, x + S(27), baseY - S(4), metal);
@@ -2689,66 +2670,107 @@ static void drawMowinManAt(TFT_eSPI& t, int x, int baseY, uint32_t now, float sc
 
 // Defined further down, next to backgroundTap() which consumes it.
 static void publishGoldToaster(int cx, int cy, int hw, int hh, uint32_t now);
+static void publishFlockToaster(uint8_t i, int cx, int cy, int hw, int hh, uint32_t now);
+static int8_t s_flockTaken = -1;     // a toaster tapped three times, to be dropped from the flock
+
+namespace bgst_toast {
+static const uint8_t N = 5 * SQW_BG_DENSITY;     // more of everything where the band is bigger
+static const uint8_t NT = 6 * SQW_BG_DENSITY;
+static const uint8_t NSTAR = 44 * SQW_BG_DENSITY;
+static const uint8_t CMTRAIL = 30;
+static const uint8_t GRASSW = 80;
+struct State {
+    float    tx[N] = {}, ty[N] = {}, tscale[N] = {};
+    uint16_t tcol[N] = {};
+    float    ox[NT] = {}, oy[NT] = {}, oscale[NT] = {};
+    bool     oface[NT] = {}, oburnt[NT] = {};
+    bool     inited = false;
+    float    starX[NSTAR] = {}, starY[NSTAR] = {};
+    uint8_t  starMag[NSTAR] = {}, starPh[NSTAR] = {};
+    float    ssX = 0, ssY = 0, ssVX = 0, ssVY = 0;
+    float    ssAge  = 0.0f;
+    uint16_t ssLife = 0;
+    uint32_t ssNext = 0;
+    float    cmX = 0, cmY = 0, cmVX = 0, cmVY = 0, cmTurn = 0;
+    bool     cmLive = false;
+    uint32_t cmNext = 0;
+    float    cmHx[CMTRAIL] = {}, cmHy[CMTRAIL] = {};
+    uint8_t  cmHn = 0;
+    float    boX = 0, boY = 0, boS = 1.0f;
+    bool     boLive = false;
+    uint32_t boNext = 0;
+    float    mmX = 0;
+    bool     mmLive = false;
+    uint32_t mmNext = 0;
+    float    lgX = -40.0f;
+    bool     lgLive = false;
+    uint32_t lgNext = 0;
+    uint32_t lgLast = 0;
+    uint8_t  grass[GRASSW] = {};
+};
+}  // namespace bgst_toast
 
 void drawFlyingToasters(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
-    static const uint8_t N = 5;
-    static float    tx[N], ty[N], tscale[N];
-    static uint16_t tcol[N];
-    static const uint8_t NT = 6;
-    static float    ox[NT], oy[NT], oscale[NT];
-    static bool      oface[NT], oburnt[NT];
-    static bool      inited = false;
+    bgst_toast::State& bgS = bgState<bgst_toast::State>(BGS_TOASTERS);
+    using bgst_toast::N;
+    auto& tx = bgS.tx; auto& ty = bgS.ty; auto& tscale = bgS.tscale;
+    auto& tcol = bgS.tcol;
+    using bgst_toast::NT;
+    auto& ox = bgS.ox; auto& oy = bgS.oy; auto& oscale = bgS.oscale;
+    auto& oface = bgS.oface; auto& oburnt = bgS.oburnt;
+    auto& inited = bgS.inited;
 
     // Deep space behind the flock. The original art is just toasters on
     // black; this is a deliberate addition, so it stays quiet -- the
     // toasters are the subject and none of this is allowed to compete
     // with them for attention.
-    static const uint8_t NSTAR = 44;
-    static float   starX[NSTAR], starY[NSTAR];
-    static uint8_t starMag[NSTAR], starPh[NSTAR];
+    using bgst_toast::NSTAR;
+    auto& starX = bgS.starX; auto& starY = bgS.starY;
+    auto& starMag = bgS.starMag; auto& starPh = bgS.starPh;
 
     // One shooting star and one comet at a time, both usually absent.
     // Rarity is the whole point: something that happens continuously is
     // texture, and texture here would just be visual noise.
-    static float    ssX = 0, ssY = 0, ssVX = 0, ssVY = 0;
-    static float    ssAge  = 0.0f;       // frames' worth, in s_animK units
-    static uint16_t ssLife = 0;
-    static uint32_t ssNext = 0;
-    static float    cmX = 0, cmY = 0, cmVX = 0, cmVY = 0, cmTurn = 0;
-    static bool     cmLive = false;
-    static uint32_t cmNext = 0;
+    auto& ssX = bgS.ssX; auto& ssY = bgS.ssY; auto& ssVX = bgS.ssVX; auto& ssVY = bgS.ssVY;
+    auto& ssAge  = bgS.ssAge;            // frames' worth, in s_animK units
+    auto& ssLife = bgS.ssLife;
+    auto& ssNext = bgS.ssNext;
+    auto& cmX = bgS.cmX; auto& cmY = bgS.cmY; auto& cmVX = bgS.cmVX; auto& cmVY = bgS.cmVY;
+    auto& cmTurn = bgS.cmTurn;
+    auto& cmLive = bgS.cmLive;
+    auto& cmNext = bgS.cmNext;
     // The tail is drawn through where the comet has actually BEEN, not
     // back along its current heading. A heading-derived tail is rigid: it
     // pivots as one piece and reads as a painted-on cone. A position
     // history lags, curves when the flight path curves, and straightens
     // out again behind -- which is the whole difference between a comet
     // and an arrow.
-    static const uint8_t CMTRAIL = 30;
-    static float    cmHx[CMTRAIL], cmHy[CMTRAIL];
-    static uint8_t  cmHn = 0;
+    using bgst_toast::CMTRAIL;
+    auto& cmHx = bgS.cmHx; auto& cmHy = bgS.cmHy;
+    auto& cmHn = bgS.cmHn;
 
     // Two After Dark cameos, both rare enough to be a surprise rather than
     // scenery: Boris chasing a slice, and Mowin' Man working the bottom
     // edge. Neither is ever on screen at the same time as the other.
-    static float    boX = 0, boY = 0, boS = 1.0f;
-    static bool     boLive = false;
-    static uint32_t boNext = 0;
-    static float    mmX = 0;
-    static bool     mmLive = false;
-    static uint32_t mmNext = 0;
+    auto& boX = bgS.boX; auto& boY = bgS.boY; auto& boS = bgS.boS;
+    auto& boLive = bgS.boLive;
+    auto& boNext = bgS.boNext;
+    auto& mmX = bgS.mmX;
+    auto& mmLive = bgS.mmLive;
+    auto& mmNext = bgS.mmNext;
     // The lil guy walks the mower's line, so the two are interlocked and
     // whichever is already out keeps it until he leaves. His state lives up
     // here rather than in his own block for the same reason: the mower's
     // block runs first and has to be able to see him.
-    static float    lgX = -40.0f;
-    static bool     lgLive = false;
-    static uint32_t lgNext = 0;
-    static uint32_t lgLast = 0;
+    auto& lgX = bgS.lgX;
+    auto& lgLive = bgS.lgLive;
+    auto& lgNext = bgS.lgNext;
+    auto& lgLast = bgS.lgLast;
     // Grass Mowin' Man cuts. One byte per column: height now, regrowing
     // slowly behind him. A strip rather than a full lawn, because the flock
     // is the subject and a mown lawn across the whole band would take over.
-    static const uint8_t GRASSW = 80;
-    static uint8_t  grass[GRASSW];
+    using bgst_toast::GRASSW;
+    auto& grass = bgS.grass;
 
     int w = t.width();
     int bandH = yEnd - yStart;
@@ -2759,7 +2781,7 @@ void drawFlyingToasters(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // starfield block below, which draws before the flock so everything
     // passes in front of it.
     // (190,190,150) quantises to (182,182,170) -- see drawToasterAt().
-    uint16_t chromeCol = t.color565(190, 190, 150);
+    uint16_t chromeCol = (uint16_t)0xBDF2;
 
     if (!inited) {
         for (uint8_t i = 0; i < N; i++) {
@@ -2894,7 +2916,7 @@ void drawFlyingToasters(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         cmHx[0] = cmX; cmHy[0] = cmY;
         if (cmHn < CMTRAIL) cmHn++;
 
-        const uint16_t ICE = t.color565(190, 226, 255);
+        const uint16_t ICE = (uint16_t)0xBF1F;
         // Walk the history from the far end forward, so brighter, wider
         // trail nearer the head simply paints over the dimmer tail behind
         // it -- no need to sort or blend anything.
@@ -2942,10 +2964,13 @@ void drawFlyingToasters(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // corner, re-entering from the lower-left. Every so often a
     // respawning toaster comes back gold-plated instead of chrome — a
     // rare shiny to spot, with a little sparkle trail while it lasts.
-    uint16_t goldCol = t.color565(255, 215, 60);
+    uint16_t goldCol = (uint16_t)0xFEA7;
     for (uint8_t i = 0; i < N; i++) {
         tx[i] += (0.6f + (float)(i % 3) * 0.25f) * tscale[i];
         ty[i] -= (0.15f + (float)(i % 2) * 0.1f) * tscale[i];
+        // One tapped three times leaves the flock (see backgroundTap): it
+        // is respawned at once, and the pet it became takes over from here.
+        if (s_flockTaken == (int8_t)i) { s_flockTaken = -1; tx[i] = (float)w + 50.0f; }
         if (tx[i] > w + 40 || ty[i] < (float)yStart - 44) {
             tx[i]     = (float)(-random(0, 40) - 70);
             ty[i]     = (float)random(yStart + 12, yEnd - 12);
@@ -2959,6 +2984,9 @@ void drawFlyingToasters(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         // every toaster on every frame costs a couple of compares.
         Squachy::toasterNear((int)tx[i], (int)ty[i]);
         drawToasterAt(t, (int)tx[i], (int)ty[i], now, tcol[i], tscale[i]);
+        if (tcol[i] != goldCol && tx[i] >= 0.0f && tx[i] + 44.0f * tscale[i] <= (float)w)
+            publishFlockToaster(i, (int)tx[i] + (int)(22.0f * tscale[i]), (int)ty[i] + (int)(15.0f * tscale[i]),
+                                (int)(22.0f * tscale[i]), (int)(15.0f * tscale[i]), now);
         if (tcol[i] == goldCol) {
             // Publish the body's centre so a tap can find it. Radius covers
             // the body, not the wings -- the wings sweep and a hit box that
@@ -3039,8 +3067,8 @@ void drawFlyingToasters(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         const int gBase = (s_bgFloor > yStart && s_bgFloor <= yEnd)
                           ? s_bgFloor - 1 : yEnd - 1;
         const int colW  = (w + GRASSW - 1) / GRASSW;
-        const uint16_t g1 = t.color565(60, 150, 70);
-        const uint16_t g2 = t.color565(40, 110, 50);
+        const uint16_t g1 = (uint16_t)0x3CA8;
+        const uint16_t g2 = (uint16_t)0x2B66;
         for (uint8_t i = 0; i < GRASSW; i++) {
             const int gx = (int)i * colW;
             if (gx > w) break;
@@ -3159,7 +3187,7 @@ static uint16_t ditherRGBi(TFT_eSPI& t, int r, int g, int b, uint8_t cell) {
 // those was a few hundred instructions of software arithmetic, and the
 // tank drew at eight frames a second (bg 77 ms, 2026-10-02). The Xtensa
 // boards have the unit and never noticed; this costs them nothing either.
-static int isin256(uint16_t a) {
+int isin256(uint16_t a) {   // in theme.h too: the pets use it
     static const uint16_t Q[65] = {
           0,   6,  13,  19,  25,  31,  38,  44,  50,  56,  62,  68,  74,  80,  86,  92,
          98, 104, 109, 115, 121, 126, 132, 137, 142, 147, 152, 157, 162, 167, 172, 177,
@@ -3255,7 +3283,7 @@ static void drawFishAt(TFT_eSPI& t, int cx, int cy, int8_t swim, int s,
     // Counter-shading derived from the fish's own colour, so each keeps
     // its identity while gaining a lit top and a pale belly.
     const uint16_t back  = col;
-    const uint16_t belly = blend(col, t.color565(255, 255, 255), 110);
+    const uint16_t belly = blend(col, (uint16_t)0xFFFF, 110);
     const int snoutX = cx + fore * (int)(L * 0.5f);
 
     auto waveAt = [&](float u) { return sinf(ph - u * 4.2f) * (0.25f + u * u * (float)s * 0.40f); };
@@ -3329,7 +3357,7 @@ static void drawFishAt(TFT_eSPI& t, int cx, int cy, int8_t swim, int s,
         const float u  = 0.17f;
         const int   px = (int)xAt(u);
         const int   py = (int)yAt(u) - (int)(fishProfile(species, u) * s * 0.34f);
-        t.drawPixel(px, py, t.color565(240, 240, 245));
+        t.drawPixel(px, py, (uint16_t)0xF79E);
         t.drawPixel(px + fore, py, BLACK);
     }
 }
@@ -3403,9 +3431,9 @@ static void drawShark(TFT_eSPI& t, int snoutX, int cy, int8_t swim, int ss, uint
     const int   NSL   = (int)L + 1;
     const float phase = (float)now / 190.0f;
 
-    const uint16_t back  = t.color565(58, 72, 88);         // dorsal
-    const uint16_t belly = t.color565(196, 202, 206);      // ventral
-    const uint16_t edge  = t.color565(34, 42, 54);
+    const uint16_t back  = (uint16_t)0x3A4B;         // dorsal
+    const uint16_t belly = (uint16_t)0xC659;      // ventral
+    const uint16_t edge  = (uint16_t)0x2146;
 
     // Centreline and half-height for any u, shared by the body slices
     // and every fin so the fins stay attached while the body flexes.
@@ -3483,7 +3511,7 @@ static void drawShark(TFT_eSPI& t, int snoutX, int cy, int8_t swim, int ss, uint
     {
         const float u = 0.13f;
         const int px = (int)xAt(u), py = (int)yAt(u) - (int)(sharkProfile(u) * ss * 0.17f);
-        t.fillCircle(px, py, 1, t.color565(240, 240, 245));
+        t.fillCircle(px, py, 1, (uint16_t)0xF79E);
         t.drawPixel(px + fore, py, RED);      // the glint, kept
     }
     // Mouth: a short underslung line running aft from the snout.
@@ -3494,18 +3522,47 @@ static void drawShark(TFT_eSPI& t, int snoutX, int cy, int8_t swim, int ss, uint
     }
 }
 
+namespace bgst_aqua {
+// species: 0 = minnow, 1 = angelfish, 2 = puffer, 3 = jellyfish
+// (its own drift-and-pulse motion instead of side-to-side swimming).
+// depth: 0 = right at the glass, 1 = far back. Drives size,
+// speed, haze and whether the fish gets drawn with fins at all.
+struct Fish { float x, y, speed, phase, depth; int8_t dir; uint8_t size, species; uint16_t col; };
+static const uint8_t N = 8;
+static const uint8_t NB = 10;
+static const uint8_t NRAY = 3;
+static const uint8_t NSNOW = 34;
+static const uint8_t NS = 26;
+struct State {
+    Fish     fish[N] = {};
+    bool     fInited = false;
+    float    bubX[NB] = {}, bubY[NB] = {};
+    bool     bInited = false;
+    float    sharkX = 0, sharkY = 0;
+    int8_t   sharkDir = 1;
+    bool     sharkActive = false;
+    uint32_t sharkNextAt = 0;
+    bool     sharkInited = false;
+    bool     sharkFast = false;
+    float    rayX[NRAY] = {}, rayW[NRAY] = {}, raySpd[NRAY] = {};
+    bool     rayInited = false;
+    float    snowX[NSNOW] = {}, snowY[NSNOW] = {}, snowPh[NSNOW] = {};
+    bool     snowInited = false;
+    float    shX[NS] = {}, shY[NS] = {}, shVX[NS] = {}, shVY[NS] = {};
+    bool     shInited = false;
+};
+}  // namespace bgst_aqua
+
 void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
-    // species: 0 = minnow, 1 = angelfish, 2 = puffer, 3 = jellyfish
-    // (its own drift-and-pulse motion instead of side-to-side swimming).
-    // depth: 0 = right at the glass, 1 = far back. Drives size,
-    // speed, haze and whether the fish gets drawn with fins at all.
-    struct Fish { float x, y, speed, phase, depth; int8_t dir; uint8_t size, species; uint16_t col; };
-    static const uint8_t N = 8;
-    static Fish  fish[N];
-    static bool  fInited = false;
-    static const uint8_t NB = 10;
-    static float bubX[NB], bubY[NB];
-    static bool  bInited = false;
+    bgst_aqua::State& bgS = bgState<bgst_aqua::State>(BGS_AQUARIUM);
+    // Fish (species, depth): see bgst_aqua above.
+    using bgst_aqua::Fish;
+    using bgst_aqua::N;
+    auto& fish = bgS.fish;
+    auto& fInited = bgS.fInited;
+    using bgst_aqua::NB;
+    auto& bubX = bgS.bubX; auto& bubY = bgS.bubY;
+    auto& bInited = bgS.bInited;
     // The rare big shark — mostly parked off-screen, only swims through
     // once in a while. sharkDir is fixed once at spawn (see the spawn
     // block below) -- it used to be recomputed every frame from
@@ -3514,14 +3571,14 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // oscillating around center forever instead of ever reaching an
     // edge and despawning. Committing to one direction for the whole
     // pass is what actually lets it cross the tank and leave.
-    static float    sharkX, sharkY;
-    static int8_t   sharkDir = 1;
-    static bool     sharkActive = false;
-    static uint32_t sharkNextAt = 0;
-    static bool     sharkInited = false;
+    auto& sharkX = bgS.sharkX; auto& sharkY = bgS.sharkY;
+    auto& sharkDir = bgS.sharkDir;
+    auto& sharkActive = bgS.sharkActive;
+    auto& sharkNextAt = bgS.sharkNextAt;
+    auto& sharkInited = bgS.sharkInited;
     // Set once he has turned on you: the pass coming back is faster than the
     // one he was making before you touched him.
-    static bool     sharkFast = false;
+    auto& sharkFast = bgS.sharkFast;
 
     int w = t.width();
     int bandH = yEnd - yStart;
@@ -3541,11 +3598,11 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         // tank's water, sand and light are all fixed too, so pulling the
         // fish from the palette would make them the one element that
         // jumps hue when the theme changes.
-        uint16_t cols[5] = { t.color565(126, 196, 194),   // pale aqua
-                             t.color565( 92, 148, 178),   // steel blue
-                             t.color565(142, 198, 168),   // seafoam
-                             t.color565( 78, 132, 146),   // dim teal
-                             t.color565(176, 168, 132) }; // muted sand, one warm note
+        uint16_t cols[5] = { (uint16_t)0x7E38,   // pale aqua
+                             (uint16_t)0x5CB6,   // steel blue
+                             (uint16_t)0x8E35,   // seafoam
+                             (uint16_t)0x4C32,   // dim teal
+                             (uint16_t)0xB550 }; // muted sand, one warm note
         for (uint8_t i = 0; i < N; i++) {
             fish[i].x       = (float)random(0, w);
             fish[i].y       = (float)(yStart + random(10, bandH > 20 ? bandH - 10 : bandH));
@@ -3591,9 +3648,9 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // at 4px cells it reads as brick-textured noise rather than
     // gradient, because with two levels to work with there is nothing
     // subtle for the pattern to interpolate between.
-    static const uint8_t NRAY = 3;
-    static float   rayX[NRAY], rayW[NRAY], raySpd[NRAY];
-    static bool    rayInited = false;
+    using bgst_aqua::NRAY;
+    auto& rayX = bgS.rayX; auto& rayW = bgS.rayW; auto& raySpd = bgS.raySpd;
+    auto& rayInited = bgS.rayInited;
     if (!rayInited) {
         for (uint8_t i = 0; i < NRAY; i++) {
             rayX[i]   = (float)random(0, w);
@@ -3679,7 +3736,7 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // dark teal is the highest-contrast thing on the screen, which made
     // the lighting read as an effect laid over the scene instead of
     // light inside it.
-    const uint16_t rayCol = t.color565(112, 190, 202);
+    const uint16_t rayCol = (uint16_t)0x75F9;
 
     // Waterline. The surface itself rises and falls across the tank
     // rather than being ruled flat: two travelling waves at different
@@ -3694,7 +3751,7 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         const uint16_t t1500 = turnOf(now, 1500.0f);
         const uint16_t t260  = turnOf(now, 260.0f);
         const uint16_t t350  = turnOf(now, 350.0f);
-        const uint16_t waterDark = t.color565(10, 70, 110);
+        const uint16_t waterDark = (uint16_t)0x0A2D;
         for (int x = 0; x < w; x += 2) {
             // 0.055 and 0.019 rad per pixel are 574 and 198 turn-units.
             const int surf = (isin256((uint16_t)(x * 574 + t900)) * 410           // x 1.6
@@ -3715,9 +3772,9 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // Suspended particulate drifting down. Almost invisible individually
     // and the single strongest "this is a volume of water, not empty
     // space" cue there is.
-    static const uint8_t NSNOW = 34;
-    static float snowX[NSNOW], snowY[NSNOW], snowPh[NSNOW];
-    static bool  snowInited = false;
+    using bgst_aqua::NSNOW;
+    auto& snowX = bgS.snowX; auto& snowY = bgS.snowY; auto& snowPh = bgS.snowPh;
+    auto& snowInited = bgS.snowInited;
     if (!snowInited) {
         for (uint8_t i = 0; i < NSNOW; i++) {
             snowX[i]  = (float)random(0, w);
@@ -3760,7 +3817,7 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         const float sv = (float)now / 260.0f;
         // Caustics brighten and dim together as the surface above moves.
         const float breathe = 0.72f + 0.28f * sinf((float)now / 1700.0f);
-        const uint16_t causticCol = t.color565(138, 202, 206);
+        const uint16_t causticCol = (uint16_t)0x8E59;
         const int suI = (int)su;
         for (int y = DrawBand::top(floorTop); y < DrawBand::bot(yEnd); y++) {
             const float near = (float)(y - floorTop) / (float)(yEnd - floorTop); // 0 back, 1 front
@@ -3773,7 +3830,7 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             // was the single biggest hue clash in the tank -- two
             // opposed temperatures meeting at a hard line across the
             // bottom of the screen.
-            const uint16_t sand = blend(waterC, t.color565(104, 118, 110),
+            const uint16_t sand = blend(waterC, (uint16_t)0x6BAD,
                                         (uint8_t)(22 + near * 88));
             t.drawFastHLine(0, y, w, sand);
 
@@ -3794,8 +3851,8 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             }
         }
         // Where the floor meets the water, a soft lip rather than a cut.
-        t.drawFastHLine(0, floorTop, w, blend(t.color565(12, 40, 60),
-                                              t.color565(76, 92, 88), 55));
+        t.drawFastHLine(0, floorTop, w, blend((uint16_t)0x0947,
+                                              (uint16_t)0x4AEB, 55));
     }
 
     // Kelp: jointed multi-segment strands, sway amplitude growing
@@ -3810,8 +3867,8 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         // Muted into the same family as everything else. Full-strength
         // GREEN was reading as a separate foreground object rather than
         // planting in the same water.
-        uint16_t weedCol = (i % 2 == 0) ? t.color565(72, 128, 104)
-                                        : t.color565(88, 142, 128);
+        uint16_t weedCol = (i % 2 == 0) ? (uint16_t)0x4C0D
+                                        : (uint16_t)0x5C70;
         float ampGrow = 0.0f;
         int px = baseX, py = weedBaseY;
         for (int s = 0; s < segs; s++) {
@@ -3914,9 +3971,9 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // scales as 1/d^2, so a pass through the middle blows the school
     // apart and the cohesion rule pulls it back together afterwards
     // without anyone scripting the recovery.
-    static const uint8_t NS = 26;
-    static float shX[NS], shY[NS], shVX[NS], shVY[NS];
-    static bool  shInited = false;
+    using bgst_aqua::NS;
+    auto& shX = bgS.shX; auto& shY = bgS.shY; auto& shVX = bgS.shVX; auto& shVY = bgS.shVY;
+    auto& shInited = bgS.shInited;
     if (!shInited) {
         for (uint8_t i = 0; i < NS; i++) {
             shX[i]  = (float)random(0, w);
@@ -3994,8 +4051,8 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             const int fx = (int)shX[i], fy = (int)shY[i];
             if (fx < -6 || fx > w + 6 || fy < yStart || fy >= yEnd) continue;
             const uint16_t waterC = aquaWaterAt(t, fy, yStart, bandH);
-            const uint16_t c    = blend(waterC, t.color565(205, 232, 214), 205);
-            const uint16_t cDim = blend(waterC, t.color565(205, 232, 214), 140);
+            const uint16_t c    = blend(waterC, (uint16_t)0xCF5A, 205);
+            const uint16_t cDim = blend(waterC, (uint16_t)0xCF5A, 140);
             const int8_t fore = (shVX[i] >= 0.0f) ? 1 : -1;
             const int8_t aft  = (int8_t)-fore;
 
@@ -4063,7 +4120,7 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             const int   shH   = 2 + (int)(ss * 0.16f * (1.0f - tight));
             const uint8_t a   = (uint8_t)(28 + tight * 62);
             t.fillEllipse(sx, floorTop + shH + 1, shW, shH,
-                          blend(t.color565(70, 66, 52), t.color565(4, 10, 18), a));
+                          blend((uint16_t)0x4206, (uint16_t)0x0042, a));
         }
         // Snout LEADS the centre point: the body is laid out aft of
         // whatever x is passed here, so passing sx - dir*ss put the nose
@@ -4187,7 +4244,12 @@ static void drawXyzzy(TFT_eSPI& t, uint32_t now, int yStart, int bandH) {
 // Two independently-scrolling columns (different add intervals so they
 // never sync up) side by side, so the log fills the full screen width
 // instead of a narrow strip down the left.
-struct TermCol { char lines[20][40]; bool special[20]; uint8_t count; uint32_t lastAdd; };
+// Lines kept per column, and columns across. Two columns of twenty lines fill
+// a 320 or 480 band; the Tab5's 640x360 had a third of its width and half its
+// height empty, so a band 600 or wider gets three columns of up to forty.
+static const uint8_t TERM_LINES = (SQW_BG_MAX_W >= 600) ? 40 : 20;
+static const uint8_t TERM_COLS  = (SQW_BG_MAX_W >= 600) ? 3 : 2;
+struct TermCol { char lines[TERM_LINES][40]; bool special[TERM_LINES]; uint8_t count; uint32_t lastAdd; };
 
 static void termGenLine(char* out, size_t outSize) {
     static const char* VERBS[] = { "INIT", "PROBE", "SCAN", "MOUNT", "AUTH", "PARSE", "TRACE", "PING", "SYNC", "LOAD" };
@@ -4220,8 +4282,8 @@ static const uint8_t TERM_EGG_COUNT = sizeof(TERM_EGG_LINES) / sizeof(TERM_EGG_L
 static void termAdvance(TermCol& c, uint32_t now, uint32_t interval) {
     if (now - c.lastAdd <= interval) return;
     c.lastAdd = now;
-    if (c.count < 20) c.count++;
-    for (uint8_t i = 19; i > 0; i--) {
+    if (c.count < TERM_LINES) c.count++;
+    for (uint8_t i = TERM_LINES - 1; i > 0; i--) {
         memcpy(c.lines[i], c.lines[i - 1], sizeof(c.lines[i]));
         c.special[i] = c.special[i - 1];
     }
@@ -4259,7 +4321,7 @@ void drawTerminalLog(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     if (!s_termCols) {
         // calloc, not malloc: a TermCol is only correct starting empty, and
         // a static one used to get that for free.
-        s_termCols = (TermCol*)calloc(2, sizeof(TermCol));
+        s_termCols = (TermCol*)calloc(TERM_COLS, sizeof(TermCol));
         if (!s_termCols) { t.fillRect(0, yStart, t.width(), yEnd - yStart, BG); return; }
     }
     TermCol* const cols = s_termCols;
@@ -4267,17 +4329,21 @@ void drawTerminalLog(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     int bandH = yEnd - yStart;
     if (bandH < 20) return;
     int visLines = bandH / 9;
-    if (visLines > 20) visLines = 20;
+    if (visLines > TERM_LINES) visLines = TERM_LINES;
+    // Three only where they fit: a line is about 130 px, so 600 across.
+    const uint8_t nCols = (TERM_COLS > 2 && w >= 600) ? 3 : 2;
 
     termAdvance(cols[0], now, 180);
     termAdvance(cols[1], now, 230);   // offset cadence so the two columns don't lock-step
+    if (nCols > 2) termAdvance(cols[2], now, 205);
 
     t.fillRect(0, yStart, w, bandH, BG);
     t.setTextSize(1);
     t.setTextWrap(false);
-    termRender(t, cols[0], 4, yStart, visLines);
-    termRender(t, cols[1], w / 2 + 4, yStart, visLines);
-    t.drawFastVLine(w / 2, yStart, bandH, blend(BG, GREEN, 60));
+    for (uint8_t k = 0; k < nCols; k++) {
+        termRender(t, cols[k], k * w / nCols + 4, yStart, visLines);
+        if (k) t.drawFastVLine(k * w / nCols, yStart, bandH, blend(BG, GREEN, 60));
+    }
 
     // Rare dramatic beat: a full-width banner line flashes across both
     // columns for under a second, breaking the indifferent scroll with
@@ -4344,15 +4410,22 @@ struct Fly {
     uint8_t tone, pat;
     bool    rolled;
 };
-static Fly      s_ffFar[FF_FAR], s_ffMid[FF_MID], s_ffNear[FF_NEAR];
-static bool     s_ffInit = false;
+// The flies themselves take turns in the background arena (see bgState).
+// The clocks below stay plain statics: s_ffInit starting over re-arms them.
+namespace bgst_flies {
+struct State {
+    Fly  s_ffFar[FF_FAR] = {}, s_ffMid[FF_MID] = {}, s_ffNear[FF_NEAR] = {};
+    bool s_ffInit = false;
+};
+}  // namespace bgst_flies
 static uint32_t s_ffLastMs = 0;
 // Events, each on its own clock. 0 in a *Start means not running.
 static uint32_t s_ffWaveAt = 0,  s_ffWaveStart = 0;   // the sync ripple
 static uint32_t s_ffGustAt = 0,  s_ffGustStart = 0;   // wind through the grass
 static uint32_t s_ffEyesAt = 0,  s_ffEyesStart = 0;   // something in the treeline
 static uint32_t s_ffLantAt = 0,  s_ffLantStart = 0;   // one passes close to the lens
-static int      s_ffEyesX = 0;
+static int      s_ffEyesX = 0, s_ffEyesY = 0;
+static uint32_t s_ffEyesDrawnAt = 0;
 static float    s_ffLantY = 0.0f;
 
 static void ffSpawn(Fly& f, int w, int y0, int y1, float spd) {
@@ -4429,9 +4502,9 @@ static void ffStep(Fly& f, int w, int y0, int y1, float ds, float wind, uint32_t
     if (f.hy > (float)y1 - 4.0f) f.hy = (float)y1 - 4.0f;
 }
 static inline uint16_t ffTone(TFT_eSPI& t, uint8_t k) {
-    return (k == 0) ? t.color565(219, 255, 73)
-         : (k == 1) ? t.color565(255, 219, 36)
-                    : t.color565(146, 255, 109);
+    return (k == 0) ? (uint16_t)0xDFE9
+         : (k == 1) ? (uint16_t)0xFEC4
+                    : (uint16_t)0x97ED;
 }
 static inline float ffPulse(const Fly& f, uint32_t now, float per) {
     // per is the depth's base period; pk spreads it per fly so no two
@@ -4462,6 +4535,9 @@ static void ffGlow(TFT_eSPI& t, int x, int y, int r, uint16_t col, uint16_t bg,
 }
 
 void drawFireflies(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
+    bgst_flies::State& bgS = bgState<bgst_flies::State>(BGS_FIREFLIES);
+    auto& s_ffFar = bgS.s_ffFar; auto& s_ffMid = bgS.s_ffMid; auto& s_ffNear = bgS.s_ffNear;
+    auto& s_ffInit = bgS.s_ffInit;
     const int w = t.width();
     // Same floor rule as SNOWFALL, and for the same reason: stop a pixel
     // short of the counters, which are plain text with no outline. Also
@@ -4480,7 +4556,7 @@ void drawFireflies(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         s_ffLastMs = now;
         s_ffWaveAt = now + (uint32_t)random(9000, 16000);
         s_ffGustAt = now + (uint32_t)random(18000, 30000);
-        s_ffEyesAt = now + (uint32_t)random(14000, 26000);
+        s_ffEyesAt = now + (uint32_t)random(6500, 11000);
         s_ffLantAt = now + (uint32_t)random(20000, 34000);
         s_ffInit = true;
     }
@@ -4525,8 +4601,8 @@ void drawFireflies(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // Blue kept over 42 at both ends so it lands on 85 rather than 0 --
     // the same trap the SNOWFALL sky fell into first. The horizon swings
     // from a warm dusk purple to a cooler night blue with `dusk`.
-    const uint16_t skyTop = t.color565(8, 10, 96);
-    const uint16_t skyHor = blend(t.color565(40, 48, 140), t.color565(128, 44, 96),
+    const uint16_t skyTop = (uint16_t)0x084C;
+    const uint16_t skyHor = blend((uint16_t)0x2991, (uint16_t)0x816C,
                                   (uint16_t)(dusk * 255.0f));
     static const int8_t SKY_DITH[4] = { -9, 4, 9, -4 };
     const int skyH = horizon - yStart;
@@ -4571,12 +4647,12 @@ void drawFireflies(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             int a = (int)(fr * fr * 70.0f) + SKY_DITH[yy & 3];
             if (a <= 2) continue;
             const uint16_t sk = skyAt(yy);
-            const uint16_t warm = blend(sk, t.color565(255, 240, 200), (uint16_t)a);
+            const uint16_t warm = blend(sk, (uint16_t)0xFF99, (uint16_t)a);
             t.drawFastHLine(mx - half, yy, half * 2 + 1, warm);
         }
-        t.fillCircle(mx, my, 5, t.color565(236, 236, 210));
-        t.fillCircle(mx - 2, my - 1, 2, t.color565(200, 200, 176));
-        t.drawCircle(mx, my, 5, t.color565(219, 219, 182));
+        t.fillCircle(mx, my, 5, (uint16_t)0xEF7A);
+        t.fillCircle(mx - 2, my - 1, 2, (uint16_t)0xCE56);
+        t.drawCircle(mx, my, 5, (uint16_t)0xDED6);
     }
 
     // ---- treeline -----------------------------------------------------
@@ -4584,7 +4660,7 @@ void drawFireflies(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // above every other one. Pure silhouette -- no detail survives this
     // dark anyway, and the uneven top edge is all that reads.
     {
-        const uint16_t tree = t.color565(3, 8, 10);
+        const uint16_t tree = (uint16_t)0x0041;
         for (int x = 0; x < w; x += 8) {
             uint32_t h = (uint32_t)(x / 8 + 40) * 2654435761u; h ^= h >> 13;
             const int hh = 6 + (int)(h % 14u);
@@ -4593,24 +4669,35 @@ void drawFireflies(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         }
     }
 
-    // Something in the trees. Two green eyes, for three seconds, with
-    // one blink. Nothing else about it is ever shown.
+    // Something in the trees: two red eyes for five seconds, with one blink.
+    // They are Mothman's, and a tap on them while they show finds him (see
+    // mothmanEyesTap()). Only the visible pair can be tapped, including when
+    // the screen is drawn in two bands. Once he is found they come back as
+    // the old green ones, and take no taps.
+    s_ffEyesDrawnAt = 0;
     if (s_ffEyesStart) {
-        const uint32_t ea = now - s_ffEyesStart;
-        if (ea > 3200u) { s_ffEyesStart = 0; s_ffEyesAt = now + (uint32_t)random(16000, 30000); }
-        else if (!(ea > 1700u && ea < 1850u)) {
-            const uint16_t eye = t.color565(146, 255, 109);
-            t.fillRect(s_ffEyesX - 4, horizon - 9, 2, 2, eye);
-            t.fillRect(s_ffEyesX + 2, horizon - 9, 2, 2, eye);
+        const uint32_t age = now - s_ffEyesStart;
+        if (age > 5000u) {
+            s_ffEyesStart = 0;
+            s_ffEyesAt = now + (uint32_t)random(9000, 16000);
+        } else if (age < 2350u || age >= 2500u) {
+            const bool found = Squachy::mothmanUnlocked();
+            s_ffEyesY = horizon - 9;
+            for (int side : {-1, 1}) {
+                const int x = s_ffEyesX + 5 * side;
+                t.fillCircle(x, s_ffEyesY, 3, found ? 0x3243 : 0x5800);
+                t.fillCircle(x, s_ffEyesY, 2, found ? 0x97ED : 0xFA08);
+            }
+            if (!found) s_ffEyesDrawnAt = now;
         }
     }
 
     // ---- the far field, and the mist on it ----------------------------
-    const uint16_t field = t.color565(8, 40, 12);
+    const uint16_t field = (uint16_t)0x0941;
     t.fillRect(0, horizon, w, grassTop - horizon, field);
     // Two fog bands drifting at different speeds, thicker low down. A
     // firefly inside one stops being a point and becomes a halo.
-    const uint16_t fog = t.color565(100, 104, 120);
+    const uint16_t fog = (uint16_t)0x634F;
     auto fogAt = [&](int y) -> float {
         float f = 0.0f;
         for (uint8_t b = 0; b < 2; b++) {
@@ -4644,8 +4731,8 @@ void drawFireflies(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     }
 
     // ---- the near grass ------------------------------------------------
-    const uint16_t soil  = t.color565(6, 30, 10);
-    const uint16_t blade = t.color565(12, 64, 20);
+    const uint16_t soil  = (uint16_t)0x00E1;
+    const uint16_t blade = (uint16_t)0x0A02;
     t.fillRect(0, grassTop, w, yBot - grassTop, soil);
 
     // Where the near light is, for the grass to read. The lantern counts
@@ -4746,7 +4833,7 @@ void drawFireflies(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // Below the scene's own floor, the soil carries on to the bottom of the
     // band: the counters sit on dark plates of their own, and a black shelf
     // under the grass read as the scene running out.
-    if (yEnd > yBot) t.fillRect(0, yBot, w, yEnd - yBot, t.color565(6, 30, 10));
+    if (yEnd > yBot) t.fillRect(0, yBot, w, yEnd - yBot, (uint16_t)0x00E1);
 }
 
 // ---- tappable background bits -----------------------------------------
@@ -4822,71 +4909,39 @@ void dimRegion(TFT_eSPI& t, int x, int y, int w, int h, uint8_t amount) {
         t.drawFastHLine(x, yy, w, BG);
 }
 
-static const size_t TOAST_HEAD_CAP = 24;
-static const size_t TOAST_SUB_CAP  = 48;
-static const uint8_t TOAST_SUB_LINES = 3;
-static const int TOAST_SUB_LINE_H = 10;
-static char     s_toastHead[TOAST_HEAD_CAP] = {0};
-static char     s_toastSub[TOAST_SUB_CAP]  = {0};
+// 18 and 22 used to cut lines short ("Press the trackball to wake" showed
+// as "Press the trackball t"); drawToast() keeps the box on the screen.
+static char     s_toastHead[24] = {0};
+static char     s_toastSub[40]  = {0};
 static uint16_t s_toastAccent   = 0;
 static uint32_t s_toastUntil    = 0;
-static uint32_t s_toastSerial = 0;
 
 void showToast(const char* head, const char* sub, uint16_t accent, uint32_t ms) {
-    UiFit::fitHead(s_toastHead, sizeof s_toastHead, head ? head : "", (int)sizeof s_toastHead - 1);
-    UiFit::fitHead(s_toastSub, sizeof s_toastSub, sub ? sub : "", (int)sizeof s_toastSub - 1);
+    strncpy(s_toastHead, head ? head : "", sizeof(s_toastHead) - 1);
+    s_toastHead[sizeof(s_toastHead) - 1] = 0;
+    strncpy(s_toastSub, sub ? sub : "", sizeof(s_toastSub) - 1);
+    s_toastSub[sizeof(s_toastSub) - 1] = 0;
     s_toastAccent = accent;
     s_toastUntil  = millis() + ms;
-    ++s_toastSerial;
 }
 
-void clearToast() {
-    s_toastHead[0] = '\0';
-    s_toastSub[0]  = '\0';
-    s_toastAccent  = 0;
-    s_toastUntil   = 0;
-    ++s_toastSerial;
-}
-
-uint32_t toastSerial() { return s_toastSerial; }
-
-bool toastActive(uint32_t now) {
-    return s_toastUntil && (int32_t)(s_toastUntil - now) > 0;
-}
+bool toastUp(uint32_t now) { return s_toastUntil && (int32_t)(now - s_toastUntil) < 0; }
 
 void drawToast(TFT_eSPI& t, uint32_t now) {
     if (!s_toastUntil) return;
     if ((int32_t)(now - s_toastUntil) >= 0) { s_toastUntil = 0; return; }
 
     const int w = t.width(), h = t.height();
-    const int maxW = w - 20;
-    const int pad = 15;
-    t.setTextFont(1);
-    t.setTextWrap(false);
-
     t.setTextSize(2);
-    char head[TOAST_HEAD_CAP];
-    int headRoom = UiFit::chars(maxW - 16, 2);
-    UiFit::fitHead(head, sizeof head, s_toastHead, headRoom);
-
-    char lines[TOAST_SUB_LINES][48] = {};
-    uint8_t n = 0;
-    int bw = t.textWidth(head) + 16;
+    int bw = t.textWidth(s_toastHead) + 30;
     if (s_toastSub[0]) {
-        t.setTextSize(1);
-        if (t.textWidth(s_toastSub) + 2 * pad <= maxW) {
-            strncpy(lines[0], s_toastSub, sizeof(lines[0]) - 1);
-            n = 1;
-        } else {
-            n = wrapText(t, s_toastSub, maxW - 2 * pad, lines, TOAST_SUB_LINES);
-        }
-        for (uint8_t i = 0; i < n; ++i) {
-            int lw = t.textWidth(lines[i]) + 2 * pad;
-            if (lw > bw) bw = lw;
-        }
+        bodyFontOn(t);
+        const int sw = t.textWidth(s_toastSub) + 30;
+        if (sw > bw) bw = sw;
+        bodyFontOff(t);
     }
-    if (bw > maxW) bw = maxW;
-    const int bh = n ? 48 + (n - 1) * TOAST_SUB_LINE_H : 34;
+    if (bw > w - 20) bw = w - 20;
+    const int bh = s_toastSub[0] ? (s_large ? 56 : 48) : 34;
     const int bx = (w - bw) / 2, by = (h - bh) / 2;
 
     t.fillRect(bx, by, bw, bh, BG);
@@ -4895,15 +4950,19 @@ void drawToast(TFT_eSPI& t, uint32_t now) {
 
     t.setTextSize(2);
     t.setTextColor(s_toastAccent, BG);
-    t.setCursor(bx + (bw - t.textWidth(head)) / 2, by + 8);
-    t.print(head);
-    if (n) {
-        t.setTextSize(1);
+    t.setCursor(bx + (bw - t.textWidth(s_toastHead)) / 2, by + 8);
+    t.print(s_toastHead);
+    if (s_toastSub[0]) {
+        bodyFontOn(t);
         t.setTextColor(WHITE, BG);
-        for (uint8_t i = 0; i < n; ++i) {
-            t.setCursor(bx + (bw - t.textWidth(lines[i])) / 2, by + 31 + i * TOAST_SUB_LINE_H);
-            t.print(lines[i]);
-        }
+        // A narrow panel (the StickS3, the watch) can't fit the longest
+        // lines: drop letters off the end rather than spill past the box.
+        char sub[sizeof(s_toastSub)];
+        strcpy(sub, s_toastSub);
+        for (size_t n = strlen(sub); n > 1 && t.textWidth(sub) > bw - 8; ) sub[--n] = 0;
+        t.setCursor(bx + (bw - t.textWidth(sub)) / 2, by + 31);
+        t.print(sub);
+        bodyFontOff(t);
     }
 }
 
@@ -4937,8 +4996,38 @@ static void releaseFire() {
     if (s_fireHeat) { free(s_fireHeat); s_fireHeat = nullptr; s_fireInited = false; }
 }
 
+void releaseBackgroundBuffers() { releaseFire(); releaseRain(); releaseTerm(); }
+
+static bool s_stillBackdrop = false;
+void setStillBackdrop(bool on) { s_stillBackdrop = on; }
+// A sun going down behind a grid, in the theme's own colours, and nothing
+// in it that depends on the clock.
+static void drawStillBackdrop(TFT_eSPI& t) {
+    const int w = t.width(), h = t.height(), horizon = h * 3 / 5;
+    t.fillRect(0, 0, w, h, BG);
+    const int cx = w / 2, r = h / 3;
+    for (int dy = -r; dy <= 0; dy++) {
+        // Bands cut out of the lower half of the sun, wider toward the horizon.
+        const int row = dy + r;
+        if (row > r / 2 && (row % 6) < (row - r / 2) / 6 + 1) continue;
+        int half = 0;
+        while ((half + 1) * (half + 1) + dy * dy <= r * r) half++;
+        t.drawFastHLine(cx - half, horizon + dy, 2 * half + 1, row < r / 2 ? AMBER : VAPOR_PINK);
+    }
+    t.drawFastHLine(0, horizon, w, VAPOR_PINK);
+    for (int y = horizon + 4, step = 4; y < h; y += step, step += 3) t.drawFastHLine(0, y, w, PURPLE);
+    for (int x = cx % 24; x < w; x += 24) t.drawFastVLine(x, horizon, h - horizon, PURPLE);
+}
+
+bool stillBackdrop(TFT_eSPI& t) {
+    if (!s_stillBackdrop || t.height() >= 200) return false;
+    drawStillBackdrop(t);
+    return true;
+}
+
 void drawActiveBackground(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
                           const DetectionEngine& eng, bool advance) {
+    if (stillBackdrop(t)) return;
     const uint32_t bgT0 = micros();
     // The frame's worth of motion for every per-call stepper -- see s_animK.
     // Zero on a non-advancing call (cyd35's second band), which is also
@@ -5005,6 +5094,28 @@ static void publishGoldToaster(int cx, int cy, int hw, int hh, uint32_t now) {
 bool consumeToasterCatch() {
     if (!s_goldCaught) return false;
     s_goldCaught = false;
+    return true;
+}
+
+// The ordinary chrome toasters, the same way: where each was last drawn, so
+// a tap can tell WHICH one it hit. Three taps on the same one inside a
+// short window and it drops out of the flock as the pet. Three rather than
+// one because the gold toaster's one-tap catch is what a stray tap is
+// allowed to land; this needs to be meant.
+static const uint8_t FLOCK_N = 5;
+static int      s_flockX[FLOCK_N], s_flockY[FLOCK_N], s_flockHW[FLOCK_N], s_flockHH[FLOCK_N];
+static uint32_t s_flockAt[FLOCK_N] = {};
+static int8_t   s_flockTapIdx = -1;
+static uint8_t  s_flockTaps = 0;
+static uint32_t s_flockTapAt = 0;
+static bool     s_flockPetCaught = false;
+static void publishFlockToaster(uint8_t i, int cx, int cy, int hw, int hh, uint32_t now) {
+    if (i >= FLOCK_N) return;
+    s_flockX[i] = cx; s_flockY[i] = cy; s_flockHW[i] = hw; s_flockHH[i] = hh; s_flockAt[i] = now;
+}
+bool consumeToasterPetCatch() {
+    if (!s_flockPetCaught) return false;
+    s_flockPetCaught = false;
     return true;
 }
 
@@ -5076,6 +5187,15 @@ static void bigEyeGone(int8_t slot) {
     if (s_eyeSlot == slot) s_eyeSlot = -1;
 }
 
+// A fresh junk field (the starfield's state starting over after another
+// background had the arena): whatever was in flight never left by an edge,
+// so neither slot counts as a miss, and neither stays "caught" for the next
+// eye to arrive in it.
+static void bigEyesForget() {
+    for (uint8_t k = 0; k < 2; k++) { s_eyeBig[k] = false; s_eyeGot[k] = false; }
+    s_eyeSlot = -1;
+}
+
 static void drawEyeCatchFx(TFT_eSPI& t, uint32_t now) {
     if (!s_eyeFxAt || (now - s_eyeFxAt) > EYE_FX_MS) return;
     const uint32_t age = now - s_eyeFxAt;
@@ -5098,12 +5218,26 @@ static uint32_t s_lodgeAt = 0;
 static uint8_t  s_lodgeKnocks = 0;
 static uint32_t s_lodgeKnockAt = 0;
 static bool     s_lodgePending = false;
+// The igloo that turns up in the SNOWFALL snow: three knocks and MEATY rolls
+// out of it. The lodge's box-and-freshness rule; the two eyes in its door are
+// the tell, and each knock opens them wider. Meant to be EASY (asked for
+// 2026-10-13): it comes by about every half minute, the target is generous,
+// and the knocks can be slow.
+static const uint8_t  IGLOO_KNOCKS_NEEDED = 3;
+static const uint32_t IGLOO_KNOCK_WINDOW  = 6000;
+static int      s_iglooHitX = -1, s_iglooHitY = 0;
+static uint32_t s_iglooAt = 0, s_iglooKnockAt = 0;
+static uint8_t  s_iglooKnocks = 0;
+static bool     s_iglooPending = false;
 // The FIRE owl while he asks WHAT REEKS?!: where he and his bubble were the
 // last frame he asked it, and when. backgroundTap() only believes a frame
 // from the last quarter second, the same freshness rule as the eye.
 static int      s_owlX = 0, s_owlY = 0, s_owlBubX = 0, s_owlBubY = 0, s_owlBubW = 0, s_owlBubH = 0;
 static uint32_t s_owlReekAt = 0;
 static bool     s_owlReekPending = false;
+// Whether he still asks at all. main.cpp turns it off once the SHAMBLER is
+// his: the question has been answered, and a bird saying one line forever
+// is a bird nobody looks at.
 static bool     s_owlAsks = true;
 void setOwlAsks(bool on) { s_owlAsks = on; }
 
@@ -5152,9 +5286,28 @@ bool consumeLodgeKnock() {
     return true;
 }
 
+bool consumeIglooKnock() {
+    if (!s_iglooPending) return false;
+    s_iglooPending = false;
+    return true;
+}
+
 bool consumeEyeCatch() {
     if (!s_eyePairPending) return false;
     s_eyePairPending = false;
+    return true;
+}
+
+// Generous by a few pixels round the pair, the way the lil guy's box is: they
+// are small and only up for five seconds. A hit puts them away and keeps them
+// away for twelve, so the discovery toast is not followed by the same eyes.
+bool mothmanEyesTap(int x, int y, uint32_t now) {
+    if (Settings::background() != Settings::Background::FIREFLIES ||
+        !s_ffEyesDrawnAt || now - s_ffEyesDrawnAt > 250 ||
+        abs(x - s_ffEyesX) > 17 || abs(y - s_ffEyesY) > 13) return false;
+    s_ffEyesDrawnAt = 0;
+    s_ffEyesStart = 0;
+    s_ffEyesAt = now + 12000u;
     return true;
 }
 
@@ -5250,6 +5403,21 @@ bool backgroundTap(int x, int y, uint32_t now) {
         }
     }
 
+    // Three knocks on the igloo in the snow. A box again: it is a building
+    // too, and a small one, so a few pixels of slack round it.
+    if (s_iglooAt && (now - s_iglooAt) <= 250 && !Squachy::meatyUnlocked()) {
+        const int idx = x - s_iglooHitX, idy = y - s_iglooHitY;
+        if (idx >= -24 && idx <= 24 && idy >= -30 && idy <= 8) {
+            if ((now - s_iglooKnockAt) > IGLOO_KNOCK_WINDOW) s_iglooKnocks = 0;
+            s_iglooKnockAt = now;
+            if (++s_iglooKnocks >= IGLOO_KNOCKS_NEEDED) {
+                s_iglooKnocks = 0;
+                s_iglooPending = true;
+            }
+            return true;
+        }
+    }
+
     // The Aquarium shark. The FIRST touch never catches him -- it turns him
     // round -- and the second one, on the pass he makes coming back, does.
     if (s_sharkX >= 0 && (now - s_sharkAt) <= 250) {
@@ -5285,6 +5453,24 @@ bool backgroundTap(int x, int y, uint32_t now) {
         }
     }
 
+    // An ordinary toaster: three taps on the same one, each within two and
+    // a half seconds of the last, and it is yours.
+    for (uint8_t i = 0; i < FLOCK_N; i++) {
+        if (!s_flockAt[i] || (now - s_flockAt[i]) > 250) continue;
+        const int fdx = x - s_flockX[i], fdy = y - s_flockY[i];
+        if (fdx > s_flockHW[i] || fdx < -s_flockHW[i] || fdy > s_flockHH[i] || fdy < -s_flockHH[i]) continue;
+        if (s_flockTapIdx != (int8_t)i || (now - s_flockTapAt) > 2500) s_flockTaps = 0;
+        s_flockTapIdx = (int8_t)i;
+        s_flockTapAt  = now;
+        if (++s_flockTaps >= 3) {
+            s_flockTaps = 0;
+            s_flockTaken = (int8_t)i;
+            s_flockAt[i] = 0;
+            s_flockPetCaught = true;
+        }
+        return true;
+    }
+
     // Not drawn recently means not on screen.
     if (s_moonX < 0 || (now - s_moonAt) > 250) return false;
     const int dx = x - s_moonX, dy = y - s_moonY;
@@ -5301,8 +5487,45 @@ bool backgroundTap(int x, int y, uint32_t now) {
     return true;
 }
 
+// The heat grid's dice: two or three a cell, about ten thousand a frame. The
+// core's random() goes to the hardware generator, which is made to wait
+// between reads; for flames a small xorshift is the same dice at a fraction
+// of the cost. random() still seeds it, and everything outside the per-cell
+// loop keeps random().
+static uint32_t s_fireRng = 0;
+static inline int fireRand(int lo, int hi) {   // [lo, hi), like random()
+    uint32_t x = s_fireRng;
+    if (!x) x = (uint32_t)random(1, 0x7FFFFFFF);
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    s_fireRng = x;
+    return lo + (int)(((uint64_t)x * (uint32_t)(hi - lo)) >> 32);
+}
+
+namespace bgst_fire {
+static const int CW = 4;
+static const int MAXFW = SQW_BG_MAX_W / CW;          // see drawFire()
+static const uint8_t NSRC = 7 * SQW_BG_DENSITY;
+static const uint8_t HEAT_MAX = 48;
+static const uint8_t NSTARS = 12;
+static const uint8_t NE = 8 * SQW_BG_DENSITY;
+// The heat grid itself is not in here: it is a heap block, s_fireHeat.
+struct State {
+    float    acc[MAXFW] = {};
+    float    srcX[NSRC] = {}, srcPhase[NSRC] = {}, srcFreq[NSRC] = {}, srcJitterPh[NSRC] = {};
+    bool     srcInited = false;
+    uint16_t fireLUT[HEAT_MAX + 1] = {};
+    uint16_t lutBG = 0xFFFF;
+    float    litSmooth = 0.0f;
+    uint8_t  skyX[NSTARS] = {}, skyY[NSTARS] = {}, skyPh[NSTARS] = {};
+    bool     skyInited = false;
+    float    ex[NE] = {}, ey[NE] = {}, evy[NE] = {};
+    bool     emberInited = false;
+};
+}  // namespace bgst_fire
+
 void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
-    static const int CW = 4;
+    bgst_fire::State& bgS = bgState<bgst_fire::State>(BGS_FIRE);
+    using bgst_fire::CW;
     // Grid is sized to the widest panel the build can actually run on.
     // fw below is w/CW, so the cap only ever binds at the panel's own
     // width: 480px on cyd35 needs 120 cells, but every shipping board
@@ -5311,27 +5534,29 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // bytes) allocated and never once written or read, since fw simply
     // never reaches them there. MAXFH stays 80 for both: the tallest
     // band any board renders is 320px, which is the same 80 cells.
-#if defined(CYD35)
-    static const int MAXFW = 120, MAXFH = 80;
-#else
-    static const int MAXFW = 80, MAXFH = 80;
-#endif
+    // SQW_BG_MAX_W gives 80 cells on those boards and 120 on cyd35, as
+    // before, and 160 on the Tab5, whose 640px band was half empty at 80.
+    // Its height is the same 160 so the grid also covers the band when the
+    // Tab5 turns portrait (640 tall).
+    using bgst_fire::MAXFW;
+    static const int MAXFH = (SQW_BG_MAX_W > 480) ? SQW_BG_MAX_W / CW : 80;
     if (!s_fireHeat) {
         s_fireHeat = (uint8_t*)malloc(MAXFW * MAXFH);
         if (!s_fireHeat) { t.fillRect(0, yStart, t.width(), yEnd - yStart, BG); return; }
         s_fireInited = false;
     }
     uint8_t* const   heat = s_fireHeat;
-    static float     acc[MAXFW];
+    auto&            acc = bgS.acc;
     bool&            inited = s_fireInited;
     // Independent flame sources, each with its own flicker rate and
     // phase — a shared single traveling wave here is exactly what made
     // the old version look like one repeating pattern sliding sideways
     // instead of separate flames. Each source also jitters its own
     // base position a little so the flames don't sit glued in place.
-    static const uint8_t NSRC = 7;
-    static float srcX[NSRC], srcPhase[NSRC], srcFreq[NSRC], srcJitterPh[NSRC];
-    static bool  srcInited = false;
+    using bgst_fire::NSRC;                            // the same flame width on a wider band
+    auto& srcX = bgS.srcX; auto& srcPhase = bgS.srcPhase;
+    auto& srcFreq = bgS.srcFreq; auto& srcJitterPh = bgS.srcJitterPh;
+    auto& srcInited = bgS.srcInited;
 
     int w = t.width();
     int bandH = yEnd - yStart;
@@ -5366,9 +5591,9 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
                                             4, -4,  6, -2,
                                            -5,  3, -7,  1,
                                             7, -1,  5, -3 };
-    static const uint8_t HEAT_MAX = 48;
-    static uint16_t fireLUT[HEAT_MAX + 1];
-    static uint16_t lutBG = 0xFFFF;
+    using bgst_fire::HEAT_MAX;
+    auto& fireLUT = bgS.fireLUT;
+    auto& lutBG = bgS.lutBG;
     if (lutBG != BG) {
         const float bgR = (float)((BG >> 8) & 0xF8);
         const float bgG = (float)((BG >> 3) & 0xFC);
@@ -5470,11 +5695,11 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         float bf = 48.0f * (v / 1.25f) * (1.0f + wolfSurge * 0.25f);
         if (bf > (float)HEAT_MAX) bf = (float)HEAT_MAX;
         uint8_t base = (uint8_t)bf;
-        heat[(fh - 1) * MAXFW + x] = (random(0, 6) == 0) ? 0 : base;
+        heat[(fh - 1) * MAXFW + x] = (fireRand(0, 6) == 0) ? 0 : base;
         // The bed above the seed row: glowing rather than blazing, and a
         // little uneven, so it reads as coals and not as a solid bar.
         for (int r = 1; r < bedRows; r++) {
-            const int coal = (int)base - random(4, 14);
+            const int coal = (int)base - fireRand(4, 14);
             heat[(fh - 1 - r) * MAXFW + x] = (uint8_t)(coal < 0 ? 0 : coal);
         }
         litSum += (float)base;
@@ -5484,7 +5709,7 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // scene lighting below flickers rather than strobes. Taken from
     // the seed row because that is the fuel, and it leads the visible
     // flame by the few frames heat takes to propagate up.
-    static float litSmooth = 0.0f;
+    auto& litSmooth = bgS.litSmooth;
     float lit = litSum / ((float)fw * 34.0f);
     if (lit > 1.0f) lit = 1.0f;
     litSmooth += (lit - litSmooth) * 0.25f;
@@ -5508,8 +5733,8 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // leaves the flame body exactly as it was.
     for (int y = 0; y < fh - bedRows; y++) {
         for (int x = 0; x < fw; x++) {
-            int drift = random(-1, 2);
-            if (windChance > 0 && random(0, 100) < windChance) drift += windDir;
+            int drift = fireRand(-1, 2);
+            if (windChance > 0 && fireRand(0, 100) < windChance) drift += windDir;
             // Reflect at the edges rather than clamp. Clamping means a
             // cell at the downwind edge samples nx == itself every row,
             // so that column stops mixing sideways and becomes a solid
@@ -5523,7 +5748,7 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             if (nx < 0)   nx = 0;
             if (nx >= fw) nx = fw - 1;
             int src = heat[(y + 1) * MAXFW + nx];
-            int decay = (src < 10) ? random(0, 4) : random(0, 3);
+            int decay = (src < 10) ? fireRand(0, 4) : fireRand(0, 3);
             int val = src - decay;
             if (val < 0) val = 0;
             heat[y * MAXFW + x] = (uint8_t)val;
@@ -5538,9 +5763,9 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // Night sky. Drawn before the flames, so a star is hidden by fire
     // or smoke simply because the fire paints over it later -- no heat
     // test needed. Same twinkle mechanic as drawSunsetSky.
-    static const uint8_t NSTARS = 12;
-    static uint8_t skyX[NSTARS], skyY[NSTARS], skyPh[NSTARS];
-    static bool    skyInited = false;
+    using bgst_fire::NSTARS;
+    auto& skyX = bgS.skyX; auto& skyY = bgS.skyY; auto& skyPh = bgS.skyPh;
+    auto& skyInited = bgS.skyInited;
     if (!skyInited) {
         for (uint8_t i = 0; i < NSTARS; i++) {
             skyX[i]  = (uint8_t)random(2, w > 2 ? w - 2 : w);
@@ -5614,7 +5839,7 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         } else if (s_moonTaps) {
             bite = 5 + (int)(s_moonTaps * 35 / MOON_TAPS_NEEDED);
         }
-        t.fillCircle(mx, my, mr, t.color565(210, 235, 200));
+        t.fillCircle(mx, my, mr, (uint16_t)0xD759);
         if (bite < 2 * mr + 4) t.fillCircle(mx + bite, my - 3, mr - 1, BG);
     }
 
@@ -5654,7 +5879,7 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             // what made the trunk obvious enough to look like a bar in
             // the first place. A silhouette behind the fire wants to sit
             // still and stay dark.
-            const uint16_t bark = t.color565(68, 47, 30);
+            const uint16_t bark = (uint16_t)0x4163;
 
             // Trunk. leanAt is reused by the limbs and the owl so they
             // all attach to the same curve.
@@ -5716,8 +5941,8 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
                 const int  oy = by - (int)(L * 0.34f) - O(9);
                 owlX = ox; owlY = oy;
 
-                const uint16_t owlBody = t.color565(158, 140, 116);
-                const uint16_t owlDark = t.color565(12, 10, 8);
+                const uint16_t owlBody = (uint16_t)0x9C6E;
+                const uint16_t owlDark = (uint16_t)0x0841;
 
                 t.fillRect(ox - O(4), oy,        O(9),  O(9), owlBody);   // body
                 t.fillRect(ox - O(3), oy + O(9), O(7),  2,     owlBody);  // tail
@@ -5735,7 +5960,7 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
                     t.fillRect(ox - O(4), oy - O(1), O(3), 2, owlDark);
                     t.fillRect(ox + O(2), oy - O(1), O(3), 2, owlDark);
                 } else {
-                    const uint16_t eye = t.color565(255, 196, 44);
+                    const uint16_t eye = (uint16_t)0xFE25;
                     t.fillRect(ox - O(4), oy - O(2), O(3), O(3), eye);
                     t.fillRect(ox + O(2), oy - O(2), O(3), O(3), eye);
                     t.fillRect(ox - O(3), oy - O(1), 2, 2, owlDark);
@@ -5802,14 +6027,14 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             // The body maroon is deliberately r=109 rather than 73: at 73
             // it collides with the tree bark and the two silhouettes
             // merge into one shape when they overlap.
-            const uint16_t body  = blend(BG, t.color565(109,  36,   0), (uint16_t)(255.0f * bodyF));
-            const uint16_t pelt  = blend(BG, t.color565( 73,  73,  85), (uint16_t)(255.0f * bodyF));
-            const uint16_t lit   = blend(BG, t.color565(146, 146, 128), (uint16_t)(255.0f * bodyF));
-            const uint16_t claw  = blend(BG, t.color565(255,   0,   0), (uint16_t)(255.0f * bodyF));
-            const uint16_t maw   = blend(BG, t.color565(146,   0,   0), (uint16_t)(255.0f * bodyF));
-            const uint16_t tooth = blend(BG, t.color565(255, 255, 255), (uint16_t)(255.0f * bodyF));
-            const uint16_t eyeR  = blend(BG, t.color565(255,   0,   0), (uint16_t)(255.0f * eyeF));
-            const uint16_t eyeC  = blend(BG, t.color565(255, 219,   0), (uint16_t)(255.0f * eyeF));
+            const uint16_t body  = blend(BG, (uint16_t)0x6920, (uint16_t)(255.0f * bodyF));
+            const uint16_t pelt  = blend(BG, (uint16_t)0x4A4A, (uint16_t)(255.0f * bodyF));
+            const uint16_t lit   = blend(BG, (uint16_t)0x9490, (uint16_t)(255.0f * bodyF));
+            const uint16_t claw  = blend(BG, (uint16_t)0xF800, (uint16_t)(255.0f * bodyF));
+            const uint16_t maw   = blend(BG, (uint16_t)0x9000, (uint16_t)(255.0f * bodyF));
+            const uint16_t tooth = blend(BG, (uint16_t)0xFFFF, (uint16_t)(255.0f * bodyF));
+            const uint16_t eyeR  = blend(BG, (uint16_t)0xF800, (uint16_t)(255.0f * eyeF));
+            const uint16_t eyeC  = blend(BG, (uint16_t)0xFEC0, (uint16_t)(255.0f * eyeF));
 
             // Standing back up the slope, not on the fire's own ground
             // line: the counter rows and the densest flames both live at
@@ -5959,7 +6184,7 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
                     // Full strength at the near edge: these have to read
                     // against flame, which is the brightest thing in the
                     // scene, so anything dimmer than this is simply lost.
-                    const uint16_t ring = blend(BG, t.color565(255, 219, 0),
+                    const uint16_t ring = blend(BG, (uint16_t)0xFEC0,
                                                 (uint16_t)(255.0f * (1.0f - k * 0.75f) * bodyF));
                     int px = 0, py = 0;
                     for (int i = 0; i <= 12; i++) {
@@ -6085,14 +6310,22 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             // tap on him while he is asking it is the SHAMBLER unlock (see
             // backgroundTap()). Every third, not one in ten like a quip:
             // once a minute and a half is findable; once in five minutes,
-            // at three and a half seconds a time, is not.
+            // at three and a half seconds a time, is not. Once the costume
+            // is earned he stops asking (setOwlAsks), and that slot goes back
+            // to an ordinary quip.
             const uint32_t slot = now / CYCLE;
             const bool reek = s_owlAsks && !wolfOut && (slot % 3) == 1;
             const char* q = wolfOut
                 ? SCARED[((now - s_wolfAt) / 1400) % (sizeof(SCARED) / sizeof(SCARED[0]))]
                 : reek ? "WHAT REEKS?!"
                 : QUIPS[(slot * 5 + 2) % NQUIP];
-            t.setTextSize(1);
+            // The pets' face, so FONTS > PETS sizes him with them and the
+            // large panels get their bigger balloon: the 6x8 font at size 1
+            // on the small boards, exactly as before. A line too wide for
+            // the band steps down, as a pet's does.
+            const uint8_t callerFont = t.textfont;
+            petFontOn(t);
+            while (t.textWidth(q) + 8 > w - 4 && petFontSmaller(t)) {}
             const int bw = t.textWidth(q) + 8;
             // Derived, not the hard-coded 11 this used to be. Squachy's
             // bubbles and the pet's both size themselves off fontHeight();
@@ -6111,17 +6344,18 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             // clears the top of his head, and only then falls back to
             // clamping against the screen edge.
             const int squachyLeft = (int)(w * 0.34f);
+            // Heights from the balloon's own: 14 and 26 at the 6x8 font.
             int bx = owlX + 10;
-            int by = owlY - 14;
+            int by = owlY - 1 - bh;
             if (bx + bw > squachyLeft) {
                 bx = owlX - bw / 2 + 4;      // centred over the owl
-                by = owlY - 26;
+                by = owlY - 2 * bh;
             }
             if (bx + bw > w - 2)    bx = w - 2 - bw;
             if (bx < 1)             bx = 1;
             if (by < yStart + 1)    by = yStart + 1;
-            const uint16_t paper = t.color565(236, 232, 218);
-            const uint16_t ink   = t.color565(16, 12, 10);
+            const uint16_t paper = (uint16_t)0xEF5B;
+            const uint16_t ink   = (uint16_t)0x1061;
             t.fillRect(bx, by, bw, bh, paper);
             t.drawRect(bx, by, bw, bh, ink);
             // Tail points at the owl, not at the corner of the bubble.
@@ -6138,6 +6372,8 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             t.setTextColor(ink, paper);
             t.setCursor(bx + 4, by + 3);
             t.print(q);
+            t.setTextFont(callerFont);
+            t.setTextSize(1);
             if (reek) {
                 // Where he is and where his bubble is, for the tap.
                 s_owlX = owlX; s_owlY = owlY;
@@ -6177,9 +6413,9 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // at a randomly chosen flame source rather than anywhere across
     // the width, which is what the old version did: an ember could pop
     // out of bare ground where there was no flame at all.
-    static const uint8_t NE = 8;
-    static float    ex[NE], ey[NE], evy[NE];
-    static bool     emberInited = false;
+    using bgst_fire::NE;
+    auto& ex = bgS.ex; auto& ey = bgS.ey; auto& evy = bgS.evy;
+    auto& emberInited = bgS.emberInited;
     if (!emberInited) {
         for (uint8_t i = 0; i < NE; i++) { ex[i] = -1; ey[i] = -1; evy[i] = 0; }
         emberInited = true;
@@ -6204,8 +6440,8 @@ void drawFire(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         float lifeFrac = (ey[i] - (float)yStart) / (float)bandH;
         if (lifeFrac < 0.0f) lifeFrac = 0.0f;
         uint16_t emberCol = (lifeFrac > 0.6f)
-            ? t.color565(255, 220, 80)
-            : blend(BG, t.color565(255, 120, 20), (uint16_t)(255 * (lifeFrac / 0.6f)));
+            ? (uint16_t)0xFEEA
+            : blend(BG, (uint16_t)0xFBC2, (uint16_t)(255 * (lifeFrac / 0.6f)));
         t.drawPixel((int)ex[i], (int)ey[i], emberCol);
     }
 }
@@ -6245,7 +6481,17 @@ static const float   PL_NEAR   = 2.40f;
 struct SnowFlake { float x, y; uint8_t layer, ph; };
 struct SnowObj   { float x; uint8_t a, b; };      // a: height/kind, b: spare
 
-static SnowFlake s_flk[SNOW_N];
+// The flakes take turns in the background arena (see bgState), and the init
+// flag with them: when it starts over, drawSnowfall() lays the whole hill out
+// again, trees, riders and all. The rest stays plain statics -- small, and
+// read by the helpers and the knock tests.
+namespace bgst_snow {
+struct State {
+    SnowFlake s_flk[SNOW_N] = {};
+    bool      s_snowInit = false;
+    float     acc = 0.0f;                         // the bank's settle timer
+};
+}  // namespace bgst_snow
 static SnowObj   s_far[TREE_FAR];
 static SnowObj   s_act[TREE_ACT];
 static SnowObj   s_prop[PROP_N];                  // kind in .b: 0 rock 1 stump 2 jump
@@ -6255,9 +6501,9 @@ static SnowObj   s_prop[PROP_N];                  // kind in .b: 0 rock 1 stump 
 // where every tree whitens on the same frame reads as a palette swap.
 static float     s_lodgeX = 0.0f;                 // the lodge, on the far plane
 static float     s_nearX = 0.0f;                  // one foreground tree
+static float     s_iglooX = 0.0f;                 // the igloo, now and then on the slope
 static uint8_t   s_bankD[SNOW_COLS];
 static uint8_t   s_trackD[SNOW_COLS];             // carved tracks, fill back in
-static bool      s_snowInit = false;
 
 static float    s_wxInten = 0.18f, s_wxTarget = 0.35f, s_wxWind = 0.0f;
 static uint32_t s_wxNextAt = 0, s_snLastMs = 0;
@@ -6359,13 +6605,18 @@ static uint32_t    s_saySkiTil = 0, s_sayYetTil = 0, s_sayNextAt = 0;
 // and ink the werewolf uses on FIRE, at half the size.
 static void snowSay(TFT_eSPI& t, int x, int topY, const char* txt) {
     if (!txt) return;
-    t.setTextSize(1);
-    const int bw = t.textWidth(txt) + 6, bh = 11;
+    // The pets' face, as the fire owl's: unchanged on the small boards
+    // (11 high at the 6x8 font), bigger on the large ones, and FONTS > PETS
+    // moves it.
+    const uint8_t callerFont = t.textfont;
+    petFontOn(t);
+    while (t.textWidth(txt) + 6 > t.width() - 2 && petFontSmaller(t)) {}
+    const int bw = t.textWidth(txt) + 6, bh = t.fontHeight() + 3;
     int bx = x - bw / 2;
     if (bx < 1) bx = 1;
     if (bx + bw > t.width() - 1) bx = t.width() - 1 - bw;
     const int by = topY - bh - 4;
-    const uint16_t paper = t.color565(240, 238, 228), ink = t.color565(18, 14, 12);
+    const uint16_t paper = (uint16_t)0xF77C, ink = (uint16_t)0x1061;
     t.fillRect(bx, by, bw, bh, paper);
     t.drawRect(bx, by, bw, bh, ink);
     int tx = x - 2;
@@ -6376,6 +6627,8 @@ static void snowSay(TFT_eSPI& t, int x, int topY, const char* txt) {
     t.setTextColor(ink, paper);
     t.setCursor(bx + 3, by + 2);
     t.print(txt);
+    t.setTextFont(callerFont);
+    t.setTextSize(1);
 }
 
 // THE EAT. The payoff, and it runs about one chase in six, so it has to
@@ -6406,19 +6659,19 @@ static const uint32_t EAT_TOTAL = EAT_PAT;
 static void snowVictim(TFT_eSPI& t, int x, int y, uint32_t age, uint32_t now,
                        uint8_t kind, uint8_t var) {
     if (age >= EAT_CHOMP) return;          // nothing left to show
-    const uint16_t skin = t.color565(240, 192, 140), boot = t.color565(35, 40, 48);
-    uint16_t coat = t.color565(47, 79, 208), coatL = t.color565(122, 160, 255);
-    uint16_t pant = t.color565(47, 179, 30), hat = t.color565(224, 32, 10);
-    uint16_t gear = t.color565(255, 210, 26);
+    const uint16_t skin = (uint16_t)0xF611, boot = (uint16_t)0x2146;
+    uint16_t coat = (uint16_t)0x2A7A, coatL = (uint16_t)0x7D1F;
+    uint16_t pant = (uint16_t)0x2D83, hat = (uint16_t)0xE101;
+    uint16_t gear = (uint16_t)0xFE83;
     if (kind) {                            // a boarder: different kit
-        coat = t.color565(146, 60, 210); coatL = t.color565(196, 140, 250);
-        pant = t.color565(38, 42, 54);   hat  = t.color565(255, 210, 26);
-        gear = t.color565(255, 96, 20);
+        coat = (uint16_t)0x91FA; coatL = (uint16_t)0xC47F;
+        pant = (uint16_t)0x2146;   hat  = (uint16_t)0xFE83;
+        gear = (uint16_t)0xFB02;
     }
-    if (var == 1) { coat = t.color565(224, 46, 30); coatL = t.color565(255, 140, 110);
-                    pant = t.color565(30, 34, 46); hat = t.color565(255, 210, 26); }
-    else if (var == 2) { coat = t.color565(236, 238, 244); coatL = WHITE;
-                         pant = t.color565(146, 60, 210); hat = t.color565(47, 179, 30); }
+    if (var == 1) { coat = (uint16_t)0xE163; coatL = (uint16_t)0xFC6D;
+                    pant = (uint16_t)0x1905; hat = (uint16_t)0xFE83; }
+    else if (var == 2) { coat = (uint16_t)0xEF7E; coatL = WHITE;
+                         pant = (uint16_t)0x91FA; hat = (uint16_t)0x2D83; }
 
     const int B = y - (int)(sinf((float)now / 90.0f) * 1.5f);
     // How hard he is struggling. Frantic on the way up, then almost
@@ -6451,11 +6704,11 @@ static void snowVictim(TFT_eSPI& t, int x, int y, uint32_t age, uint32_t now,
         // Eyes: wide on the way up, then flat resignation while he is
         // being inspected. Two pixels of difference and it does the work.
         if (age < EAT_RAISE) {
-            t.fillRect(vx - 2, vy - 5, 2, 3, t.color565(58, 42, 26));
-            t.fillRect(vx + 2, vy - 5, 2, 3, t.color565(58, 42, 26));
+            t.fillRect(vx - 2, vy - 5, 2, 3, (uint16_t)0x3943);
+            t.fillRect(vx + 2, vy - 5, 2, 3, (uint16_t)0x3943);
         } else {
-            t.fillRect(vx - 2, vy - 4, 2, 1, t.color565(58, 42, 26));
-            t.fillRect(vx + 2, vy - 4, 2, 1, t.color565(58, 42, 26));
+            t.fillRect(vx - 2, vy - 4, 2, 1, (uint16_t)0x3943);
+            t.fillRect(vx + 2, vy - 4, 2, 1, (uint16_t)0x3943);
         }
         t.fillRect(vx - 4, vy - 11, 10, 4, hat);
         return;
@@ -6561,6 +6814,45 @@ static void snowAurora(TFT_eSPI& t, int w, int yStart, int bandH,
     }
 }
 
+// The igloo on the slope, 24 wide and 13 tall, its base on the snow at
+// (x, gy). Snow blocks, a dark door, and -- until MEATY is earned -- two
+// eyes in the door that blink and open wider with each knock.
+static void snowIgloo(TFT_eSPI& t, int x, int gy, uint32_t now, uint16_t lit, uint16_t dim) {
+    const int R = 12, Hh = 13;
+    const uint16_t edge = blend(dim, (uint16_t)0x4A69, 110);
+    for (int i = 0; i < Hh; i++) {
+        const int d = Hh - i;
+        int hw = 0;
+        while ((hw + 1) * (hw + 1) * Hh * Hh <= R * R * (Hh * Hh - d * d + d)) hw++;
+        t.drawFastHLine(x - hw - 1, gy - Hh + i, 2 * hw + 2, edge);
+        if (hw > 0) t.drawFastHLine(x - hw, gy - Hh + i, 2 * hw, lit);
+    }
+    t.drawFastHLine(x - 3, gy - Hh - 1, 6, edge);
+    // block lines
+    for (int y = gy - 4, row = 0; y > gy - Hh + 2; y -= 4, row++) {
+        const int d = gy - y;
+        int hw = 0;
+        while ((hw + 1) * (hw + 1) * Hh * Hh <= R * R * (Hh * Hh - d * d)) hw++;
+        if (hw > 2) t.drawFastHLine(x - hw + 1, y, 2 * hw - 2, dim);
+        for (int bx = x - hw + 3 + (row & 1) * 3; bx < x + hw - 1; bx += 6) t.drawFastVLine(bx, y - 3, 3, dim);
+    }
+    // the door, a little left of centre
+    const int dx = x - 3;
+    t.fillRect(dx - 4, gy - 6, 9, 6, (uint16_t)0x18A2);
+    t.drawFastHLine(dx - 3, gy - 7, 7, (uint16_t)0x18A2); t.drawFastHLine(dx - 2, gy - 8, 5, (uint16_t)0x18A2);
+    if (Squachy::meatyUnlocked()) return;              // he lives with you now
+    // two eyes in the dark, blinking; wider with every knock
+    const bool blink = (now % 3700u) < 160;
+    const int open = s_iglooKnocks;                      // 0, 1 or 2
+    for (int e = 0; e < 2; e++) {
+        const int ex = dx - 3 + e * 4, ey = gy - 5 - (open ? 1 : 0);
+        if (blink && !open) { t.drawFastHLine(ex, ey + 1, 3, (uint16_t)0xFFFF); continue; }
+        // half shut until knocked; wide open, pupils up, after one
+        t.fillRect(ex, ey, 3, open ? 3 : 2, (uint16_t)0xFFFF);
+        t.drawPixel(ex + 1, ey + (open ? 0 : 1), (uint16_t)0x0000);
+    }
+}
+
 // The lodge on the far ridge. Every window runs its own slow brightness
 // cycle off a hash of its index, so they drift out of step: one dims
 // while another comes up, one flickers like there is a fire in it, and
@@ -6569,11 +6861,11 @@ static void snowAurora(TFT_eSPI& t, int w, int yStart, int bandH,
 // varying independently reads as a building with people in it.
 static void snowLodge(TFT_eSPI& t, int x, int ridgeY, uint32_t now,
                       float dawn, uint16_t haze) {
-    const uint16_t beam  = blend(t.color565(84, 58, 40), haze, 60);
-    const uint16_t beamD = blend(t.color565(52, 36, 26), haze, 60);
-    const uint16_t roof  = blend(t.color565(232, 240, 248), haze, 40);
-    const uint16_t roofE = blend(t.color565(176, 190, 206), haze, 40);
-    const uint16_t frame = blend(t.color565(40, 30, 24), haze, 50);
+    const uint16_t beam  = blend((uint16_t)0x51C5, haze, 60);
+    const uint16_t beamD = blend((uint16_t)0x3123, haze, 60);
+    const uint16_t roof  = blend((uint16_t)0xEF9F, haze, 40);
+    const uint16_t roofE = blend((uint16_t)0xB5F9, haze, 40);
+    const uint16_t frame = blend((uint16_t)0x28E3, haze, 50);
     // Night is when the windows matter; they wash out as the sun comes up.
     const float lit = 1.0f - dawn * 0.85f;
 
@@ -6634,9 +6926,9 @@ static void snowLodge(TFT_eSPI& t, int x, int ridgeY, uint32_t now,
     }
     // Door, with light spilling onto the snow in front of it.
     t.fillRect(x + 12, ridgeY - 8, 5, 8, frame);
-    t.fillRect(x + 13, ridgeY - 7, 3, 7, blend(beam, t.color565(255, 190, 90),
+    t.fillRect(x + 13, ridgeY - 7, 3, 7, blend(beam, (uint16_t)0xFDEB,
                                                (uint16_t)(170 * lit)));
-    t.fillRect(x + 11, ridgeY, 8, 2, blend(roof, t.color565(255, 200, 110),
+    t.fillRect(x + 11, ridgeY, 8, 2, blend(roof, (uint16_t)0xFE4D,
                                            (uint16_t)(110 * lit)));
     // Chimney and its smoke, leaning with the same wind as everything else.
     t.fillRect(x - 9, ridgeY - 32, 4, 7, beamD);
@@ -6656,14 +6948,14 @@ static void snowLodge(TFT_eSPI& t, int x, int ridgeY, uint32_t now,
 // four frames reads as a glitch, and one that holds still for a second
 // reads as a person having a bad time.
 static void snowWreck(TFT_eSPI& t, int x, int y, uint32_t age, uint8_t kind, uint8_t var) {
-    const uint16_t skin = t.color565(240, 192, 140);
-    uint16_t coat = t.color565(47, 79, 208), pant = t.color565(47, 179, 30);
-    uint16_t hat  = t.color565(224, 32, 10),  gear = t.color565(255, 210, 26);
-    if (var == 1) { coat = t.color565(224, 46, 30); pant = t.color565(30, 34, 46);
-                    hat = t.color565(255, 210, 26); }
-    else if (var == 2) { coat = t.color565(236, 238, 244); pant = t.color565(146, 60, 210);
-                         hat = t.color565(47, 179, 30); }
-    if (kind) gear = t.color565(255, 96, 20);        // a board, not skis
+    const uint16_t skin = (uint16_t)0xF611;
+    uint16_t coat = (uint16_t)0x2A7A, pant = (uint16_t)0x2D83;
+    uint16_t hat  = (uint16_t)0xE101,  gear = (uint16_t)0xFE83;
+    if (var == 1) { coat = (uint16_t)0xE163; pant = (uint16_t)0x1905;
+                    hat = (uint16_t)0xFE83; }
+    else if (var == 2) { coat = (uint16_t)0xEF7E; pant = (uint16_t)0x91FA;
+                         hat = (uint16_t)0x2D83; }
+    if (kind) gear = (uint16_t)0xFB02;        // a board, not skis
     const uint16_t coatL = blend(coat, WHITE, 90), pantD = blend(pant, BLACK, 80);
 
     // How far the debris has travelled. It stops where it lands: gear
@@ -6681,8 +6973,8 @@ static void snowWreck(TFT_eSPI& t, int x, int y, uint32_t age, uint8_t kind, uin
         t.fillRect(x - 14 - d, y - 2, 14, 2, gear);
         t.fillRect(x + 7 + d, y - 9 - up, 3, 13, gear);
     }
-    t.fillRect(x - 17 - d, y - 5, 8, 1, t.color565(58, 64, 73));    // a pole
-    t.fillRect(x + 12 + d, y - 7 - up / 2, 1, 8, t.color565(58, 64, 73));
+    t.fillRect(x - 17 - d, y - 5, 8, 1, (uint16_t)0x3A09);    // a pole
+    t.fillRect(x + 12 + d, y - 7 - up / 2, 1, 8, (uint16_t)0x3A09);
 
     // Him. Face down at first, then up on one elbow, then sitting.
     if (age < 420u) {
@@ -6699,8 +6991,8 @@ static void snowWreck(TFT_eSPI& t, int x, int y, uint32_t age, uint8_t kind, uin
         t.fillRect(x + 6,  y - 5, 6, 4, pant);
         t.fillRect(x - 3, y - 16, 8, 7, skin);
         // Eyes shut. Two dashes, and they do more than a whole face would.
-        t.fillRect(x - 2, y - 13, 2, 1, t.color565(58, 42, 26));
-        t.fillRect(x + 2, y - 13, 2, 1, t.color565(58, 42, 26));
+        t.fillRect(x - 2, y - 13, 2, 1, (uint16_t)0x3943);
+        t.fillRect(x + 2, y - 13, 2, 1, (uint16_t)0x3943);
         t.fillRect(x - 4, y - 20, 9, 4, hat);
         // An arm going up to check the head is still there.
         if (age > 900u) t.fillRect(x + 4, y - 22, 3, 7, coat);
@@ -6709,7 +7001,7 @@ static void snowWreck(TFT_eSPI& t, int x, int y, uint32_t age, uint8_t kind, uin
     for (uint8_t i = 0; i < 5; i++) {
         const int px = x - 12 + i * 6 + (int)(fly * ((i & 1) ? 4 : -4));
         const int py = y - 14 - (int)((1.0f - fly) * 10.0f) + (i % 3) * 4;
-        t.fillRect(px, py, 2, 2, blend(WHITE, t.color565(196, 214, 236), (uint16_t)(fly * 160.0f)));
+        t.fillRect(px, py, 2, 2, blend(WHITE, (uint16_t)0xC6BD, (uint16_t)(fly * 160.0f)));
     }
 }
 
@@ -6719,13 +7011,13 @@ static void snowPine(TFT_eSPI& t, int x, int y, int h, bool snowy, uint16_t haze
     // Blue kept under 30 on every green: this panel quantises blue to
     // 0/85/170/255, so anything near 42 rounds UP and the tree lands on
     // a teal slate instead of a colour a tree could be.
-    const uint16_t deep = blend(t.color565( 8,  62, 10), haze, mix);
-    const uint16_t dk   = blend(t.color565(14,  92, 14), haze, mix);
-    const uint16_t md   = blend(t.color565(28, 124, 20), haze, mix);
-    const uint16_t lt   = blend(t.color565(54, 162, 26), haze, mix);
-    const uint16_t tip  = blend(t.color565(96, 200, 40), haze, mix);
-    const uint16_t bark = blend(t.color565(96,  62, 30), haze, mix);
-    const uint16_t snow = blend(t.color565(238, 244, 250), haze, mix);
+    const uint16_t deep = blend((uint16_t)0x09E1, haze, mix);
+    const uint16_t dk   = blend((uint16_t)0x0AE1, haze, mix);
+    const uint16_t md   = blend((uint16_t)0x1BE2, haze, mix);
+    const uint16_t lt   = blend((uint16_t)0x3503, haze, mix);
+    const uint16_t tip  = blend((uint16_t)0x6645, haze, mix);
+    const uint16_t bark = blend((uint16_t)0x61E3, haze, mix);
+    const uint16_t snow = blend((uint16_t)0xEFBF, haze, mix);
     const int w = (h * 58) / 100;
 
     // Trunk, with its own shaded side.
@@ -6818,25 +7110,25 @@ static void snowPine(TFT_eSPI& t, int x, int y, int h, bool snowy, uint16_t haze
 static void snowSkier(TFT_eSPI& t, int x, int y, int8_t carve, uint8_t trick,
                       uint8_t var = 0) {
     const int l = carve * 2;
-    const uint16_t ski = t.color565(255, 210, 26), boot = t.color565(35, 40, 48);
-    const uint16_t skin = t.color565(240, 192, 140);
+    const uint16_t ski = (uint16_t)0xFE83, boot = (uint16_t)0x2146;
+    const uint16_t skin = (uint16_t)0xF611;
     // Three of them share the hill now, so they cannot share a jacket.
     // Only the coat, trousers and hat change -- the silhouette is the
     // same person, which is the point; the colour is what says it is a
     // different one.
-    uint16_t pant = t.color565(47, 179, 30), coat = t.color565(47, 79, 208);
-    uint16_t coatL = t.color565(122, 160, 255), arm = t.color565(224, 85, 159);
-    uint16_t hat = t.color565(224, 32, 10);
+    uint16_t pant = (uint16_t)0x2D83, coat = (uint16_t)0x2A7A;
+    uint16_t coatL = (uint16_t)0x7D1F, arm = (uint16_t)0xE2B3;
+    uint16_t hat = (uint16_t)0xE101;
     if (var == 1) {
-        coat = t.color565(224, 46, 30);  coatL = t.color565(255, 140, 110);
-        pant = t.color565(30, 34, 46);   hat   = t.color565(255, 210, 26);
-        arm  = t.color565(255, 196, 96);
+        coat = (uint16_t)0xE163;  coatL = (uint16_t)0xFC6D;
+        pant = (uint16_t)0x1905;   hat   = (uint16_t)0xFE83;
+        arm  = (uint16_t)0xFE2C;
     } else if (var == 2) {
-        coat = t.color565(236, 238, 244); coatL = t.color565(255, 255, 255);
-        pant = t.color565(146, 60, 210);  hat   = t.color565(47, 179, 30);
-        arm  = t.color565(58, 64, 73);
+        coat = (uint16_t)0xEF7E; coatL = (uint16_t)0xFFFF;
+        pant = (uint16_t)0x91FA;  hat   = (uint16_t)0x2D83;
+        arm  = (uint16_t)0x3A09;
     }
-    const uint16_t pole = t.color565(58, 64, 73);
+    const uint16_t pole = (uint16_t)0x3A09;
     if (trick >= 3) {
         // Backflip. No rotation on this display, so it is four discrete
         // tucked orientations -- the same trick the Squachy flip uses,
@@ -6873,10 +7165,10 @@ static void snowSkier(TFT_eSPI& t, int x, int y, int8_t carve, uint8_t trick,
     if (trick == 2) { t.fillRect(x - 12, y - 25, 7, 4, arm); t.fillRect(x + 6, y - 25, 7, 4, arm); }
     else            { t.fillRect(x - 9,  y - 23, 4, 7, arm); t.fillRect(x + 6, y - 23, 4, 7, arm); }
     t.fillRect(x - 3, y - 30, 7, 6, skin);
-    t.fillRect(x - 2, y - 28, 2, 2, t.color565(58, 42, 26));
-    t.fillRect(x + 1, y - 28, 2, 2, t.color565(58, 42, 26));
+    t.fillRect(x - 2, y - 28, 2, 2, (uint16_t)0x3943);
+    t.fillRect(x + 1, y - 28, 2, 2, (uint16_t)0x3943);
     t.fillRect(x - 4, y - 34, 9, 4, hat);
-    t.fillRect(x - 4, y - 31, 9, 2, t.color565(245, 247, 250));
+    t.fillRect(x - 4, y - 31, 9, 2, (uint16_t)0xF7BF);
     t.fillRect(x - 1, y - 37, 3, 3, WHITE);
     if (!trick) {
         t.drawLine(x - 8, y - 21, x - 13, y - 1, pole);
@@ -6895,19 +7187,19 @@ static void snowSkier(TFT_eSPI& t, int x, int y, int8_t carve, uint8_t trick,
 static void snowBoarder(TFT_eSPI& t, int x, int y, int8_t carve, uint8_t trick,
                         uint8_t var = 0) {
     const int l = carve * 2;
-    const uint16_t skin = t.color565(240, 192, 140), boot = t.color565(24, 26, 34);
-    const uint16_t eye  = t.color565(58, 42, 26);
-    uint16_t deck = t.color565(255, 96, 20), deckD = t.color565(176, 58, 10);
-    uint16_t coat = t.color565(146, 60, 210), coatL = t.color565(196, 140, 250);
-    uint16_t pant = t.color565(38, 42, 54),  beanie = t.color565(255, 210, 26);
+    const uint16_t skin = (uint16_t)0xF611, boot = (uint16_t)0x18C4;
+    const uint16_t eye  = (uint16_t)0x3943;
+    uint16_t deck = (uint16_t)0xFB02, deckD = (uint16_t)0xB1C1;
+    uint16_t coat = (uint16_t)0x91FA, coatL = (uint16_t)0xC47F;
+    uint16_t pant = (uint16_t)0x2146,  beanie = (uint16_t)0xFE83;
     if (var == 1) {
-        deck = t.color565(36, 200, 190); deckD = t.color565(20, 130, 124);
-        coat = t.color565(30, 34, 46);   coatL = t.color565(96, 104, 124);
-        pant = t.color565(200, 202, 210); beanie = t.color565(255, 96, 20);
+        deck = (uint16_t)0x2657; deckD = (uint16_t)0x140F;
+        coat = (uint16_t)0x1905;   coatL = (uint16_t)0x634F;
+        pant = (uint16_t)0xCE5A; beanie = (uint16_t)0xFB02;
     } else if (var == 2) {
-        deck = t.color565(255, 232, 40); deckD = t.color565(176, 150, 10);
-        coat = t.color565(224, 46, 30);  coatL = t.color565(255, 140, 110);
-        pant = t.color565(38, 42, 54);   beanie = t.color565(240, 240, 246);
+        deck = (uint16_t)0xFF45; deckD = (uint16_t)0xB4A1;
+        coat = (uint16_t)0xE163;  coatL = (uint16_t)0xFC6D;
+        pant = (uint16_t)0x2146;   beanie = (uint16_t)0xF79E;
     }
 
     if (trick >= 3) {
@@ -6973,7 +7265,7 @@ static void snowBoarder(TFT_eSPI& t, int x, int y, int8_t carve, uint8_t trick,
 // made the first version look like a smoke machine.
 static void snowSpray(TFT_eSPI& t, int x, int gy, int8_t carve, float power, uint32_t now) {
     if (power < 0.45f) return;                 // nothing through the flat part
-    const uint16_t pw = blend(WHITE, t.color565(206, 224, 244), 70);
+    const uint16_t pw = blend(WHITE, (uint16_t)0xCF1E, 70);
     const int n = 2 + (int)(power * 2.6f);     // three or four, not eight
     for (int i = 0; i < n; i++) {
         const float ph = fmodf((float)now / 78.0f + (float)i * 2.1f, 5.0f);
@@ -6990,16 +7282,17 @@ static void snowSpray(TFT_eSPI& t, int x, int gy, int8_t carve, float power, uin
 // the arm branch used to key entirely off the pose, so there was no way
 // to have one without the other.
 static void snowYeti(TFT_eSPI& t, int x, int y, uint32_t now, YPose pose, int bulge = 0,
-                     bool holding = false, int holdDX = 0, int holdDY = 0) {
+                     bool holding = false, int holdDX = 0, int holdDY = 0,
+                     const YetiRig* rig = nullptr) {
     // Mid grey, not off-white. At (201,206,214) he quantised to
     // (219,219,255) -- within one palette step of the snow he stands on,
     // so his whole body vanished and he read as a floating head. The
     // reference sprite is plainly grey against white for the same reason.
-    const uint16_t fur = t.color565(150, 155, 168), furHi = t.color565(205, 210, 222);
-    const uint16_t furS = t.color565(100, 106, 128), mane = t.color565(120, 126, 140);
-    const uint16_t head = t.color565(49, 54, 63),   limb = t.color565(43, 48, 56);
-    const uint16_t eye = t.color565(255, 36, 20),   tooth = t.color565(255, 210, 26);
-    const uint16_t claw = t.color565(232, 237, 243);
+    const uint16_t fur = (uint16_t)0x94D5, furHi = (uint16_t)0xCE9B;
+    const uint16_t furS = (uint16_t)0x6350, mane = (uint16_t)0x7BF1;
+    const uint16_t head = (uint16_t)0x31A7,   limb = (uint16_t)0x2987;
+    const uint16_t eye = (uint16_t)0xF922,   tooth = (uint16_t)0xFE83;
+    const uint16_t claw = (uint16_t)0xEF7E;
 
     if (pose == YPose::DOWN) {
         // Face down in the snow, legs still going. The funniest of the
@@ -7015,10 +7308,16 @@ static void snowYeti(TFT_eSPI& t, int x, int y, uint32_t now, YPose pose, int bu
         t.fillRect(x + 18, y - 6, 6, 3, tooth);
         return;
     }
-    const int bob = (int)(sinf((float)now / (pose == YPose::WINDED ? 260.0f : 90.0f))
-                          * (pose == YPose::WINDED ? 2.5f : 1.5f));
-    const int B = y - bob;
-    const int lean = (pose == YPose::WINDED) ? 4 : ((pose == YPose::RECOIL) ? -6 : 0);
+    // A rig (the pet's dances) brings its own everything: no bob, its own
+    // lean and hips, a hop, and a crouch that lowers the body while the
+    // feet stay planted -- B is the body line, Bf the feet.
+    const int bob = rig ? 0 : (int)(sinf((float)now / (pose == YPose::WINDED ? 260.0f : 90.0f))
+                                    * (pose == YPose::WINDED ? 2.5f : 1.5f));
+    const int cr = rig ? rig->crouch : 0;
+    const int Bf = y - bob - (rig ? rig->hop : 0);
+    const int B = Bf + cr;
+    if (rig) bulge = rig->bulge;
+    const int lean = rig ? rig->lean : ((pose == YPose::WINDED) ? 4 : ((pose == YPose::RECOIL) ? -6 : 0));
     // The legs were detached, twice over. The body's six rows start at
     // B-38 and are 22 tall, so the belly ends at B-16 -- and the legs
     // started at B-13, leaving three pixels of night between his hips
@@ -7028,26 +7327,29 @@ static void snowYeti(TFT_eSPI& t, int x, int y, uint32_t now, YPose pose, int bu
     // Legs now start at B-17, one pixel INTO the bottom body row so
     // there is no seam at any bob offset, and they carry half the lean:
     // his hips move with him, just less than his shoulders do.
-    const int hip = lean / 2;
+    const int hip = rig ? rig->hip : lean / 2;
     // A gait, in opposition. Free -- it moves rectangles that were being
     // drawn anyway -- and a running character with rigid legs was the
     // other half of why he read as a cardboard cutout.
-    const int gait = (pose == YPose::RUN) ? (int)(sinf((float)now / 90.0f) * 4.0f) : 0;
-    t.fillRect(x - 8 + hip, B - 17, 4, 15, limb);
-    t.fillRect(x + 4 + hip, B - 17, 4, 15, limb);
+    const int gait = (!rig && pose == YPose::RUN) ? (int)(sinf((float)now / 90.0f) * 4.0f) : 0;
+    t.fillRect(x - 8 + hip, B - 17, 4, 15 - cr, limb);
+    t.fillRect(x + 4 + hip, B - 17, 4, 15 - cr, limb);
     // Feet swing fore and aft, and the trailing one lifts off the snow.
-    t.fillRect(x - 12 + hip + gait, B - 3 - ((gait > 2) ? 1 : 0), 8, 3, limb);
-    t.fillRect(x +  4 + hip - gait, B - 3 - ((gait < -2) ? 1 : 0), 8, 3, limb);
-    static const int8_t  gw[6] = { 8, 10, 11, 11, 10, 8 };
-    static const uint8_t gh[6] = { 3, 3, 4, 5, 4, 3 };
-    int yy = B - 38;
-    for (int i = 0; i < 6; i++) {
-        const int extra = (bulge && i >= 1 && i <= 4) ? bulge : 0;
-        t.fillRect(x - gw[i] - extra + lean, yy, (gw[i] + extra) * 2, gh[i], fur);
-        yy += gh[i];
-    }
-    t.fillRect(x - 11 + lean, B - 33, 3, 14, furS);
-    t.fillRect(x + 6 + lean,  B - 35, 4, 12, furHi);
+    t.fillRect(x - 12 + hip + gait, Bf - 3 - ((gait > 2) ? 1 : 0) - (rig ? rig->lLift : 0), 8, 3, limb);
+    t.fillRect(x +  4 + hip - gait, Bf - 3 - ((gait < -2) ? 1 : 0) - (rig ? rig->rLift : 0), 8, 3, limb);
+    // The torso, drawn once the arm that goes behind him (a rig's) is down.
+    auto drawBody = [&]() {
+        static const int8_t  gw[6] = { 8, 10, 11, 11, 10, 8 };
+        static const uint8_t gh[6] = { 3, 3, 4, 5, 4, 3 };
+        int yy = B - 38;
+        for (int i = 0; i < 6; i++) {
+            const int extra = (bulge && i >= 1 && i <= 4) ? bulge : 0;
+            t.fillRect(x - gw[i] - extra + lean, yy, (gw[i] + extra) * 2, gh[i], fur);
+            yy += gh[i];
+        }
+        t.fillRect(x - 11 + lean, B - 33, 3, 14, furS);
+        t.fillRect(x + 6 + lean,  B - 35, 4, 12, furHi);
+    };
     // ---- arms: shoulder, elbow, hand ---------------------------------
     // What was here before was two dark bars floating beside him. The arm
     // rect ran y B-40..B-28 at x-20..x-16, while the torso's widest row
@@ -7063,9 +7365,13 @@ static void snowYeti(TFT_eSPI& t, int x, int y, uint32_t now, YPose pose, int bu
     // instead of being bolted to the side of it. Only the forearm goes
     // dark. The colour change does as much work here as the geometry.
     const int jy = B - 34;
-    for (int8_t sd = -1; sd <= 1; sd += 2) {
+    auto arm = [&](int sd) {
         int ex, ey, hx, hy;
-        if (holding || pose == YPose::EAT || pose == YPose::RECOIL) {
+        if (rig) {
+            // Straight from the rig: whatever the dance says this frame.
+            const int8_t* a = rig->arms[sd < 0 ? 0 : 1];
+            ex = a[0]; ey = a[1]; hx = a[2]; hy = a[3];
+        } else if (holding || pose == YPose::EAT || pose == YPose::RECOIL) {
             // Reaching. Held rather than cycling -- this is a gesture with
             // a victim on the end of it, not a loop. holdDX/holdDY let the
             // eat sequence walk the hands from the snow up to eye level
@@ -7109,19 +7415,28 @@ static void snowYeti(TFT_eSPI& t, int x, int y, uint32_t now, YPose pose, int bu
             const int e = (c == 1) ? 1 : 0;
             t.fillRect(ahx - 4 + c * 3, ahy + 3 - e, 2, 4 + e, claw);
         }
+    };
+    const int behind = rig ? rig->behind : 0;
+    if (behind) arm(behind);
+    drawBody();
+    for (int sd = -1; sd <= 1; sd += 2) if (sd != behind) arm(sd);
+    // The head can click a pixel off the body (a rig's headShift); eyes can
+    // go dark for a blink; the mouth opens as wide as the rig says.
+    const int hl = lean + (rig ? rig->headShift : 0);
+    t.fillRect(x - 11 + hl, B - 52, 22, 4, mane);
+    t.fillRect(x - 13 + hl, B - 50, 3, 7, mane);
+    t.fillRect(x + 10 + hl, B - 50, 3, 7, mane);
+    t.fillRect(x - 10 + hl, B - 49, 20, 13, head);
+    if (!rig || !rig->eyesOff) {
+        t.fillRect(x - 7 + hl, B - 45, 6, 4, eye);
+        t.fillRect(x + 1 + hl, B - 45, 6, 4, eye);
+        t.fillRect(x - 7 + hl, B - 46, 3, 2, eye);
+        t.fillRect(x + 4 + hl, B - 46, 3, 2, eye);
     }
-    t.fillRect(x - 11 + lean, B - 52, 22, 4, mane);
-    t.fillRect(x - 13 + lean, B - 50, 3, 7, mane);
-    t.fillRect(x + 10 + lean, B - 50, 3, 7, mane);
-    t.fillRect(x - 10 + lean, B - 49, 20, 13, head);
-    t.fillRect(x - 7 + lean, B - 45, 6, 4, eye);
-    t.fillRect(x + 1 + lean, B - 45, 6, 4, eye);
-    t.fillRect(x - 7 + lean, B - 46, 3, 2, eye);
-    t.fillRect(x + 4 + lean, B - 46, 3, 2, eye);
-    const int th = (pose == YPose::EAT) ? 7 : ((pose == YPose::WINDED) ? 6 : 4);
-    t.fillRect(x - 7 + lean, B - 40, 14, th, tooth);
-    for (int i = 0; i < 4; i++) t.fillRect(x - 4 + i * 3 + lean, B - 40, 1, th, head);
-    if (pose == YPose::EAT) t.fillRect(x - 7 + lean, B - 40 + th / 2, 14, 1, head);
+    const int th = rig ? rig->mouth : ((pose == YPose::EAT) ? 7 : ((pose == YPose::WINDED) ? 6 : 4));
+    t.fillRect(x - 7 + hl, B - 40, 14, th, tooth);
+    for (int i = 0; i < 4; i++) t.fillRect(x - 4 + i * 3 + hl, B - 40, 1, th, head);
+    if (!rig && pose == YPose::EAT) t.fillRect(x - 7 + hl, B - 40 + th / 2, 14, 1, head);
 }
 
 // He is not only the hill's any more: the pet draws him too. Two of his five
@@ -7135,6 +7450,10 @@ void drawYeti(TFT_eSPI& t, int x, int baseY, uint32_t now, YetiPose pose) {
     case YetiPose::STAND:  break;
     }
     snowYeti(t, x, baseY, now, p);
+}
+
+void drawYetiRig(TFT_eSPI& t, int x, int baseY, uint32_t now, const YetiRig& r) {
+    snowYeti(t, x, baseY, now, YPose::WINDED, 0, false, 0, 0, &r);
 }
 
 // Anything the background needs drawn ON TOP of the mascot. Called by
@@ -7153,14 +7472,17 @@ void drawBackgroundOverlay(TFT_eSPI& t, uint32_t now) {
     const int w = s_wolfSayW;
     const int yStart = s_wolfSayTop;
         auto wolfBubble = [&](const char* txt, int by, uint8_t dim, bool big) {
-            t.setTextSize(big ? 2 : 1);
+            // The howl is the 6x8 font doubled everywhere; the lines are the
+            // pets' face, like the owl's (11 high at the 6x8 font, as before).
+            const uint8_t callerFont = t.textfont;
+            if (big) { t.setTextFont(1); t.setTextSize(2); } else petFontOn(t);
             const int bw = t.textWidth(txt) + (big ? 11 : 7);
-            const int bh = big ? 20 : 11;
+            const int bh = big ? 20 : t.fontHeight() + 3;
             int bx = w - 2 - bw;
             if (bx < 1)          bx = 1;
             if (by < yStart + 1) by = yStart + 1;
-            const uint16_t paper = blend(BG, t.color565(236, 232, 218), dim);
-            const uint16_t ink   = blend(BG, t.color565(16, 12, 10), dim);
+            const uint16_t paper = blend(BG, (uint16_t)0xEF5B, dim);
+            const uint16_t ink   = blend(BG, (uint16_t)0x1061, dim);
             t.fillRect(bx, by, bw, bh, paper);
             t.drawRect(bx, by, bw, bh, ink);
             // Tail under the wolf, not under the corner of the bubble.
@@ -7173,6 +7495,7 @@ void drawBackgroundOverlay(TFT_eSPI& t, uint32_t now) {
             t.setTextColor(ink, paper);
             t.setCursor(bx + 4, by + (big ? 4 : 2));
             t.print(txt);
+            t.setTextFont(callerFont);
             t.setTextSize(1);
         };
 
@@ -7204,6 +7527,9 @@ void drawBackgroundOverlay(TFT_eSPI& t, uint32_t now) {
 }
 
 void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
+    bgst_snow::State& bgS = bgState<bgst_snow::State>(BGS_SNOW);
+    auto& s_flk = bgS.s_flk;
+    auto& s_snowInit = bgS.s_snowInit;
     const int w = t.width();
     // One pixel of air above the counters. The bank already runs down
     // OVER the headline row -- that text sits at
@@ -7238,6 +7564,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         s_lodgeX = (float)(w + 140);
         for (uint8_t i = 0; i < PROP_N; i++)   { s_prop[i].x = (float)(i * (w + 70) / PROP_N); s_prop[i].b = (uint8_t)(i % 3); }
         s_nearX = (float)(w + 120);
+        s_iglooX = (float)(w + 40);         // the first one soon
         s_snLastMs = now; s_dawnAt = now;
         for (uint8_t i = 0; i < RIDER_N; i++) {
             s_rid[i].x = -40.0f; s_rid[i].air = 0.0f; s_rid[i].vy = 0.0f;
@@ -7285,7 +7612,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
 
     // ---- bank, and the tracks filling back in ------------------------
     if (step) {
-        static float acc = 0.0f;
+        float& acc = bgS.acc;
         acc += ds;
         if (acc > 6.0f) {
             acc = 0.0f;
@@ -7446,7 +7773,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // the sky rather than one soft gradient. Sets as dawn comes up.
     if (dawn < 0.92f) {
         const int mx = (int)(w * 0.16f), my = yStart + 30 + (int)(dawn * 46.0f);
-        const uint16_t moon = blend(t.color565(232, 240, 252), skyTop, (uint16_t)(dawn * 200.0f));
+        const uint16_t moon = blend((uint16_t)0xEF9F, skyTop, (uint16_t)(dawn * 200.0f));
         // Halo blended against the sky AT THE MOON'S HEIGHT, not against
         // skyTop. Using skyTop drew a disc darker than its surroundings
         // -- a hole in the sky rather than a glow, because the gradient
@@ -7492,7 +7819,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // moment dawn warms the horizon. Snow takes a little of the light but
     // it does not become the light, so the haze is weaker and is pulled
     // most of the way to white before it is mixed in.
-    const uint16_t farSnow = blend(t.color565(196, 214, 236),
+    const uint16_t farSnow = blend((uint16_t)0xC6BD,
                                    blend(haze, WHITE, 160), 70);
     t.fillRect(0, ridgeY, w, yBot - ridgeY, farSnow);
     // The lodge sits ON the ridge line and travels with the far plane, so
@@ -7517,7 +7844,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // ---- the slope ---------------------------------------------------
     const uint16_t snowLit = blend(WHITE, VAPOR_BLUE, (uint16_t)(16 + inten * 26.0f));
     const uint16_t snowDim = blend(snowLit, VAPOR_BLUE, 74);
-    const uint16_t trackC  = blend(snowDim, t.color565(120, 160, 205), 150);
+    const uint16_t trackC  = blend(snowDim, (uint16_t)0x7D19, 150);
     const int colW = (w + SNOW_COLS - 1) / SNOW_COLS;
     for (uint8_t i = 0; i < SNOW_COLS; i++) {
         const int x0 = i * w / SNOW_COLS, gy = groundAt(x0 + colW / 2);
@@ -7560,23 +7887,38 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         }
         s_nearX -= WORLD_SPD * PL_NEAR * ds;
         if (s_nearX < -60.0f) s_nearX = (float)(w + 60 + random(0, 700));
+        // The igloo goes by on the slope about every half minute, so nobody
+        // waits long for a knock -- and less often once he's yours.
+        s_iglooX -= WORLD_SPD * PL_ACT * ds;
+        if (s_iglooX < -40.0f) {
+            s_iglooX = Squachy::meatyUnlocked() ? (float)(w + 200 + random(0, 1400)) : (float)(w + 60 + random(0, 240));
+            s_iglooKnocks = 0;          // a fresh igloo, and a fresh count
+        }
     }
     for (uint8_t i = 0; i < PROP_N; i++) {
         const int px = (int)s_prop[i].x;
         if (px < -30 || px > w + 30) continue;
         const int gy = groundAt(px) + 2;
         if (s_prop[i].b == 0) {
-            t.fillRect(px - 7, gy - 8, 15, 8, t.color565(93, 106, 118));
-            t.fillRect(px - 5, gy - 10, 9, 3, t.color565(123, 137, 150));
+            t.fillRect(px - 7, gy - 8, 15, 8, (uint16_t)0x5B4E);
+            t.fillRect(px - 5, gy - 10, 9, 3, (uint16_t)0x7C52);
         } else if (s_prop[i].b == 1) {
-            t.fillRect(px - 4, gy - 8, 9, 8, t.color565(96, 62, 30));
-            t.fillRect(px - 4, gy - 9, 9, 2, t.color565(132, 88, 46));
+            t.fillRect(px - 4, gy - 8, 9, 8, (uint16_t)0x61E3);
+            t.fillRect(px - 4, gy - 9, 9, 2, (uint16_t)0x82C5);
         } else {
             // A jump. Wedge rising to the right, because that is the way
             // he is going -- a ramp facing the wrong way is a wall.
             for (int k = 0; k < 14; k++)
                 t.fillRect(px - 7 + k, gy - 1 - k, 1, k + 2, snowLit);
             t.fillRect(px + 5, gy - 15, 3, 3, snowDim);
+        }
+    }
+    {
+        const int ix = (int)s_iglooX;
+        if (ix > -30 && ix < w + 30) {
+            const int gy = groundAt(ix) + 2;
+            snowIgloo(t, ix, gy, now, snowLit, snowDim);
+            s_iglooHitX = ix; s_iglooHitY = gy; s_iglooAt = now;
         }
     }
     for (uint8_t i = 0; i < TREE_ACT; i++) {
@@ -7873,7 +8215,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
                 if (age >= EAT_GULP) {
                     // A hand on the belly. One rectangle, and it lands.
                     const int py = groundAt(yx) - 26 + (int)(sinf((float)now / 110.0f) * 2.0f);
-                    t.fillRect(yx - 3, py, 8, 4, t.color565(232, 237, 243));
+                    t.fillRect(yx - 3, py, 8, 4, (uint16_t)0xEF7E);
                 }
             } else {
                 snowYeti(t, yx, groundAt(yx), now, p);
@@ -7882,7 +8224,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
             if (p == YPose::RECOIL && s_chaseTgt >= 0 && s_rid[s_chaseTgt].live) {
                 const int sx = (int)s_rid[s_chaseTgt].x;
                 t.drawLine(sx + 4, groundAt(sx) - 22, yx - 8, groundAt(yx) - 30,
-                           t.color565(58, 64, 73));
+                           (uint16_t)0x3A09);
             }
         }
     }
@@ -7942,12 +8284,12 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     }
     if (s_dogX > -24.0f && s_dogX < (float)w + 24.0f) {
         const int dx = (int)s_dogX, dy = groundAt(dx);
-        const uint16_t dog = t.color565(181, 112, 40), dogD = t.color565(132, 78, 26);
+        const uint16_t dog = (uint16_t)0xB385, dogD = (uint16_t)0x8263;
         const int gait = (int)(sinf((float)now / 95.0f) * 2.0f);
         t.fillRect(dx - 8, dy - 10, 15, 7, dog);
         t.fillRect(dx + 5, dy - 15, 8, 7, dog);              // head
         t.fillRect(dx + 11, dy - 16, 3, 4, dogD);            // ear
-        t.fillRect(dx + 12, dy - 11, 3, 2, t.color565(40, 30, 24));
+        t.fillRect(dx + 12, dy - 11, 3, 2, (uint16_t)0x28E3);
         t.fillRect(dx - 11, dy - 13, 4, 5, dogD);            // tail, up
         t.fillRect(dx - 6, dy - 4 + gait, 3, 4, dogD);
         t.fillRect(dx + 2, dy - 4 - gait, 3, 4, dogD);
@@ -7962,7 +8304,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         t.fillRect(hx + 6, hy2 - 14, 2, 6, WHITE);           // ears, laid back
         t.fillRect(hx + 3, hy2 - 14, 2, 6, WHITE);
         t.fillRect(hx - 6, hy2 - 3, 3, 3, WHITE);            // scut
-        t.fillRect(hx + 7, hy2 - 8, 2, 2, t.color565(180, 60, 60));
+        t.fillRect(hx + 7, hy2 - 8, 2, 2, (uint16_t)0xB1E7);
     }
     if (s_birdAt && now - s_birdAt < 2600u) {
         // Startled off a pine by the jump. They climb and scatter.
@@ -8047,8 +8389,44 @@ static const uint8_t  GIB_CITY = 16;      // slots for the still rear skyline
 static const float    GIB_CAMY =  70.0f;  // camera height above the floor
 static const float    GIB_SPEED =  0.20f; // world units per millisecond
 
+// -DSQW_GIB_PROFILE=1 (bench): microseconds per part of the Gibson, and of
+// its sky, every 32 frames on the console.
+#if SQW_GIB_PROFILE
+static uint32_t s_gp[8], s_gpN = 0, s_gpAt = 0;
+#define GP_MARK(i) do { const uint32_t _m = micros(); s_gp[i] += _m - s_gpAt; s_gpAt = _m; } while (0)
+static uint32_t s_gs[6], s_gsAt = 0;
+#define GS_MARK(i) do { const uint32_t _m = micros(); s_gs[i] += _m - s_gsAt; s_gsAt = _m; } while (0)
+#else
+#define GP_MARK(i) do {} while (0)
+#define GS_MARK(i) do {} while (0)
+#endif
+namespace bgst_gib {
+// xf/wf are thousandths of the panel width and hf thousandths of the band
+// height, measured at closest approach.
+struct Tw { int16_t xf; uint16_t wf, hf, z0; uint8_t hue; };
+struct CityB { uint16_t xf, wf, hf; uint8_t hue, tone; };
+struct State {
+    Tw       tw[GIB_N] = {};
+    bool     inited = false;
+    uint32_t lastMs = 0;
+    float    flyZ   = 0.0f;
+    uint32_t lockAt = 0, lockFirst = 0, lockMac = 0;
+    int8_t   lockIdx  = -1;
+    DetectionType lockType = DetectionType::UNKNOWN;
+    CityB    city[GIB_CITY] = {};
+    uint8_t  cityN   = 0;
+    bool     cityGen = false;
+    uint8_t  peak[14] = {0};
+    uint32_t peakAt = 0;
+};
+}  // namespace bgst_gib
+
 void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
                 const DetectionEngine& eng) {
+#if SQW_GIB_PROFILE
+    s_gpAt = micros();
+#endif
+    bgst_gib::State& bgS = bgState<bgst_gib::State>(BGS_GIBSON);
     const int w = t.width();
     if (yEnd - yStart < 48) return;
 
@@ -8111,10 +8489,9 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
 
     // ---- the corridor, laid out once ---------------------------------
     // xf/wf are thousandths of the panel width and hf thousandths of the band
-    // height, measured at closest approach.
-    struct Tw { int16_t xf; uint16_t wf, hf, z0; uint8_t hue; };
-    static Tw   tw[GIB_N];
-    static bool inited = false;
+    // height, measured at closest approach (bgst_gib::Tw).
+    auto& tw = bgS.tw;
+    auto& inited = bgS.inited;
     if (!inited) {
         for (uint8_t i = 0; i < GIB_N; i++) {
             const uint32_t r = (uint32_t)(i + 1) * 2654435761u;
@@ -8160,18 +8537,12 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
 
     // Frame-rate independent flight, with the same dt clamp the starfield uses
     // so one stalled frame does not teleport the camera down the corridor.
-    static uint32_t lastMs = 0;
-    static float    flyZ   = 0.0f;
-    // R10 / SquachEmit R14.3 parity: the caller supplies the SAME now to
-    // the two CYD32/ST7798 bands. The second pass must reuse flyZ exactly.
-    // Previously now == lastMs meant dt=16 (!), moving the camera again
-    // between the upper and lower panel. This also accumulated phantom
-    // movement on any repeated-timestamp draw. A genuine later frame
-    // advances once; the first ever call retains the original 16 ms seed.
-    uint32_t dt = !lastMs ? 16u : (now == lastMs ? 0u : (uint32_t)(now - lastMs));
+    auto& lastMs = bgS.lastMs;
+    auto& flyZ   = bgS.flyZ;
+    uint32_t dt = (lastMs && now > lastMs) ? (now - lastMs) : 16u;
     if (dt > 100u) dt = 100u;
-    if (now != lastMs) lastMs = now;
-    if (dt) flyZ = fmodf(flyZ + (float)dt * GIB_SPEED, (float)GIB_SPAN);
+    lastMs = now;
+    flyZ = fmodf(flyZ + (float)dt * GIB_SPEED, (float)GIB_SPAN);
 
     auto depthOf = [&](uint8_t i) {
         // Recycling at the reference depth made towers pop out of existence
@@ -8190,9 +8561,9 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
     // firstSeen plus the MAC is what separates "a new thing" from "that thing
     // again".
     static const uint32_t LOCK_MS = 4200;
-    static uint32_t lockAt = 0, lockFirst = 0, lockMac = 0;
-    static int8_t   lockIdx  = -1;
-    static DetectionType lockType = DetectionType::UNKNOWN;
+    auto& lockAt = bgS.lockAt; auto& lockFirst = bgS.lockFirst; auto& lockMac = bgS.lockMac;
+    auto& lockIdx  = bgS.lockIdx;
+    auto& lockType = bgS.lockType;
 
     if (eng.logCount()) {
         const Detection* d = eng.logAt(0);
@@ -8232,6 +8603,10 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
     const float    lockA   = 1.0f - lockK * 0.7f;
     const uint16_t lockCol = colorFor(lockType);
 
+    GP_MARK(0);
+#if SQW_GIB_PROFILE
+    s_gsAt = micros();
+#endif
     // ---- night sky ---------------------------------------------------
     t.fillRect(0, yStart, w, yEnd - yStart, BG);
     {
@@ -8306,6 +8681,7 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         // repainted as the moon tinted by that beam, at the same strength the
         // beam has against the sky. Under a thousand pixels, before the skyline,
         // so the buildings still eclipse it as before.
+        GS_MARK(0);
         int  tri[2][3][6];                       // [beam][level][x0,y0,x1,y1,x2,y2]
         bool triOn[2] = { false, false };
         {
@@ -8345,6 +8721,7 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         // as fillTriangle() was handed them, so the tint stops precisely where
         // the beam does, and the moon's own colour at each pixel is worked out
         // from the same three craters it was drawn with.
+        GS_MARK(1);
         if (moonOn && (triOn[0] || triOn[1])) {
             static const uint8_t TINT[3] = { 96, 66, 44 };   // core, middle, edge
             auto inside = [](const int* v, int px, int py) {
@@ -8355,7 +8732,25 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
             };
             auto inCircle = [](int dx, int dy, int r) { return dx * dx + dy * dy <= r * r; };
             const int R = mr + 2;
-            for (int py = my - R; py <= my + R; py++) {
+            // Each beam triangle's bounding box, so a pixel nowhere near a
+            // beam skips the three edge tests -- for every pixel of the moon,
+            // every frame, those were 3.9 ms of the Gibson on the ESP32-C5
+            // (2026-10-12). The same pixels come out either way.
+            int  box[2][3][4];   // [beam][level][x0, y0, x1, y1]
+            bool nearMoon = false;
+            auto lo3 = [](int a, int b, int c) { return a < b ? (a < c ? a : c) : (b < c ? b : c); };
+            auto hi3 = [](int a, int b, int c) { return a > b ? (a > c ? a : c) : (b > c ? b : c); };
+            for (uint8_t L = 0; L < 2; L++) {
+                if (!triOn[L]) continue;
+                for (int q = 0; q < 3; q++) {
+                    const int* v = tri[L][q];
+                    int* b = box[L][q];
+                    b[0] = lo3(v[0], v[2], v[4]); b[2] = hi3(v[0], v[2], v[4]);
+                    b[1] = lo3(v[1], v[3], v[5]); b[3] = hi3(v[1], v[3], v[5]);
+                    if (b[2] >= mx - R && b[0] <= mx + R && b[3] >= my - R && b[1] <= my + R) nearMoon = true;
+                }
+            }
+            for (int py = my - R; nearMoon && py <= my + R; py++) {
                 if (py < yStart) continue;
                 for (int px = mx - R; px <= mx + R; px++) {
                     const int dx = px - mx, dy = py - my;
@@ -8364,8 +8759,11 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
                     int lvl = 3;
                     for (uint8_t L = 0; L < 2; L++) {
                         if (!triOn[L]) continue;
-                        for (int q = 0; q < 3 && q < lvl; q++)
+                        for (int q = 0; q < 3 && q < lvl; q++) {
+                            const int* b = box[L][q];
+                            if (px < b[0] || px > b[2] || py < b[1] || py > b[3]) continue;
                             if (inside(tri[L][q], px, py)) { lvl = q; break; }
+                        }
                     }
                     if (lvl > 2) continue;
                     uint16_t base = halo;
@@ -8393,10 +8791,10 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         // screens that draw this background each hand it a different band
         // height, so anything baked in pixels is right on one of them and wrong
         // on the other two.
-        struct CityB { uint16_t xf, wf, hf; uint8_t hue, tone; };
-        static CityB  city[GIB_CITY];
-        static uint8_t cityN   = 0;
-        static bool    cityGen = false;
+        GS_MARK(2);
+        auto& city    = bgS.city;            // bgst_gib::CityB
+        auto& cityN   = bgS.cityN;
+        auto& cityGen = bgS.cityGen;
         if (!cityGen) {
             cityGen = true;
             uint16_t cx = 6;
@@ -8560,6 +8958,8 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         }
     }
 
+    GS_MARK(3);
+    GP_MARK(1);
     // ---- floor -------------------------------------------------------
     {
         const float spacing = (float)GIB_SPAN / 17.0f;
@@ -8619,6 +9019,7 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         }
     }
 
+    GP_MARK(2);
     // ---- channel meter bridge ----------------------------------------
     // Thirteen live channel levels down the right edge, drawn BEFORE the
     // corridor so the towers pass in front of it.
@@ -8640,8 +9041,8 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
             // and decays it 4 every 200 ms, which is fast enough that the bars
             // twitch; without a slower mark on top there is nothing steady
             // enough to actually read a level off.
-            static uint8_t  peak[14] = {0};
-            static uint32_t peakAt = 0;
+            auto& peak   = bgS.peak;
+            auto& peakAt = bgS.peakAt;
             if (now - peakAt > 90u) {
                 peakAt = now;
                 for (uint8_t c = 1; c <= 13; c++) if (peak[c]) peak[c]--;
@@ -8679,6 +9080,7 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         }
     }
 
+    GP_MARK(3);
     // ---- towers, far to near -----------------------------------------
     uint8_t order[GIB_N];
     float   zs[GIB_N];
@@ -8856,34 +9258,42 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         }
     }
 
+    GP_MARK(4);
     // ---- the instrument ----------------------------------------------
+    // In whole numbers, x 256 throughout (isin256, turnOf): two or three
+    // sines for every other column, and on the ESP32-C5 -- no floating-point
+    // unit -- that was most of a 60 ms background on the Marauder V8
+    // (2026-10-12). The shape is the same; only the arithmetic moved.
     const int      mid = yStart + bandH * 56 / 100;
-    const float    lim = (float)bandH * 0.24f;
+    const int32_t  lim = bandH * 6144 / 100;            // x 256: bandH x 0.24
     const uint16_t traceCol = locked ? blend(traceLit, lockCol, (uint16_t)(90.0f * lockA))
                                      : traceLit;
+    const uint16_t t300 = turnOf(now, 300.0f), t190 = turnOf(now, 190.0f), t38 = turnOf(now, 38.0f);
+    const int32_t  lockLeft = locked ? (int32_t)((1.0f - lockK) * 256.0f) : 0;   // x 256
     int prevY = mid;
     for (int x = 0; x < w; x += 2) {
-        const float chf = 1.0f + (float)x * 12.0f / (float)(w - 1);
-        int c0 = (int)chf; if (c0 < 1) c0 = 1; if (c0 > 13) c0 = 13;
-        const int   c1 = (c0 < 13) ? c0 + 1 : 13;
-        const float fr = chf - (float)c0;
-        float act = ((float)eng.channelActivity((uint8_t)c0) * (1.0f - fr)
-                   + (float)eng.channelActivity((uint8_t)c1) * fr) * 0.01f;
-        if (act > 1.0f) act = 1.0f;
+        const int chf = 256 + (x * 12 * 256) / (w - 1);   // x 256: channel 1..13 across the width
+        int c0 = chf >> 8; if (c0 < 1) c0 = 1; if (c0 > 13) c0 = 13;
+        const int c1 = (c0 < 13) ? c0 + 1 : 13;
+        const int fr = chf - c0 * 256;
+        int act = ((int)eng.channelActivity((uint8_t)c0) * (256 - fr)
+                 + (int)eng.channelActivity((uint8_t)c1) * fr) / 100;   // x 256, 0..1
+        if (act > 256) act = 256;
 
-        float v = sinf((float)x * 0.062f + (float)now / 300.0f) * lim * 0.15f
-                + sinf((float)x * 0.171f - (float)now / 190.0f) * lim * 0.10f;
-        v -= act * lim * 0.85f;                    // real traffic pushes the trace up
+        int32_t v = isin256((uint16_t)(x * 647  + t300)) * lim * 15 / 25600     // x 0.062 rad, x 0.15
+                  + isin256((uint16_t)(x * 1784 - t190)) * lim * 10 / 25600;    // x 0.171 rad, x 0.10
+        v -= act * lim * 85 / 25600;                // real traffic pushes the trace up
         if (locked) {
-            const float d = (float)(x - ringX);
-            float bell = 1.0f / (1.0f + d * d * 0.0011f);
-            bell *= bell;                       // tails tight enough to be local
-            v += bell * sinf(d * 0.42f - (float)now / 38.0f) * lim * 1.7f * (1.0f - lockK);
+            const int d = x - ringX;
+            int32_t bell = 65536 / (256 + d * d * 282 / 1000);   // x 256: 1 / (1 + d^2 x 0.0011)
+            bell = bell * bell / 256;                // tails tight enough to be local
+            v += (int32_t)((int64_t)bell * isin256((uint16_t)(d * 4381 - t38)) * lim * 17 * lockLeft
+                           / ((int64_t)10 * 256 * 256 * 256));   // d x 0.42 rad, x 1.7
         }
         if (v >  lim) v =  lim;
         if (v < -lim) v = -lim;
 
-        const int y = mid + (int)v;
+        const int y = mid + v / 256;
         int a = (y < prevY) ? y : prevY;
         int b = (y > prevY) ? y : prevY;
         if (a < yStart)   a = yStart;
@@ -8892,6 +9302,7 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         prevY = y;
     }
 
+    GP_MARK(5);
     // ---- the feed ----------------------------------------------------
     t.setTextSize(1);
     const uint8_t step = (uint8_t)((now / 620u) % GIB_FEED_N);
@@ -8927,6 +9338,17 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
     const int labelY = yStart + 1;
     t.setCursor(labelY < ICON_BOX_H ? SETTINGS_ICON_W + 3 : 3, labelY);
     t.print("GIBSON // 2.4GHz");
+    GP_MARK(6);
+#if SQW_GIB_PROFILE
+    if (++s_gpN == 32) {
+        Serial.printf("[gib] us/frame: setup %lu  sky %lu  floor %lu  meters %lu  towers %lu  trace %lu  feed %lu\n",
+                      s_gp[0] / 32, s_gp[1] / 32, s_gp[2] / 32, s_gp[3] / 32, s_gp[4] / 32, s_gp[5] / 32, s_gp[6] / 32);
+        Serial.printf("[gib] sky: fill+stars+moon %lu  beams %lu  moon-in-beams %lu  city %lu\n",
+                      s_gs[0] / 32, s_gs[1] / 32, s_gs[2] / 32, s_gs[3] / 32);
+        memset(s_gs, 0, sizeof s_gs);
+        memset(s_gp, 0, sizeof s_gp); s_gpN = 0;
+    }
+#endif
 }
 
 
@@ -8934,17 +9356,22 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
 // paint the sky) and drawSunsetSun (to paint its horizon-cutout
 // stripes with the matching sky color instead of a flat erase) so the
 // sun reads as sinking INTO the sky rather than punching a hole in it.
+//
+// In 1/256ths rather than floats: it is asked once per sky row and once per
+// water row, and on the ESP32-C5 (no floating-point unit) the float version
+// was a measurable slice of SYNTHWAVE's frame.
 static uint16_t sunsetSkyColorAt(TFT_eSPI& t, int y, int yTop, int yHoriz) {
-    float tt = (float)(y - yTop) / (float)(yHoriz - yTop);
-    if (tt < 0.0f) tt = 0.0f;
-    if (tt > 1.0f) tt = 1.0f;
+    const int span = yHoriz - yTop;
+    int tt = span > 0 ? ((y - yTop) * 256) / span : 0;   // 0..256
+    if (tt < 0)   tt = 0;
+    if (tt > 256) tt = 256;
     uint8_t r, g, b;
-    if (tt < 0.5f) {
-        float bl = tt * 2.0f;
-        r = (uint8_t)(15 + bl * 150); g = 0; b = (uint8_t)(55 - bl * 20);
+    if (tt < 128) {
+        const int bl = tt * 2;
+        r = (uint8_t)((15 * 256 + bl * 150) / 256); g = 0; b = (uint8_t)((55 * 256 - bl * 20) / 256);
     } else {
-        float bl = (tt - 0.5f) * 2.0f;
-        r = (uint8_t)(165 + bl * 90); g = (uint8_t)(bl * 75); b = (uint8_t)(35 - bl * 15);
+        const int bl = (tt - 128) * 2;
+        r = (uint8_t)((165 * 256 + bl * 90) / 256); g = (uint8_t)((bl * 75) / 256); b = (uint8_t)((35 * 256 - bl * 15) / 256);
     }
     return t.color565(r, g, b);
 }
@@ -8976,11 +9403,11 @@ void drawSunsetSky(TFT_eSPI& t, uint32_t now, int yTop, int yHoriz) {
 }
 
 void drawSunsetSun(TFT_eSPI& t, int cx, int cy, int r, int yTop, int yHoriz) {
-    t.fillCircle(cx, cy, r,      t.color565(255,  50,  80));
-    t.fillCircle(cx, cy, r -  6, t.color565(255, 100,  40));
-    t.fillCircle(cx, cy, r - 13, t.color565(255, 165,  20));
-    t.fillCircle(cx, cy, r - 20, t.color565(255, 215,  70));
-    t.fillCircle(cx, cy, r - 27 > 0 ? r - 27 : 1, t.color565(255, 240, 150));
+    t.fillCircle(cx, cy, r,      (uint16_t)0xF98A);
+    t.fillCircle(cx, cy, r -  6, (uint16_t)0xFB25);
+    t.fillCircle(cx, cy, r - 13, (uint16_t)0xFD22);
+    t.fillCircle(cx, cy, r - 20, (uint16_t)0xFEA8);
+    t.fillCircle(cx, cy, r - 27 > 0 ? r - 27 : 1, (uint16_t)0xFF92);
 
     // Horizon cutout stripes, widening toward the bottom, each painted
     // with the sky color at that exact row so the sun blends into the
@@ -8993,7 +9420,7 @@ void drawSunsetSun(TFT_eSPI& t, int cx, int cy, int r, int yTop, int yHoriz) {
         int half = (int)sqrtf((float)(r * r - delta * delta));
         t.fillRect(cx - half, sy2, half * 2, 2, sunsetSkyColorAt(t, sy2, yTop, yHoriz));
     }
-    t.drawCircle(cx, cy, r, t.color565(255, 235, 235));
+    t.drawCircle(cx, cy, r, (uint16_t)0xFF5D);
 }
 
 void drawSeagulls(TFT_eSPI& t, uint32_t now, int yTop, int yHoriz) {
@@ -9036,7 +9463,7 @@ void drawSeagulls(TFT_eSPI& t, uint32_t now, int yTop, int yHoriz) {
         }
     }
 
-    uint16_t col = t.color565(25, 10, 45);
+    uint16_t col = (uint16_t)0x1845;
     for (int i = 0; i < N; i++) {
         int bx = birds[i].x, by = birds[i].y;
         if (bx < -8 || bx > w + 8 || by < yTop || by >= yHoriz) continue;
@@ -9052,8 +9479,8 @@ void drawRetroFloor(TFT_eSPI& t, uint32_t now, int yHoriz, int yBottom) {
         uint8_t b = (uint8_t)(15 + 30 * tt);
         t.drawFastHLine(0, y, w, t.color565(b, 0, (uint8_t)(b * 0.7f)));
     }
-    t.drawFastHLine(0, yHoriz - 1, w, t.color565(255, 90, 130));
-    t.drawFastHLine(0, yHoriz,     w, t.color565(140, 25,  70));
+    t.drawFastHLine(0, yHoriz - 1, w, (uint16_t)0xFAD0);
+    t.drawFastHLine(0, yHoriz,     w, (uint16_t)0x88C8);
 
     int vanishX = w / 2;
     uint16_t gridCol = blend(BG, CYAN, 55);
@@ -9079,13 +9506,34 @@ void drawRetroFloor(TFT_eSPI& t, uint32_t now, int yHoriz, int yBottom) {
 // matching drawSunsetSun's five concentric bands. Split out so the
 // water reflection below can shade itself the same way without
 // re-drawing circles it would then have to distort.
+// sunBandColor() with rr = ad / r taken as whole numbers: the water's
+// reflection asks once a row, and the C5 has no floating point.
+static uint16_t sunBandColorAt(int ad, int r) {
+    if (ad * 100 > 88 * r) return (uint16_t)0xF98A;
+    if (ad * 100 > 72 * r) return (uint16_t)0xFB25;
+    if (ad * 100 > 54 * r) return (uint16_t)0xFD22;
+    if (ad * 100 > 36 * r) return (uint16_t)0xFEA8;
+    return                        (uint16_t)0xFF92;
+}
+// floor(sqrt(v)) for v >= 0, in whole numbers.
+static int isqrtInt(int v) {
+    if (v <= 0) return 0;
+    uint32_t x = (uint32_t)v, r = 0, bit = 1u << 30;
+    while (bit > x) bit >>= 2;
+    while (bit) {
+        if (x >= r + bit) { x -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return (int)r;
+}
 static uint16_t sunBandColor(TFT_eSPI& t, float rr) {
     if (rr > 1.0f) rr = 1.0f;
-    if (rr > 0.88f) return t.color565(255,  50,  80);
-    if (rr > 0.72f) return t.color565(255, 100,  40);
-    if (rr > 0.54f) return t.color565(255, 165,  20);
-    if (rr > 0.36f) return t.color565(255, 215,  70);
-    return                 t.color565(255, 240, 150);
+    if (rr > 0.88f) return (uint16_t)0xF98A;
+    if (rr > 0.72f) return (uint16_t)0xFB25;
+    if (rr > 0.54f) return (uint16_t)0xFD22;
+    if (rr > 0.36f) return (uint16_t)0xFEA8;
+    return                 (uint16_t)0xFF92;
 }
 
 // ---- SYNTHWAVE ------------------------------------------------------
@@ -9110,8 +9558,19 @@ static uint16_t sunBandColor(TFT_eSPI& t, float rr) {
 // gradient function and circle equation the sky and sun were drawn
 // from, one span per row -- a few hundred draw calls rather than tens
 // of thousands, and it looks identical because it is the same maths.
+// -DSQW_SYNTH_PROFILE=1 (bench): microseconds per part of the scene, every
+// 32 frames on the console. How the water was found to be 70 ms on the C5.
+#if SQW_SYNTH_PROFILE
+static uint32_t s_sp[8], s_spN = 0, s_spAt = 0;
+#define SP_MARK(i) do { const uint32_t _m = micros(); s_sp[i] += _m - s_spAt; s_spAt = _m; } while (0)
+#else
+#define SP_MARK(i) do {} while (0)
+#endif
 void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
                    float horizonFrac) {
+#if SQW_SYNTH_PROFILE
+    s_spAt = micros();
+#endif
     const int w = t.width();
     const int band = yBottom - yTop;
     if (band < 48 || w < 32) return;
@@ -9152,6 +9611,7 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
         t.drawPixel(stx[i], yTop + sty[i], t.color565(bri, bri, (uint8_t)(bri * 0.88f)));
     }
 
+    SP_MARK(0);
     // ---- sun -------------------------------------------------------
     const int sunR  = (skyH * 4) / 5;
     const int sunCx = w / 2;
@@ -9159,6 +9619,7 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
     // horizon put the top edge off the band entirely.
     const int sunCy = yHoriz - (sunR / 4);
     drawSunsetSun(t, sunCx, sunCy, sunR, yTop, yHoriz);
+    SP_MARK(1);
 
     // ---- ridgeline -------------------------------------------------
     // Two layers, paler and taller behind, darker in front, so the
@@ -9180,7 +9641,7 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
     for (uint8_t layer = 0; layer < 2; layer++) {
         const uint8_t* pk = layer ? nearPk : farPk;
         int      maxH = layer ? nearMax : farMax;
-        uint16_t c    = layer ? t.color565(28, 4, 38) : t.color565(60, 12, 68);
+        uint16_t c    = layer ? (uint16_t)0x1824 : (uint16_t)0x3868;
         int step = w / (NPEAK - 1);
         if (step < 1) step = 1;
         for (uint8_t i = 0; i + 1 < NPEAK; i++) {
@@ -9188,13 +9649,14 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
             int h0 = (pk[i]     * maxH) / 100;
             int h1 = (pk[i + 1] * maxH) / 100;
             for (int x = x0; x <= x1 && x < w; x++) {
-                float f = (x1 > x0) ? (float)(x - x0) / (float)(x1 - x0) : 0.0f;
-                int hh = h0 + (int)((h1 - h0) * f);
+                // The straight line between the two peaks, in whole numbers.
+                const int hh = h0 + (x1 > x0 ? ((h1 - h0) * (x - x0)) / (x1 - x0) : 0);
                 if (hh > 0) t.drawFastVLine(x, yHoriz - hh, hh, c);
             }
         }
     }
 
+    SP_MARK(2);
     // ---- birds -----------------------------------------------------
     // Drawn after the ridgeline so nothing occludes them: they are the
     // nearest thing in the scene. Position is derived straight from
@@ -9220,19 +9682,21 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
             }
             birdsInited = true; birdW = w; birdH = skyH;
         }
-        const uint16_t birdCol = t.color565(26, 6, 34);
-        const float    span    = (float)(w + 28);
+        const uint16_t birdCol = (uint16_t)0x1824;
+        const uint32_t span    = (uint32_t)(w + 28);
         for (uint8_t i = 0; i < NBIRD; i++) {
-            const float spd = 0.009f + (float)(i % 3) * 0.005f;   // px per ms
-            const float fx  = fmodf((float)now * spd + (float)i * 63.0f, span) - 14.0f;
-            const int   x   = (int)fx;
+            // 0.009, 0.014 or 0.019 px per ms, in whole numbers: the C5 has
+            // no floating-point unit, and a float `now` loses whole
+            // milliseconds after four hours up.
+            const uint32_t spd = 9 + (uint32_t)(i % 3) * 5;          // px per 1000 ms
+            const int   x   = (int)(((uint64_t)now * spd / 1000 + (uint32_t)i * 63) % span) - 14;
             const int   y   = yTop + birdY[i];
             if (y < yTop + 1 || y >= yHoriz - 1) continue;
             const int   sz  = birdSz[i];
             // Wing beat. Each bird carries its own phase so the flock
             // does not pulse in unison, which reads as one object.
-            const float flap = sinf((float)now / (120.0f + i * 17.0f) + (float)i * 1.7f);
-            const int   dy   = (int)(flap * (float)sz * 0.7f);
+            const int   flap = isin256((uint16_t)(turnOf(now, 120.0f + i * 17.0f) + i * 17731));   // + i x 1.7 rad
+            const int   dy   = (flap * sz * 179) / 65536;                                         // x 0.7
             if (x - sz < 0 || x + sz >= w) continue;
             // Two shallow strokes per wing give the gull kink; a single
             // straight V reads as a chevron, not a bird.
@@ -9243,12 +9707,13 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
         }
     }
 
+    SP_MARK(3);
     // ---- horizon bloom ---------------------------------------------
     for (int dy = -2; dy <= 1; dy++) {
         int y = yHoriz + dy;
         if (y < yTop || y >= yBottom) continue;
         uint8_t a = (dy == -1 || dy == 0) ? 235 : 120;
-        t.drawFastHLine(0, y, w, blend(t.color565(90, 10, 60), t.color565(255, 150, 190), a));
+        t.drawFastHLine(0, y, w, blend((uint16_t)0x5847, (uint16_t)0xFCB7, a));
     }
 
     // ---- water -----------------------------------------------------
@@ -9261,15 +9726,26 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
     // and show nothing. What reads as a moving surface is a travelling
     // *brightness* ripple, one sinf per row. The sun's reflection does
     // get displaced, because there the shape is visible.
-    const uint16_t waterBase = t.color565(10, 0, 30);
+    //
+    // All in whole numbers (isin256, turnOf): up to six sines a row, a
+    // hundred-odd rows, and on the ESP32-C5 -- no floating-point unit --
+    // each sinf() was a hundred microseconds of software arithmetic. The
+    // water alone took 70 ms of an 85 ms frame on the Marauder V8
+    // (2026-10-12). d, the depth from horizon (0) to viewer (1), is kept as
+    // the row offset dy over seaH; each "d x k radians" becomes
+    // dy x (k x 65536 / 2 pi) / seaH of a sixteen-bit turn.
+    const uint16_t waterBase = (uint16_t)0x0803;
+    const uint16_t t210 = turnOf(now, 210.0f), t130 = turnOf(now, 130.0f);
+    const uint16_t t190 = turnOf(now, 190.0f), t310 = turnOf(now, 310.0f);
+    const uint16_t t260 = turnOf(now, 260.0f), t153 = turnOf(now, 260.0f / 1.7f);
     for (int y = DrawBand::top(yHoriz); y < DrawBand::bot(yBottom); y++) {
-        const float d = (float)(y - yHoriz) / (float)seaH;   // 0 horizon, 1 viewer
-        const int srcY = yHoriz - (int)(d * skyH * 0.82f);
+        const int dy = y - yHoriz;                            // d = dy / seaH
+        const int srcY = yHoriz - (dy * skyH * 82) / (seaH * 100);
 
         // Two ripple rates so the surface never pulses uniformly.
-        float rip = sinf(d * 34.0f - (float)now / 210.0f)
-                  + 0.5f * sinf(d * 61.0f + (float)now / 130.0f);
-        int dim = (int)(196.0f - d * 118.0f + rip * 17.0f);
+        const int rip = isin256((uint16_t)((dy * 354633) / seaH - t210))            // d x 34
+                      + isin256((uint16_t)((dy * 636253) / seaH + t130)) / 2;       // d x 61
+        int dim = 196 - (dy * 118) / seaH + (rip * 17) / 256;
         if (dim < 24)  dim = 24;
         if (dim > 255) dim = 255;
         const uint16_t waterC =
@@ -9280,7 +9756,7 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
         // the mirrored row.
         const int delta = srcY - sunCy;
         if (delta <= -sunR || delta >= sunR) continue;
-        const int half = (int)sqrtf((float)(sunR * sunR - delta * delta));
+        const int half = isqrtInt(sunR * sunR - delta * delta);
         if (half <= 0) continue;
 
         // Two incommensurate rates, not one. A single sine gives gaps at
@@ -9289,27 +9765,27 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
         // frequency (and a different time rate) means the pattern never
         // repeats over the surface. They also open up toward the viewer,
         // where the water is choppier.
-        const float gapPhase = sinf(d * 62.0f - (float)now / 190.0f)
-                             + 0.55f * sinf(d * 23.0f + (float)now / 310.0f);
-        if (gapPhase > 0.05f - d * 0.40f) continue;
+        const int gap = isin256((uint16_t)((dy * 646683) / seaH - t190))                  // d x 62
+                      + (isin256((uint16_t)((dy * 239899) / seaH + t310)) * 141) / 256;   // 0.55, d x 23
+        if (gap > 13 - (dy * 102) / seaH) continue;                                       // 0.05 - d x 0.40
 
-        const float ph  = (float)now / 260.0f;
-        const float wob = sinf(d * 11.0f + ph)        * (2.0f + d * 11.0f)
-                        + sinf(d * 27.0f - ph * 1.7f) * (1.0f + d *  4.5f);
+        const int wob = (isin256((uint16_t)((dy * 114734) / seaH + t260)) * (512 + (dy * 2816) / seaH)     // d x 11, 2 + 11d
+                       + isin256((uint16_t)((dy * 281620) / seaH - t153)) * (256 + (dy * 1152) / seaH))    // d x 27, 1 + 4.5d
+                        / 65536;
 
-        const float rr = (float)(delta < 0 ? -delta : delta) / (float)sunR;
         // Blended over the water colour for this row, not over a flat
         // dark: reflected light sits *in* the surface. Blending the
         // sun's yellows against near-black was turning them olive.
-        const uint8_t a = (uint8_t)(228 - d * 128);
-        const uint16_t c = blend(waterC, sunBandColor(t, rr), a);
+        const uint8_t a = (uint8_t)(228 - (dy * 128) / seaH);
+        const uint16_t c = blend(waterC, sunBandColorAt(delta < 0 ? -delta : delta, sunR), a);
 
-        int x0 = sunCx - half + (int)wob;
+        int x0 = sunCx - half + wob;
         int xs = x0 < 0 ? 0 : x0;
         int xe = x0 + half * 2; if (xe > w) xe = w;
         if (xe > xs) t.drawFastHLine(xs, y, xe - xs, c);
     }
 
+    SP_MARK(4);
     // ---- grid ------------------------------------------------------
     // Rungs only. The converging lines to the vanishing point were
     // fighting the reflection: they cut across the sun's bands and
@@ -9326,6 +9802,14 @@ void drawSynthwave(TFT_eSPI& t, uint32_t now, int yTop, int yBottom,
         uint8_t fade = (uint8_t)(70 + tt * 185);   // brighter as it nears the viewer
         t.drawFastHLine(0, y, w, blend(BG, gridCol, fade));
     }
+    SP_MARK(5);
+#if SQW_SYNTH_PROFILE
+    if (++s_spN == 32) {
+        Serial.printf("[synth] us/frame: sky+stars %lu  sun %lu  ridge %lu  birds %lu  water %lu  grid %lu  (sun r %d, sky %d, sea %d)\n",
+                      s_sp[0] / 32, s_sp[1] / 32, s_sp[2] / 32, s_sp[3] / 32, s_sp[4] / 32, s_sp[5] / 32, sunR, skyH, seaH);
+        memset(s_sp, 0, sizeof s_sp); s_spN = 0;
+    }
+#endif
 }
 
 void drawGlitchText(TFT_eSPI& t, int y, const char* text,
@@ -9401,12 +9885,32 @@ void drawSignalRadar(TFT_eSPI& t, int cx, int cy, int r, uint32_t now,
 }
 
 static const BangersFont::Glyph* bangersFind(char c, BangersSize size) {
-    const BangersFont::Glyph* table = (size == BangersSize::LG) ? BangersFont::LG_GLYPHS : BangersFont::MD_GLYPHS;
-    uint8_t count = (size == BangersSize::LG) ? BangersFont::LG_GLYPH_COUNT : BangersFont::MD_GLYPH_COUNT;
+    const BangersFont::Glyph* table = size == BangersSize::LG ? BangersFont::LG_GLYPHS
+                                    : size == BangersSize::SM ? BangersFont::SM_GLYPHS : BangersFont::MD_GLYPHS;
+    uint8_t count = size == BangersSize::LG ? BangersFont::LG_GLYPH_COUNT
+                  : size == BangersSize::SM ? BangersFont::SM_GLYPH_COUNT : BangersFont::MD_GLYPH_COUNT;
     for (uint8_t i = 0; i < count; i++) {
         if (table[i].ch == c) return &table[i];
     }
     return nullptr;
+}
+
+// Where the ink of s actually lands, relative to the point drawBangersText is
+// given: for centring text by its letters, not by its advance box.
+void bangersInkBox(const char* s, BangersSize size, int& x0, int& y0, int& x1, int& y1) {
+    int cx = 0; x0 = y0 = 1 << 14; x1 = y1 = -(1 << 14);
+    for (const char* p = s; *p; p++) {
+        const BangersFont::Glyph* g = bangersFind(*p, size);
+        if (!g) continue;
+        if (g->w && g->h) {
+            if (cx + g->xoff < x0) x0 = cx + g->xoff;
+            if (cx + g->xoff + g->w > x1) x1 = cx + g->xoff + g->w;
+            if (g->yoff < y0) y0 = g->yoff;
+            if (g->yoff + g->h > y1) y1 = g->yoff + g->h;
+        }
+        cx += g->advance;
+    }
+    if (x1 < x0) { x0 = y0 = x1 = y1 = 0; }
 }
 
 int bangersTextWidth(const char* s, BangersSize size) {
@@ -9726,7 +10230,7 @@ void drawClockBackdrop(TFT_eSPI& t, uint32_t now, int x, int y, int w, int h, ui
         // for every pixel across. Sizes and speeds from the same ranges the
         // background uses, at its smaller end, so they are the same flock in
         // a smaller sky rather than a new drawing.
-        const uint16_t chrome = t.color565(190, 190, 150);
+        const uint16_t chrome = (uint16_t)0xBDF2;
         struct Flyer { uint16_t speed; float sc; bool toast; int8_t lift; };
         static const Flyer F[4] = {
             { 20, 0.62f, false,  0 }, { 26, 0.55f, true,  10 },
@@ -9793,9 +10297,9 @@ void drawClockBackdrop(TFT_eSPI& t, uint32_t now, int x, int y, int w, int h, ui
                 const int v = s_cfHeat[r * cols + c];
                 if (v < 4) continue;
                 uint16_t col;
-                if (v < 14)      col = blend(BG, t.color565(120, 12, 0), (uint16_t)((v - 3) * 23));
-                else if (v < 26) col = blend(t.color565(120, 12, 0), t.color565(180, 70, 0), (uint16_t)((v - 14) * 21));
-                else             col = blend(t.color565(180, 70, 0), t.color565(200, 150, 30), (uint16_t)((v - 26) * 25));
+                if (v < 14)      col = blend(BG, (uint16_t)0x7860, (uint16_t)((v - 3) * 23));
+                else if (v < 26) col = blend((uint16_t)0x7860, (uint16_t)0xB220, (uint16_t)((v - 14) * 21));
+                else             col = blend((uint16_t)0xB220, (uint16_t)0xCCA3, (uint16_t)((v - 26) * 25));
                 t.fillRect(x + c * CELL, y + h - (rows - r) * CELL + CELL, CELL, CELL, col);
             }
         }
@@ -9835,9 +10339,9 @@ void drawClockBackdrop(TFT_eSPI& t, uint32_t now, int x, int y, int w, int h, ui
             // Lit more of the time than dark, and never quite out while lit.
             float glow = (sinf((float)now / (700.0f + (float)((hsh >> 11) % 900)) + ph) + 0.35f) / 1.35f;
             if (glow < 0.0f) continue;
-            const uint16_t core = blend(BG, t.color565(230, 255, 110), (uint16_t)(110 + glow * 145.0f));
-            const uint16_t halo = blend(BG, t.color565(150, 200, 50), (uint16_t)(40 + glow * 120.0f));
-            const uint16_t far  = blend(BG, t.color565(90, 130, 30), (uint16_t)(glow * 90.0f));
+            const uint16_t core = blend(BG, (uint16_t)0xE7ED, (uint16_t)(110 + glow * 145.0f));
+            const uint16_t halo = blend(BG, (uint16_t)0x9646, (uint16_t)(40 + glow * 120.0f));
+            const uint16_t far  = blend(BG, (uint16_t)0x5C03, (uint16_t)(glow * 90.0f));
             const int ix = (int)fx, iy = (int)fy;
             if (glow > 0.5f) {
                 t.drawPixel(ix - 2, iy, far); t.drawPixel(ix + 2, iy, far);
@@ -9947,22 +10451,28 @@ void drawBangersOutline(TFT_eSPI& t, int x, int y, const char* s, uint16_t color
 // The strlen() check added below is the actual fix (forces a break the
 // moment the buffer itself would fill, independent of maxW); the wider
 // buffer just means that happens less often in the first place.
-uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
-                 char lines[][48], uint8_t maxLines) {
+// One body for both row widths: 48 for everything that has always used it,
+// 80 for running text on the large panels, where font 2 fits 70 letters to a
+// landscape line and a 48-letter row stopped every line two thirds across.
+template <size_t N>
+static uint8_t wrapInto(TFT_eSPI& t, const char* text, int maxW,
+                        char lines[][N], uint8_t maxLines) {
     // 320, not the original 160 -- fine for every short quip/bubble
     // this ran on originally, but LOG's MORE INFO panel passes real
     // paragraph-length explanations (the RSSI/confidence primer alone
     // is ~290 chars), which strncpy was silently truncating before a
-    // single word ever got wrapped.
-    char buf[320];
+    // single word ever got wrapped. The 80-letter form (the large panels)
+    // takes 640: the longest MORE INFO explanations run past 320, and with
+    // paging there is room to show every word of them.
+    char buf[N == 80 ? 640 : 320];
     strncpy(buf, text, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = 0;
 
     uint8_t n = 0;
-    char lineBuf[48] = "";
+    char lineBuf[N] = "";
     char* word = strtok(buf, " ");
     while (word) {
-        char trial[48];
+        char trial[N];
         if (lineBuf[0]) snprintf(trial, sizeof(trial), "%s %s", lineBuf, word);
         else            snprintf(trial, sizeof(trial), "%s", word);
         bool tooWide = lineBuf[0] &&
@@ -9982,9 +10492,25 @@ uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
     return n;
 }
 
+uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
+                 char lines[][48], uint8_t maxLines) {
+    return wrapInto<48>(t, text, maxW, lines, maxLines);
+}
+uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
+                 char lines[][80], uint8_t maxLines) {
+    return wrapInto<80>(t, text, maxW, lines, maxLines);
+}
+
 // Info panel geometry -- see theme.h's comment on drawInfoPanel() for
 // what this is/who uses it.
-static const uint8_t INFO_MAX_LINES = 7;
+// The compact panels' rows (and the small panels' narrow ones) and the large
+// panels' rows. A board is one or the
+// other (or neither), never both, so they share one block: 2.5 KB, not 3.6.
+static const uint8_t INFO_COMPACT_MAX = 24, INFO_WIDE_MAX = 32;
+static union {
+    char compact[INFO_COMPACT_MAX][48];
+    char wide[INFO_WIDE_MAX][80];
+} s_infoRows;
 
 static void infoRects(int screenW, int screenH,
                        int& px, int& py, int& pw, int& ph,
@@ -9996,10 +10522,15 @@ static void infoRects(int screenW, int screenH,
     // description text (size 1, see drawInfoPanel()) still needs real
     // room, and a small-margin modal reads fine here since it's the
     // only thing on screen while it's up.
+    // Wider and taller on the large panels, where the text is the body font.
+    // In portrait there it takes most of the height too: the text is
+    // size 2, 25 letters to a line, and the longest explanation needs 13.
+    const bool big = s_large;
     pw = screenW - 16;
-    if (pw > 300) pw = 300;
+    if (pw > (big ? 440 : 300)) pw = big ? 440 : 300;
     ph = screenH - 8;
-    if (ph > 260) ph = 260;
+    const int phMax = big ? (screenH > screenW ? 440 : 304) : 260;
+    if (ph > phMax) ph = phMax;
     px = (screenW - pw) / 2;
     py = (screenH - ph) / 2;
 
@@ -10009,25 +10540,93 @@ static void infoRects(int screenW, int screenH,
     squachyBaseY = py + 88;
     squachyWander = pw / 2 - 40;
     if (squachyWander < 0) squachyWander = 0;
-    textTop = py + 104;
+    textTop = py + (big ? 92 : 104);
     textMaxW = pw - 16;
 
-    btnH = 26;
+    btnH = big ? 32 : 26;
     btnW = pw - 20;
     btnX = px + 10;
     btnY = py + ph - btnH - 8;
 }
 
+// On a compact screen the text is shown a page at a time, and GOT IT reads
+// MORE until the last one. The page goes back to the first whenever the
+// panel has not been drawn for a moment, which is how a new one opens.
+static uint8_t  s_infoPage = 0, s_infoPages = 1;
+static uint32_t s_infoDrawnAt = 0;
 bool infoPanelHitDismiss(int x, int y, int screenW, int screenH) {
+    // The new card (info_card.h) takes the tap while it is the one up.
+    if (!s_compact && InfoCard::fresh(millis())) return InfoCard::tapCloses(x, y, screenW, screenH);
+    if (s_compact) {
+        const int bw = screenW - 28, bh = 18, bx = 14, by = screenH - 4 - 4 - bh;
+        if (!(x >= bx && x <= bx + bw && y >= by && y <= by + bh)) return false;
+        static uint32_t last = 0;
+        const uint32_t now = millis();
+        if (now - last < 250) return false;     // one press, one page
+        last = now;
+        if (s_infoPage + 1 < s_infoPages) { s_infoPage++; return false; }
+        s_infoPage = 0;
+        return true;
+    }
     int px, py, pw, ph, headingY, squachyCx, squachyBaseY, squachyWander, textTop, textMaxW, btnX, btnY, btnW, btnH;
     float squachyScale;
     infoRects(screenW, screenH, px, py, pw, ph, headingY, squachyCx, squachyBaseY, squachyScale, squachyWander,
               textTop, textMaxW, btnX, btnY, btnW, btnH);
-    return x >= btnX && x <= btnX + btnW && y >= btnY && y <= btnY + btnH;
+    if (!(x >= btnX && x <= btnX + btnW && y >= btnY && y <= btnY + btnH)) return false;
+    // Every panel pages its text the way the compact ones do: the button
+    // reads MORE until the last page. Only the large panels used to, so on
+    // the 2.8" and the watch a long paragraph ran on behind the button.
+    {
+        static uint32_t last = 0;
+        const uint32_t now = millis();
+        if (now - last < 250) return false;     // one press, one page
+        last = now;
+        if (s_infoPage + 1 < s_infoPages) { s_infoPage++; return false; }
+        s_infoPage = 0;
+    }
+    return true;
 }
 
 void drawInfoPanel(TFT_eSPI& t, int w, int h, uint32_t now,
                    const char* typeName, const char* text) {
+    // A detection's MORE INFO: the card main.cpp fed this frame. The primer
+    // (no typeName), Bingo and the small boards keep the panel below.
+    if (!s_compact && typeName && InfoCard::fresh(now)) { InfoCard::draw(t, w, h, now); return; }
+    if (s_compact) {
+        if (now - s_infoDrawnAt > 400) s_infoPage = 0;
+        s_infoDrawnAt = now;
+        const int px = 4, py = 4, pw = w - 8, ph = h - 8;
+        t.fillRoundRect(px, py, pw, ph, 5, BG);
+        t.drawRoundRect(px, py, pw, ph, 5, PURPLE);
+        t.setTextWrap(false);
+        int ly = py + 5;
+        if (typeName) {
+            t.setTextSize(1);
+            t.setTextColor(VAPOR_PINK, BG);
+            t.setCursor(px + (pw - t.textWidth(typeName)) / 2, ly);
+            t.print(typeName);
+            ly += 12;
+        }
+        const int btnH = 18, btnY = py + ph - btnH - 4;
+        const int per = (btnY - 3 - ly) / 10;
+        char (*lines)[48] = s_infoRows.compact;
+        t.setTextSize(1);
+        const uint8_t n = wrapText(t, text, pw - 10, lines, INFO_COMPACT_MAX);
+        s_infoPages = (uint8_t)(per > 0 ? (n + per - 1) / per : 1);
+        if (!s_infoPages) s_infoPages = 1;
+        if (s_infoPage >= s_infoPages) s_infoPage = 0;
+        t.setTextColor(WHITE, BG);
+        for (int i = s_infoPage * per; i < n && i < (s_infoPage + 1) * per; i++) {
+            t.setCursor(px + 5, ly);
+            t.print(lines[i]);
+            ly += 10;
+        }
+        char lbl[24];
+        if (s_infoPage + 1 < s_infoPages) snprintf(lbl, sizeof lbl, "[ MORE %u/%u ]", s_infoPage + 1, s_infoPages);
+        else                              snprintf(lbl, sizeof lbl, "[ GOT IT ]");
+        drawButton(t, px + 10, btnY, pw - 20, btnH, lbl, false, 1);
+        return;
+    }
     int px, py, pw, ph, headingY, squachyCx, squachyBaseY, squachyWander, textTop, textMaxW, btnX, btnY, btnW, btnH;
     float squachyScale;
     infoRects(w, h, px, py, pw, ph, headingY, squachyCx, squachyBaseY, squachyScale, squachyWander,
@@ -10047,27 +10646,76 @@ void drawInfoPanel(TFT_eSPI& t, int w, int h, uint32_t now,
 
     Squachy::drawWaving(t, squachyCx, squachyBaseY, now, squachyScale, nullptr, true, squachyWander);
 
+    // The large panels set it at size 2, a page of as many lines as fit
+    // above the button; everywhere else the size-1 seven it always had.
+    // TEXT smaller sets it at size 1 there too, still paged.
+    t.setTextSize(s_large && fontDelta(Settings::FontKind::TEXT) >= 0 ? 2 : 1);
     t.setTextWrap(false);
     t.setTextColor(WHITE, BG);
-    selectCategoryFont(t, Settings::FontKind::TEXT, "Aa 12:34", textMaxW,
-                       btnY - textTop - 3, 1);
-    char lines[INFO_MAX_LINES][48];
-    uint8_t n = wrapText(t, text, textMaxW, lines, INFO_MAX_LINES);
-    int lineH = t.fontHeight() + 4;
-    if (n * lineH > btnY - textTop - 3) {
-        t.setTextFont(1); t.setTextSize(1);
-        lineH = t.fontHeight() + 4;
-        n = wrapText(t, text, textMaxW, lines, INFO_MAX_LINES);
+    const int step = s_large ? t.fontHeight() + 3 : 12;
+    char (*wide)[80] = s_infoRows.wide;
+    // The narrow rows share the compact panel's buffer: room for a long
+    // paragraph, paged above. (Seven lines on the stack cut the rest off.)
+    char (*narrow)[48] = s_infoRows.compact;
+    int per = (btnY - 4 - textTop) / step;
+    if (per < 1) per = 1;
+    const uint8_t n = s_large ? wrapText(t, text, textMaxW, wide, INFO_WIDE_MAX)
+                              : wrapText(t, text, textMaxW, narrow, INFO_COMPACT_MAX);
+    int first = 0, last = n;
+    {
+        if (now - s_infoDrawnAt > 400) s_infoPage = 0;   // a new panel opens on page one
+        s_infoDrawnAt = now;
+        s_infoPages = (uint8_t)((n + per - 1) / per);
+        if (!s_infoPages) s_infoPages = 1;
+        if (s_infoPage >= s_infoPages) s_infoPage = 0;
+        first = s_infoPage * per;
+        last  = first + per < n ? first + per : n;
     }
     int ly = textTop;
-    for (uint8_t i = 0; i < n; i++) {
-        int lw = t.textWidth(lines[i]);
+    for (int i = first; i < last; i++) {
+        const char* line = s_large ? wide[i] : narrow[i];
+        int lw = t.textWidth(line);
         t.setCursor(px + (pw - lw) / 2, ly);
-        t.print(lines[i]);
-        ly += lineH;
+        t.print(line);
+        ly += step;
     }
-    t.setTextFont(1); t.setTextSize(1);
-    drawButton(t, btnX, btnY, btnW, btnH, "[ GOT IT ]", false, 2);
+    t.setTextSize(1);
+
+    char lbl[24];
+    if (s_infoPage + 1 < s_infoPages) snprintf(lbl, sizeof lbl, "[ MORE %u/%u ]", s_infoPage + 1, s_infoPages);
+    else                                         snprintf(lbl, sizeof lbl, "[ GOT IT ]");
+    drawButton(t, btnX, btnY, btnW, btnH, lbl, false, 2);
+}
+
+// ---- the background arena (see BgStateId near the top) --------------------
+// Sized as the largest State on this build -- they all scale with
+// SQW_BG_MAX_W and SQW_BG_DENSITY -- so a background that outgrows it is a
+// compile error in bgState() below, never a quiet overrun. A new background
+// with state goes in this list as well as in BgStateId.
+template <typename T> constexpr size_t bgMaxSize() { return sizeof(T); }
+template <typename T, typename U, typename... R> constexpr size_t bgMaxSize() {
+    return sizeof(T) > bgMaxSize<U, R...>() ? sizeof(T) : bgMaxSize<U, R...>();
+}
+static const size_t BG_ARENA_BYTES =
+    bgMaxSize<bgst_rain::State, bgst_stars::State, bgst_toast::State, bgst_aqua::State,
+              bgst_flies::State, bgst_fire::State, bgst_snow::State, bgst_gib::State>();
+alignas(8) static uint8_t s_bgArena[BG_ARENA_BYTES];
+static uint8_t s_bgOwner = BGS_NONE;
+
+// The arena, as background `id`'s State. If another background (or nobody)
+// held it, the State is built fresh first: every member back to its default,
+// exactly as the old statics started at boot. Only ever called from that
+// background's own draw function, so nothing reads the arena as one
+// background's State while another's is in it.
+template <typename T> static T& bgState(uint8_t id) {
+    static_assert(sizeof(T) <= sizeof(s_bgArena), "background state outgrew the arena -- add it to BG_ARENA_BYTES");
+    static_assert(alignof(T) <= 8, "background state needs more alignment than the arena has");
+    static_assert(std::is_trivially_destructible<T>::value, "the arena never runs destructors");
+    if (s_bgOwner != id) {
+        new (s_bgArena) T();
+        s_bgOwner = id;
+    }
+    return *reinterpret_cast<T*>(s_bgArena);
 }
 
 }  // namespace Theme

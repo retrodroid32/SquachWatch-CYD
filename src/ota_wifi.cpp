@@ -1,12 +1,14 @@
 // SquachWatch-CYD — firmware updates over WiFi. See include/ota_wifi.h.
+#include "site.h"
 #include "ota_wifi.h"
+#if defined(CROWPANEL7)
+#include "crowpanel7_backlight.h"
+#include "settings.h"
+#endif
 #include "security.h"
 #include "clock.h"
-#include "wifi_use_policy.h"
 #include <Arduino.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <HTTPClient.h>
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <string.h>
@@ -15,7 +17,7 @@
 #define FIRMWARE_VERSION "unknown"
 #endif
 #ifndef OTA_WIFI_BASE
-#define OTA_WIFI_BASE "https://retrodroid32.github.io/SquachWatch-CYD/"
+#define OTA_WIFI_BASE "http://" SQW_SITE_HOST SQW_SITE_PATH
 #endif
 
 using OtaCore::Fail;
@@ -26,7 +28,7 @@ namespace {
 const char* NVS_NS = "otawifi";
 const uint32_t JOIN_TIMEOUT_MS  = 20000;
 const uint32_t STALL_TIMEOUT_MS = 15000;
-const uint32_t TASK_STACK       = 8192;    // measured with the current HTTPS update path
+const uint32_t TASK_STACK       = 8192;    // measured 3.2 KB used over a whole plain-HTTP update (was 12 KB, sized for TLS)
 
 volatile State s_state   = State::OFF;
 volatile Fail  s_fail    = Fail::NONE;
@@ -52,16 +54,10 @@ uint8_t s_sig[80];
 uint8_t s_sigLen = 0;
 
 TaskHandle_t s_task       = nullptr;
-// Dedicated join-only test: does not enter OTA mode or touch OtaCore.
-TaskHandle_t s_testTask = nullptr;
-volatile SavedTest s_testState = SavedTest::IDLE;
-volatile uint8_t s_testDropReason = 0;
-uint8_t s_testIndex = 0;
-char s_testSsid[33] = "";
-char s_testPass[65] = "";
-// A failed USE launch used to be reported as WIFI BUSY for every cause,
-// including failed FreeRTOS stack allocation on a memory-constrained CYD32.
-const char* s_testStartIssue = "Ready";
+// What the last fetch from the site ran into, in a few words: shown after the
+// failure's own sentence and printed to the log, so a person reporting "it
+// won't update" can say which of the ways it was.
+char    s_why[28]   = "";
 
 void key(char* out, const char* k, uint8_t i) { snprintf(out, 4, "%s%u", k, (unsigned)i); }
 
@@ -150,12 +146,16 @@ void fail(Fail f) {
     if (s_cancel) return;
     s_fail  = f;
     s_state = State::FAILED;
-    Serial.printf("[ota] wifi update stopped: %s\n", OtaCore::failWords(f));
+    Serial.printf("[ota] wifi update stopped: %s%s%s%s\n", OtaCore::failWords(f),
+                  s_why[0] ? " (" : "", s_why, s_why[0] ? ")" : "");
 }
 
 void startScan() {
     s_netN = 0;
     WiFi.scanDelete();
+    // Passive, for the same reason startRawWifiScan() is: the default is an
+    // active scan that probes on every channel. Every AP you could join
+    // beacons, and hidden ones were already excluded, so nothing is lost.
     WiFi.scanNetworks(true /* async */, false /* no hidden */, true /* passive */, 150);
     s_state = State::SCANNING;
 }
@@ -197,47 +197,297 @@ void collectScan(int n) {
     WiFi.scanDelete();
 }
 
-// This fork is hosted on GitHub Pages, which requires HTTPS. Firmware
-// authenticity is still enforced independently by OtaCore's ECDSA signature,
-// so certificate validation is not the installation trust boundary.
-// setInsecure() keeps the TLS certificate-chain footprint down: a network can
-// block or spoof metadata, but it cannot make altered firmware pass verify.
-static WiFiClientSecure* s_tls = nullptr;
-WiFiClientSecure* client() {
-    if (!s_tls) {
-        s_tls = new WiFiClientSecure();
-        if (s_tls) s_tls->setInsecure();
-    }
-    return s_tls;
+// Plain HTTP, on purpose, for the firmware as well as the manifest.
+//
+// What made this safe was already here: every image is signed, and the board
+// refuses one that is not ours or that is older than the one running (see
+// OtaCore::finish). TLS was buying secrecy about WHICH public file was being
+// downloaded, and charging about 45 KB of flash and a 40 KB contiguous heap
+// block for it -- the block that forced the screen buffer to be freed before
+// an update could start, on a board whose largest block is 34 KB.
+//
+// The cost is that somebody on the same network can see which release is
+// being fetched, and a network that blocks plain HTTP now blocks updates too.
+static WiFiClient* s_plain = nullptr;
+WiFiClient* client() {
+    if (!s_plain) s_plain = new WiFiClient();
+    return s_plain;
 }
 
-// A small file into `out`. Returns the HTTP status, or a negative number when
-// nothing came back at all.
-int getSmall(const String& file, uint8_t* out, size_t cap, size_t& len) {
+// ---- Talking to the site ----------------------------------------------------
+//
+// One GET on a bare WiFiClient, written here (2026-10-06). Arduino's
+// HTTPClient did this before, and every way a fetch could go wrong reached
+// the screen as the same "couldn't reach squachwatch.com": a hotel's sign-in
+// page, a router's filter, a name lookup that failed and a slow minute all
+// looked alike, and people who hit one had nothing to go on. This one tells
+// them apart, knocks again when the trouble might pass, and reaches the site
+// by its fixed addresses when the router cannot look the name up. It is also
+// about 9 KB smaller than HTTPClient was.
+//
+// It understands what GitHub Pages sends: a status line, headers with a
+// Content-Length, then the body, and the connection closed when asked.
+
+enum class Got : uint8_t { OK, NO_CONNECT, NO_ANSWER, SIGN_IN, HTTPS_ONLY, BLOCKED, MISSING, SITE_TROUBLE };
+
+struct Reply {
+    Got     got    = Got::NO_CONNECT;
+    int     code   = 0;     // the HTTP status, 0 when none came back
+    int32_t length = -1;    // Content-Length, -1 when the reply had none
+};
+
+// squachwatch.com is served by GitHub Pages, whose four addresses are
+// published and have not changed since 2018. Used only when the router's name
+// lookup fails -- broken, filtered or very slow -- and only for the real site.
+const uint8_t PAGES_IP[4][4] = { {185, 199, 108, 153}, {185, 199, 109, 153},
+                                 {185, 199, 110, 153}, {185, 199, 111, 153} };
+const char*   SITE_HOST = SQW_SITE_HOST;
+
+// OTA_WIFI_BASE taken apart once: "http://host[:port]/prefix/".
+char     s_host[48]   = "";
+uint16_t s_port       = 80;
+char     s_prefix[48] = "/";
+bool     s_noName     = false;   // the name lookup failed this session: go straight to the fixed addresses
+// The manual check's patience (#85). Some boards -- the 3.2in capacitive
+// Sunton above all -- join, and then for several seconds nothing unicast
+// reaches them for up to a minute: the name lookup times out, the fixed
+// addresses do not connect, or a connection is made and no reply comes.
+// Three knocks gave up inside that gap. Until this moment the first contact
+// keeps knocking, on a shorter fuse, and asks the name again each time.
+uint32_t s_patientUntil = 0;
+uint32_t s_joinedAt     = 0;
+const uint32_t PATIENCE_MS = 90000;
+const uint32_t PATIENT_REPLY_MS = 6000;   // a knock's wait for a reply while patient
+
+void parseBase() {
+    if (s_host[0]) return;
+    const char* b = OTA_WIFI_BASE;
+    if (strncmp(b, "http://", 7) == 0) b += 7;
+    const char* slash = strchr(b, '/');
+    const char* end   = slash ? slash : b + strlen(b);
+    const char* colon = (const char*)memchr(b, ':', (size_t)(end - b));
+    size_t n = (size_t)((colon ? colon : end) - b);
+    if (n >= sizeof s_host) n = sizeof s_host - 1;
+    memcpy(s_host, b, n);
+    s_host[n] = '\0';
+    if (colon) s_port = (uint16_t)strtoul(colon + 1, nullptr, 10);
+    if (slash) { strncpy(s_prefix, slash, sizeof s_prefix - 1); s_prefix[sizeof s_prefix - 1] = '\0'; }
+}
+
+// The site itself, with or without "www.".
+bool ourHost(const char* h, size_t n) {
+    if (n > 4 && strncasecmp(h, "www.", 4) == 0) { h += 4; n -= 4; }
+    return n == strlen(s_host) && strncasecmp(h, s_host, n) == 0;
+}
+
+// Everything inside `budgetMs`, apart from the name lookup itself, which
+// lwIP gives up to 15 s of its own. The boot check passes what is left of
+// its few seconds, so a bad network never holds the boot screen longer than
+// it did before.
+bool connectSite(WiFiClient& c, uint32_t budgetMs) {
+    const uint32_t t0 = millis();
+    IPAddress ip;
+    const bool literal = ip.fromString(s_host);
+#ifdef OTA_TEST_NO_DNS
+    if (!literal) s_noName = true;   // bench: pretend the router cannot look names up
+#endif
+    if (literal || !s_noName) {
+        if (literal || WiFi.hostByName(s_host, ip)) {
+            const uint32_t used = millis() - t0;
+            const uint32_t left = used + 1000 < budgetMs ? budgetMs - used : 1000;
+            if (c.connect(ip, s_port, (int32_t)(left > 8000 ? 8000 : left))) return true;
+            Serial.printf("[ota] %s (%s): no connection\n", s_host, ip.toString().c_str());
+            return false;
+        }
+        Serial.printf("[ota] name lookup for %s failed (asked %s, %s); trying its fixed addresses\n", s_host,
+                      WiFi.dnsIP(0).toString().c_str(), WiFi.dnsIP(1).toString().c_str());
+        s_noName = true;
+    }
+    if (strcmp(s_host, SITE_HOST) != 0) return false;
+    for (const auto& a : PAGES_IP) {
+        const uint32_t used = millis() - t0;
+        if (s_cancel || used + 1000 > budgetMs) return false;
+        const uint32_t left = budgetMs - used;
+        if (c.connect(IPAddress(a[0], a[1], a[2], a[3]), s_port, (int32_t)(left > 4000 ? 4000 : left))) {
+            Serial.printf("[ota] connected to %u.%u.%u.%u by fixed address\n", a[0], a[1], a[2], a[3]);
+            return true;
+        }
+    }
+    return false;
+}
+
+// One line of the reply without its CR LF; anything past `cap` is dropped.
+// False when nothing more came in time.
+bool readLine(WiFiClient& c, char* out, size_t cap, uint32_t timeoutMs) {
+    size_t n = 0;
+    uint32_t t0 = millis();
+    for (;;) {
+        if (c.available() > 0) {
+            const int ch = c.read();
+            if (ch < 0) continue;
+            t0 = millis();
+            if (ch == '\n') {
+                if (n && out[n - 1] == '\r') n--;
+                out[n] = '\0';
+                return true;
+            }
+            if (n < cap - 1) out[n++] = (char)ch;
+        } else if (!c.connected()) {
+            out[n] = '\0';
+            return n > 0;
+        } else if (millis() - t0 > timeoutMs || s_cancel) {
+            return false;
+        } else {
+            delay(5);
+        }
+    }
+}
+
+void noteWhy(const Reply& r) {
+    switch (r.got) {
+        case Got::OK:         s_why[0] = '\0'; return;
+        case Got::NO_CONNECT: snprintf(s_why, sizeof s_why, s_noName ? "name lookup failed" : "no connection"); return;
+        case Got::NO_ANSWER:  snprintf(s_why, sizeof s_why, r.code ? "reply cut short" : "no reply"); return;
+        default:
+            if (r.code) snprintf(s_why, sizeof s_why, "HTTP %d", r.code);
+            else        snprintf(s_why, sizeof s_why, "not a web reply");
+            return;
+    }
+}
+
+// Connects, asks for `file` and reads the status and headers; on OK the body
+// is waiting in `c`. A redirect back to the site itself is followed once.
+Reply get(WiFiClient& c, const char* file, uint32_t timeoutMs) {
+    parseBase();
+    Reply r;
+    char path[96];
+    snprintf(path, sizeof path, "%s%s", s_prefix, file);
+    for (int hop = 0; hop < 2; hop++) {
+        c.stop();
+        r = Reply();
+        if (!connectSite(c, timeoutMs > 20000 ? 20000 : timeoutMs)) { noteWhy(r); return r; }
+        const size_t sent = c.printf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SquachWatch/%s\r\nConnection: close\r\n\r\n",
+                                     path, s_host, FIRMWARE_VERSION);
+        char line[128];
+        const uint32_t tw = millis();
+        if (!readLine(c, line, sizeof line, timeoutMs)) {
+            Serial.printf("[ota] %s: asked (%u bytes sent), nothing back in %lu ms, connected %d\n", file,
+                          (unsigned)sent, (unsigned long)(millis() - tw), c.connected() ? 1 : 0);
+            r.got = Got::NO_ANSWER; noteWhy(r); return r;
+        }
+        Serial.printf("[ota] %s: \"%s\" after %lu ms (+%lu ms after the join)\n", file, line,
+                      (unsigned long)(millis() - tw), (unsigned long)(millis() - s_joinedAt));
+        if (strncmp(line, "HTTP/", 5) == 0) {
+            const char* sp = strchr(line, ' ');
+            if (sp) r.code = atoi(sp + 1);
+        }
+        bool html = false, chunked = false;
+        char loc[96] = "";
+        while (readLine(c, line, sizeof line, timeoutMs) && line[0]) {
+            if (strncasecmp(line, "Content-Length:", 15) == 0)          r.length = atol(line + 15);
+            else if (strncasecmp(line, "Content-Type:", 13) == 0)       html = strstr(line + 13, "html") != nullptr;
+            else if (strncasecmp(line, "Transfer-Encoding:", 18) == 0)  chunked = strstr(line + 18, "chunked") != nullptr;
+            else if (strncasecmp(line, "Location:", 9) == 0) {
+                const char* v = line + 9;
+                while (*v == ' ') v++;
+                strncpy(loc, v, sizeof loc - 1);
+                loc[sizeof loc - 1] = '\0';
+            }
+        }
+        const int code = r.code;
+        if (code == 0)            r.got = Got::BLOCKED;      // something answered, but not a web server
+        else if (code == 200)     r.got = html ? Got::SIGN_IN : (chunked ? Got::BLOCKED : Got::OK);
+        else if (code >= 300 && code < 400 && loc[0]) {
+            // Back to the site (www -> bare name, an old path) is followed;
+            // anywhere else is a network putting its own page in the way.
+            const char* p = loc;
+            bool https = false;
+            if (strncasecmp(p, "https://", 8) == 0)     { https = true; p += 8; }
+            else if (strncasecmp(p, "http://", 7) == 0) { p += 7; }
+            else if (*p == '/')                         { strncpy(path, p, sizeof path - 1); path[sizeof path - 1] = '\0'; continue; }
+            const size_t hn = strcspn(p, "/:");
+            if (!ourHost(p, hn))  r.got = Got::SIGN_IN;
+            else if (https)       r.got = Got::HTTPS_ONLY;
+            else {
+                const char* rest = strchr(p, '/');
+                strncpy(path, rest ? rest : "/", sizeof path - 1);
+                path[sizeof path - 1] = '\0';
+                Serial.printf("[ota] HTTP %d, following to %s\n", code, path);
+                continue;
+            }
+        }
+        else if (code == 401 || code == 407 || code == 511 || (code >= 300 && code < 400)) r.got = Got::SIGN_IN;
+        else if (code == 404)     r.got = Got::MISSING;
+        else if (code >= 500)     r.got = Got::SITE_TROUBLE;
+        else                      r.got = Got::BLOCKED;
+        if (r.got != Got::OK) Serial.printf("[ota] %s: HTTP %d%s%s%s\n", file, code, html ? ", a web page" : "",
+                                            loc[0] ? ", to " : "", loc);
+        noteWhy(r);
+        return r;
+    }
+    r.got = Got::BLOCKED;    // redirected round in a circle
+    noteWhy(r);
+    return r;
+}
+
+// get(), knocking again when the trouble might pass: no connection, no reply,
+// or the site's own server error. Not a sign-in page or a refusal -- those
+// will say the same thing a second later.
+Reply getTries(WiFiClient& c, const char* file, uint32_t timeoutMs, uint8_t tries) {
+    Reply r;
+    for (uint8_t i = 0;; i++) {
+        const bool waiting = (int32_t)(s_patientUntil - millis()) > 0;
+        r = get(c, file, waiting && timeoutMs > PATIENT_REPLY_MS ? PATIENT_REPLY_MS : timeoutMs);
+        const bool again = r.got == Got::NO_CONNECT || r.got == Got::NO_ANSWER || r.got == Got::SITE_TROUBLE;
+        // Past the usual three only while a manual check is still waiting
+        // for the network to carry anything at all.
+        const bool patient = (r.got == Got::NO_CONNECT || r.got == Got::NO_ANSWER) &&
+                             (int32_t)(s_patientUntil - millis()) > 0;
+        if (!again || s_cancel || (i + 1 >= tries && !patient) || i >= 30) break;
+        Serial.printf("[ota] %s: %s at +%lu ms after the join, trying again\n", file, s_why,
+                      (unsigned long)(millis() - s_joinedAt));
+        c.stop();
+        if (patient) s_noName = false;   // the router may answer names by now
+        delay(i < 2 ? 2000u * (i + 1) : 5000u);
+    }
+    if (r.got == Got::OK) s_patientUntil = 0;   // the network works: later files get the usual three
+    return r;
+}
+
+Fail failFor(Got g) {
+    switch (g) {
+        case Got::SIGN_IN:      return Fail::SIGN_IN;
+        case Got::HTTPS_ONLY:   return Fail::HTTPS_ONLY;
+        case Got::BLOCKED:      return Fail::NET_BLOCKED;
+        case Got::NO_ANSWER:    return Fail::SITE_SLOW;
+        case Got::SITE_TROUBLE: return Fail::SITE_DOWN;
+        case Got::MISSING:      return Fail::NOT_SIGNED;
+        default:                return Fail::NO_SITE;
+    }
+}
+
+// A small file into `out`; OK only when all of it arrived.
+Reply getSmall(const char* file, uint8_t* out, size_t cap, size_t& len) {
     len = 0;
-    HTTPClient http;
-    WiFiClientSecure* c = client();
-    if (!c || !http.begin(*c, String(OTA_WIFI_BASE) + file)) return -1;
-    http.setTimeout(STALL_TIMEOUT_MS);
-    const int code = http.GET();
-    if (code == 200) {
-        WiFiClient* s = http.getStreamPtr();
-        const int total = http.getSize();
+    WiFiClient& c = *client();
+    Reply r = getTries(c, file, STALL_TIMEOUT_MS, 3);
+    if (r.got == Got::OK) {
         uint32_t t0 = millis();
-        while (len < cap && (total < 0 || (int)len < total) && millis() - t0 < STALL_TIMEOUT_MS) {
-            const int a = s->available();
+        while (len < cap && (r.length < 0 || (int32_t)len < r.length) && millis() - t0 < STALL_TIMEOUT_MS) {
+            const int a = c.available();
             if (a > 0) {
-                const int r = s->read(out + len, (size_t)a < cap - len ? (size_t)a : cap - len);
-                if (r > 0) { len += (size_t)r; t0 = millis(); }
-            } else if (!http.connected()) {
+                const int n = c.read(out + len, (size_t)a < cap - len ? (size_t)a : cap - len);
+                if (n > 0) { len += (size_t)n; t0 = millis(); }
+            } else if (!c.connected()) {
                 break;
             } else {
                 delay(5);
             }
         }
+        if (r.length >= 0 && (int32_t)len < r.length && len < cap) { r.got = Got::NO_ANSWER; noteWhy(r); }
     }
-    http.end();
-    return code;
+    c.stop();
+    return r;
 }
 
 // Pulls "version": "1.7.2" out of a flasher manifest without a JSON library.
@@ -336,7 +586,9 @@ bool join() {
         fail(st == WL_NO_SSID_AVAIL ? Fail::WIFI_NOT_FOUND : Fail::WIFI_PASSWORD);
         return false;
     }
-    Serial.printf("[ota] joined %s as %s\n", s_ssid, WiFi.localIP().toString().c_str());
+    Serial.printf("[ota] joined %s as %s, signal %d dBm\n", s_ssid, WiFi.localIP().toString().c_str(), (int)WiFi.RSSI());
+    s_joinedAt     = millis();
+    s_patientUntil = s_joinedAt + PATIENCE_MS;
     // The clock rides along: one NTP round trip while the radio is up anyway.
     Clock::syncWait(1500);
     if (s_save && !saveNetwork(s_ssid, s_pass))
@@ -351,20 +603,23 @@ bool check() {
                   (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     uint8_t body[1024];
     size_t  len = 0;
-    int code = getSmall(String("manifest-") + OtaCore::buildName() + ".json", body, sizeof body - 1, len);
-    if (code != 200) {
-        Serial.printf("[ota] manifest: HTTP %d\n", code);
-        fail(Fail::NO_SITE);
+    char file[48];
+    snprintf(file, sizeof file, "manifest-%s.json", OtaCore::buildName());
+    Reply r = getSmall(file, body, sizeof body - 1, len);
+    if (r.got != Got::OK) { fail(failFor(r.got)); return false; }
+    body[len] = '\0';
+    if (!parseVersion((const char*)body, s_latest, sizeof s_latest)) {
+        snprintf(s_why, sizeof s_why, "unreadable manifest");
+        fail(Fail::NET_BLOCKED);
         return false;
     }
-    body[len] = '\0';
-    if (!parseVersion((const char*)body, s_latest, sizeof s_latest)) { fail(Fail::NO_SITE); return false; }
 
-    code = getSmall(String(OtaCore::buildName()) + "-firmware.sig", s_sig, sizeof s_sig, len);
-    if (code == 404) { fail(Fail::NOT_SIGNED); return false; }
-    if (code != 200 || len < 8 || len >= sizeof s_sig) {
-        Serial.printf("[ota] signature: HTTP %d, %u bytes\n", code, (unsigned)len);
-        fail(code == 200 ? Fail::NOT_SIGNED : Fail::NO_SITE);
+    snprintf(file, sizeof file, "%s-firmware.sig", OtaCore::buildName());
+    r = getSmall(file, s_sig, sizeof s_sig, len);
+    if (r.got != Got::OK) { fail(failFor(r.got)); return false; }
+    if (len < 8 || len >= sizeof s_sig) {
+        Serial.printf("[ota] signature: %u bytes\n", (unsigned)len);
+        fail(Fail::NOT_SIGNED);
         return false;
     }
     s_sigLen = (uint8_t)len;
@@ -376,25 +631,22 @@ void download() {
     s_state = State::DOWNLOADING;
     s_downloadStarted = true;
     s_rx = 0;
-    HTTPClient http;
-    WiFiClientSecure* c = client();
-    if (!c || !http.begin(*c, String(OTA_WIFI_BASE) + OtaCore::buildName() + "-firmware.bin")) {
-        fail(Fail::NO_SITE);
-        return;
-    }
-    http.setTimeout(STALL_TIMEOUT_MS);
+    WiFiClient& c = *client();
+    char file[48];
+    snprintf(file, sizeof file, "%s-firmware.bin", OtaCore::buildName());
         Serial.printf("[ota] heap before GET: %lu free, largest %lu\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    const int code = http.GET();
-    const int size = http.getSize();
+    const Reply r = getTries(c, file, STALL_TIMEOUT_MS, 3);
+    const int size = (int)r.length;
         Serial.printf("[ota] heap after GET: %lu free, largest %lu\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    if (code != 200 || size <= 0) {
-        Serial.printf("[ota] firmware: HTTP %d, size %d\n", code, size);
-        http.end();
-        fail(Fail::NO_SITE);
+    if (r.got != Got::OK || size <= 0) {
+        Serial.printf("[ota] firmware: HTTP %d, size %d\n", r.code, size);
+        c.stop();
+        if (r.got == Got::OK) snprintf(s_why, sizeof s_why, "no size given");
+        fail(r.got == Got::OK ? Fail::NET_BLOCKED : failFor(r.got));
         return;
     }
     Fail f = OtaCore::begin((uint32_t)size, s_sig, s_sigLen);
-    if (f != Fail::NONE) { http.end(); fail(f); return; }
+    if (f != Fail::NONE) { c.stop(); fail(f); return; }
     s_size = (uint32_t)size;
         Serial.printf("[ota] heap after ota begin: %lu free, largest %lu\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 
@@ -403,9 +655,9 @@ void download() {
         Serial.printf("[ota] no room for the download buffer: heap %lu largest %lu\n",
                       (unsigned long)ESP.getFreeHeap(),
                       (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-        http.end(); OtaCore::abort(); fail(Fail::LOW_MEMORY); return;
+        c.stop(); OtaCore::abort(); fail(Fail::LOW_MEMORY); return;
     }
-    WiFiClient* s = http.getStreamPtr();
+    WiFiClient* s = &c;
     uint32_t last = millis();
     // Every 256 KB, and at the end: how far, how fast, and how much room is
     // left. "The download stopped" on its own said nothing about which of
@@ -416,7 +668,7 @@ void download() {
     while (s_rx < s_size && !s_cancel && s_state == State::DOWNLOADING) {
         const int a = s->available();
         if (a <= 0) {
-            if (!http.connected())                 { why = "connection closed"; break; }
+            if (!c.connected())                    { why = "connection closed"; break; }
             if (millis() - last > STALL_TIMEOUT_MS) { why = "no data for 15 s";  break; }
             delay(5);
             continue;
@@ -445,15 +697,15 @@ void download() {
         const uint32_t el = millis() - t0;
         Serial.printf("[ota] download ended: %s at %lu/%lu after %lu ms (last data %lu ms ago), "
                       "connected %d, heap %lu largest %lu\n", why, (unsigned long)s_rx, (unsigned long)s_size,
-                      (unsigned long)el, (unsigned long)(millis() - last), http.connected() ? 1 : 0,
+                      (unsigned long)el, (unsigned long)(millis() - last), c.connected() ? 1 : 0,
                       (unsigned long)ESP.getFreeHeap(),
                       (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     }
     free(buf);
-    http.end();
+    c.stop();
 
     if (s_cancel || s_state == State::FAILED) { OtaCore::abort(); return; }
-    if (s_rx != s_size) { OtaCore::abort(); fail(Fail::TIMEOUT); return; }
+    if (s_rx != s_size) { OtaCore::abort(); snprintf(s_why, sizeof s_why, "%s", why); fail(Fail::TIMEOUT); return; }
 
     s_state = State::VERIFYING;
     f = OtaCore::finish();
@@ -463,6 +715,8 @@ void download() {
 }
 
 void run(void*) {
+    s_why[0] = '\0';
+    s_noName = false;
     WiFi.scanDelete();
     Clock::syncStop();
     WiFi.disconnect(false, false);
@@ -494,11 +748,6 @@ void run(void*) {
     // rather than the board.
     WiFi.removeEvent(dropEv);
     WiFi.disconnect(false, false);
-    // The OTA task is finished using HTTPS. Free the reusable TLS client
-    // before marking the worker idle so the UI can reclaim its framebuffer.
-    // Keeping it alive fragmented the heap after a check-only attempt.
-    delete s_tls;
-    s_tls = nullptr;
     Serial.printf("[ota] update task stack: %u of %u bytes never used\n",
                   (unsigned)(uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t)), (unsigned)TASK_STACK);
     s_task = nullptr;
@@ -520,6 +769,15 @@ bool begin() {
     s_cancel = s_install = s_downloadStarted = false;
     s_rx = s_size = 0;
     WiFi.mode(WIFI_STA);
+#if defined(CROWPANEL7)
+    // The join and the download at full backlight browned this board out
+    // into a POWER ON reset (black box, 2026-09-23): a 7" backlight plus
+    // WiFi at 20 dBm plus BLE is more than a USB port reliably gives. The
+    // boot check already dims before its join (main.cpp); this is the flow
+    // the screen starts. 8.5 dBm is plenty for a network in the same flat.
+    CrowBL::set(24);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+#endif
     // A saved network is used straight away. The list only appears when there
     // is nothing saved, or through TRY AGAIN when the saved one cannot be
     // joined -- which is also how somebody who has moved picks a new one.
@@ -536,6 +794,9 @@ bool end() {
     s_cancel = true;
     WiFi.scanDelete();
     s_state = State::OFF;
+#if defined(CROWPANEL7)
+    CrowBL::set(Settings::brightness());   // the dim above, undone
+#endif
     Serial.println("[ota] wifi update mode off");
     return false;
 }
@@ -564,7 +825,6 @@ void rescan() {
 }
 
 State      state()    { return s_state; }
-bool       taskActive() { return s_task != nullptr; }
 uint8_t    netCount() { return s_netN; }
 const Net* net(uint8_t i) { return i < s_netN ? &s_nets[i] : nullptr; }
 
@@ -656,187 +916,6 @@ void useSaved(uint8_t i) {
     writeList();
 }
 
-// Runs in its own task so the saved-networks screen can show CONNECTING and
-// still redraw. Wi-Fi detection/BLE scanning must already have been paused
-// by the caller before this task starts; neither firmware downloads nor NTP
-// /HTTPS checks occur here. The radio is handed back before publishing a
-// terminal result to the UI.
-static void testSavedTask(void*) {
-    // The normal CYD scanner hops channels in promiscuous mode. Survey
-    // the saved SSID in station mode before association so an obsolete
-    // sniffer channel or stale NO_SSID event cannot masquerade as a
-    // missing network. This task runs after startUpdateRadio() stops hopping.
-    WiFi.scanDelete();
-    Clock::syncStop();
-    WiFi.disconnect(false, false);
-    WiFi.mode(WIFI_STA);
-    delay(180); // Let the asynchronous BLE/update radio handoff settle.
-
-    // On 3.2-inch ST7798 the USE survey + BSSID-pinned join can fail
-    // after the sniffer-to-STA handoff even though the boot join succeeds.
-    // Match bootCheck's direct saved-SSID join; keep 2.8 unchanged.
-    const int16_t surveyCount = WifiUsePolicy::SCAN_BEFORE_JOIN ?
-        WiFi.scanNetworks(false, false, true, 180) : -1;
-#if defined(CYD32)
-    Serial.printf("[wifi] USE CYD32 direct join: %s\n", s_testSsid);
-#endif
-    bool apSeen = false;
-    int8_t bestRssi = -127;
-    int32_t apChannel = 0;
-    uint8_t apBssid[6] = {};
-    if (surveyCount >= 0) {
-        for (int i = 0; i < surveyCount; ++i) {
-            if (WiFi.SSID(i) != s_testSsid) continue;
-            if (!apSeen || WiFi.RSSI(i) > bestRssi) {
-                apSeen = true;
-                bestRssi = (int8_t)WiFi.RSSI(i);
-                apChannel = WiFi.channel(i);
-                const uint8_t* bssid = WiFi.BSSID(i);
-                if (bssid) memcpy(apBssid, bssid, sizeof apBssid);
-            }
-        }
-    }
-    WiFi.scanDelete();
-    Serial.printf("[wifi] USE survey: ssid=%s n=%d seen=%u ch=%ld rssi=%d\n",
-                  s_testSsid, (int)surveyCount, (unsigned)apSeen,
-                  (long)apChannel, (int)bestRssi);
-
-    s_testDropReason = 0;
-    const wifi_event_id_t dropEv = WiFi.onEvent(
-        [](arduino_event_id_t, arduino_event_info_t info) {
-            s_testDropReason = info.wifi_sta_disconnected.reason;
-        }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-    const char* pass = s_testPass[0] ? s_testPass : nullptr;
-    // If the survey found the AP, use its channel/BSSID instead of the
-    // scanner's previous hopping channel. If the survey failed or missed
-    // a hidden SSID, still try the saved credentials without a pin.
-    if (apSeen && apChannel > 0) {
-        WiFi.begin(s_testSsid, pass, apChannel, apBssid);
-    } else {
-        WiFi.begin(s_testSsid, pass);
-    }
-    uint32_t started = millis();
-    wl_status_t st = WiFi.status();
-    while (st != WL_CONNECTED && millis() - started < 8000) {
-        // CYD32 tolerates an initial stale WiFi status while the sniffer
-        // releases the radio; the working 2.8 path retains early failure.
-        if (WifiUsePolicy::BREAK_ON_EARLY_ERROR &&
-            millis() - started > 1800 &&
-            (st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED)) break;
-        delay(100);
-        st = WiFi.status();
-    }
-    uint8_t reason = s_testDropReason;
-    // A router can roam to a different channel/BSSID between survey and
-    // association. Retry once without AP pinning rather than declaring
-    // a network we just saw to be unavailable.
-    const bool authRejected = reason == 15 || reason == 202 || reason == 204;
-    if (WifiUsePolicy::retry(st == WL_CONNECTED, apSeen,
-                             st == WL_NO_SSID_AVAIL || reason == 201, authRejected)) {
-        Serial.println("[wifi] USE retry: AP visible, joining without BSSID");
-        WiFi.disconnect(false, false);
-        delay(180);
-        s_testDropReason = 0;
-        WiFi.begin(s_testSsid, pass);
-        started = millis();
-        st = WiFi.status();
-        while (st != WL_CONNECTED && millis() - started < 5000) {
-            if (WifiUsePolicy::BREAK_ON_EARLY_ERROR &&
-                millis() - started > 1800 &&
-                (st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED)) break;
-            delay(100);
-            st = WiFi.status();
-        }
-        reason = s_testDropReason;
-    }
-    WiFi.removeEvent(dropEv);
-
-    SavedResult result = SavedResult::FAILED;
-    if (st == WL_CONNECTED) result = SavedResult::JOINED;
-    // NOT_FOUND needs corroboration from a *completed station scan*.
-    // A failed association to an AP seen above is not an absent AP.
-    else if (surveyCount >= 0 && !apSeen &&
-             (st == WL_NO_SSID_AVAIL || reason == 201))
-        result = SavedResult::NOT_FOUND;
-    // 15 = four-way handshake timeout, 202 = authentication failure,
-    // 204 = handshake timeout. A generic timeout is NOT a bad password.
-    else if (reason == 15 || reason == 202 || reason == 204 ||
-             (WifiUsePolicy::GENERIC_CONNECT_FAILED_IS_AUTH && st == WL_CONNECT_FAILED))
-        result = SavedResult::BAD_PASSWORD;
-
-    setResult((int8_t)s_testIndex, result);
-    Serial.printf("[wifi] USE join: status=%d drop=%u scan=%d visible=%u result=%u\n",
-                  (int)st, (unsigned)reason, (int)surveyCount,
-                  (unsigned)apSeen, (unsigned)result);
-    WiFi.disconnect(false, false); // Preserve the driver for detection.
-    memset(s_testPass, 0, sizeof s_testPass);
-    s_testTask = nullptr;
-    s_testState = result == SavedResult::JOINED ? SavedTest::JOINED :
-                  result == SavedResult::NOT_FOUND ? SavedTest::NOT_FOUND :
-                  result == SavedResult::BAD_PASSWORD ? SavedTest::BAD_PASSWORD :
-                                                        SavedTest::FAILED;
-    vTaskDelete(nullptr);
-}
-
-SavedTest savedTestState() { return s_testState; }
-void clearSavedTest() {
-#if defined(CYD32)
-    // The worker publishes a terminal status only after it completes radio
-    // cleanup. A stale handle should not strand the next USE in WIFI BUSY.
-    if (s_testState != SavedTest::CONNECTING) {
-        s_testTask = nullptr;
-        s_testState = SavedTest::IDLE;
-    }
-#else
-    if (s_testState != SavedTest::CONNECTING && !s_testTask)
-        s_testState = SavedTest::IDLE;
-#endif
-}
-const char* savedTestStartIssue() { return s_testStartIssue; }
-bool testSavedAt(uint8_t i) {
-    readSaved();
-    s_testStartIssue = "Ready";
-    if (i >= s_n) s_testStartIssue = "Invalid saved network";
-    else if (Security::locked()) s_testStartIssue = "Unlock device first";
-    else if (s_task) s_testStartIssue = "OTA worker still active";
-    else if (s_testTask) s_testStartIssue = "WiFi test worker active";
-    else if (s_testState == SavedTest::CONNECTING) s_testStartIssue = "WiFi test still connecting";
-    else if (s_testState != SavedTest::IDLE) s_testStartIssue = "Previous WiFi result pending";
-    else if (s_state != State::OFF) s_testStartIssue = "WiFi update mode active";
-    if (strcmp(s_testStartIssue, "Ready") != 0) {
-        Serial.printf("[wifi] USE refused: %s (slot=%u/%u otaTask=%p testTask=%p test=%u ota=%u)\n",
-                      s_testStartIssue, (unsigned)i, (unsigned)s_n,
-                      (void*)s_task, (void*)s_testTask,
-                      (unsigned)s_testState, (unsigned)s_state);
-        return false;
-    }
-    if (!passAt(i, s_testPass, sizeof s_testPass)) {
-        s_testStartIssue = "Saved credentials unreadable";
-        Serial.println("[wifi] USE refused: saved credentials unreadable");
-        return false;
-    }
-    strncpy(s_testSsid, s_list[i].ssid, sizeof s_testSsid - 1);
-    s_testSsid[sizeof s_testSsid - 1] = '\0';
-    s_testIndex = i;
-    s_testState = SavedTest::CONNECTING;
-    Serial.printf("[wifi] USE start: free=%lu largest=%lu test stack=%u\n",
-                  (unsigned long)ESP.getFreeHeap(),
-                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-                  6144u);
-    if (xTaskCreatePinnedToCore(testSavedTask, "wifi-test", 6144,
-                                nullptr, 1, &s_testTask, 1) != pdPASS) {
-        s_testTask = nullptr;
-        s_testState = SavedTest::IDLE;
-        memset(s_testPass, 0, sizeof s_testPass);
-        s_testStartIssue = "Not enough memory for WiFi";
-        Serial.printf("[wifi] USE worker allocation FAILED: free=%lu largest=%lu\n",
-                      (unsigned long)ESP.getFreeHeap(),
-                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-        return false;
-    }
-    return true;
-}
-
 // The best saved network in the last scan: USE when it is there, else the
 // strongest. -1 when none of them is.
 int8_t bestSavedInScan() {
@@ -861,7 +940,10 @@ void connect(const char* ssid, const char* pass, bool save) {
     s_fail    = Fail::NONE;
     s_cancel  = s_install = s_downloadStarted = false;
     s_state   = State::CONNECTING;
-    if (xTaskCreatePinnedToCore(run, "otawifi", TASK_STACK, nullptr, 1, &s_task, 1) != pdPASS) {
+    // The second core where there is one. The ESP32-C5 has only core 0, and
+    // asking for core 1 there is an assert, not a failure: every WiFi update
+    // on the NM-CYD-C5 restarted the board (issue #121).
+    if (xTaskCreatePinnedToCore(run, "otawifi", TASK_STACK, nullptr, 1, &s_task, portNUM_PROCESSORS > 1 ? 1 : 0) != pdPASS) {
         s_task = nullptr;
         memset(s_pass, 0, sizeof s_pass);
         Serial.printf("[ota] no room for the update task: %u wanted, heap %lu largest %lu\n", (unsigned)TASK_STACK,
@@ -876,6 +958,9 @@ bool bootCheck(uint32_t budgetMs) {
     if (!s_n) return false;
     const uint32_t t0 = millis();
     WiFi.mode(WIFI_STA);
+#if defined(CROWPANEL7)
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);   // see begin(); the backlight is already down here
+#endif
     // More than one network saved: a quick scan says which are here, and the
     // one marked USE wins when it is, else the strongest of the rest. One
     // network: join it blind, as before, and keep the scan's two seconds.
@@ -959,7 +1044,7 @@ bool bootCheck(uint32_t budgetMs) {
     else if (st == WL_CONNECT_FAILED) setResult((int8_t)pick, SavedResult::BAD_PASSWORD);
     bool found = false;
     if (st == WL_CONNECTED) {
-        Serial.printf("[ota] boot check: joined in %lu ms\n", (unsigned long)(millis() - t0));
+        Serial.printf("[ota] boot check: joined in %lu ms, signal %d dBm\n", (unsigned long)(millis() - t0), (int)WiFi.RSSI());
         uint8_t body[1024];
         size_t  len = 0;
         // From the join, like the join's own wait, and never below a second:
@@ -967,24 +1052,24 @@ bool bootCheck(uint32_t budgetMs) {
         // whole budget would have wrapped it round to about fifty days.
         const uint32_t usedJ = millis() - tj;
         const uint32_t left  = usedJ + 1000 < budgetMs ? budgetMs - usedJ : 1000;
-        // The fork's Pages endpoint is HTTPS. Use the same reusable TLS client
-        // as the install path so the boot-time metadata check follows the URL
-        // scheme instead of accidentally speaking plain HTTP to port 443.
-        const String base = OTA_WIFI_BASE;
-        WiFiClientSecure* tls = client();
-        HTTPClient http;
-        if (tls && http.begin(*tls, base + "manifest-" + OtaCore::buildName() + ".json")) {
-            http.setConnectTimeout((int32_t)left);
-            http.setTimeout((uint16_t)(left > 60000 ? 60000 : left));
-            const int code = http.GET();
-            if (code == 200) {
-                WiFiClient* s = http.getStreamPtr();
-                const int total = http.getSize();     // the server keeps the connection open, so the
-                const uint32_t t1 = millis();         // content length is what says "that is all of it"
+        // Plain HTTP, on purpose. A TLS handshake wants 40 KB in one piece
+        // and five to ten seconds, and one that timed out left a dead
+        // connection in the middle of the heap that cost the frame buffer
+        // its block -- measured, twice. Nothing rides on this answer but a
+        // notice; an install checks the signature. One try only: the boot
+        // is waiting, and the update screen knocks again with words.
+        WiFiClient plain;
+        char file[48];
+        snprintf(file, sizeof file, "manifest-%s.json", OtaCore::buildName());
+        const Reply rp = get(plain, file, left > 60000 ? 60000 : left);
+        {
+            if (rp.got == Got::OK) {
+                const int total = (int)rp.length;
+                const uint32_t t1 = millis();
                 while (len < sizeof body - 1 && (total < 0 || (int)len < total) && millis() - t1 < left) {
-                    const int a = s->available();
-                    if (a > 0) { const int r = s->read(body + len, (size_t)a < sizeof body - 1 - len ? (size_t)a : sizeof body - 1 - len); if (r > 0) len += (size_t)r; }
-                    else if (!http.connected()) break;
+                    const int a = plain.available();
+                    if (a > 0) { const int r = plain.read(body + len, (size_t)a < sizeof body - 1 - len ? (size_t)a : sizeof body - 1 - len); if (r > 0) len += (size_t)r; }
+                    else if (!plain.connected()) break;
                     else delay(5);
                 }
                 Serial.printf("[ota] boot check: manifest %u bytes in %lu ms\n", (unsigned)len, (unsigned long)(millis() - t1));
@@ -1000,9 +1085,9 @@ bool bootCheck(uint32_t budgetMs) {
                     found = true;
                 }
             } else {
-                Serial.printf("[ota] boot check: manifest HTTP %d\n", code);
+                Serial.printf("[ota] boot check: manifest: %s\n", s_why);
             }
-            http.end();
+            plain.stop();
         }
         // The clock, asked AFTER the manifest rather than alongside it. The
         // two used to overlap to save a moment, and on two boots in three
@@ -1070,6 +1155,14 @@ void tryAgain() {
 uint8_t     percent()       { return s_size ? (uint8_t)((uint64_t)s_rx * 100 / s_size) : 0; }
 uint32_t    bytesReceived() { return s_rx; }
 uint32_t    bytesExpected() { return s_size; }
-const char* failureText()   { return OtaCore::failWords(s_fail); }
+// The failure's sentence, and what the fetch ran into after it in brackets
+// when there is something: "(HTTP 403)", "(name lookup failed)".
+const char* failureText() {
+    static char buf[144];
+    const char* w = OtaCore::failWords(s_fail);
+    if (!s_why[0]) return w;
+    snprintf(buf, sizeof buf, "%s (%s)", w, s_why);
+    return buf;
+}
 
 }  // namespace OtaWifi

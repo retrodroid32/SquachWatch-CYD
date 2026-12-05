@@ -1,9 +1,7 @@
 // SquachWatch-CYD — the WiFi password keyboard. See include/ui_wifipass.h.
 #include "ui_wifipass.h"
 #include "theme.h"
-#include "settings.h"
 #include "privacy.h"
-#include "wifi_use_policy.h"
 #include <Arduino.h>
 #include <stdio.h>
 #include <string.h>
@@ -37,6 +35,11 @@ bool     s_sym     = false;
 bool     s_show    = false;
 uint32_t s_typedAt = 0;               // the last character shows for a moment
 WifiPassResult s_result = WifiPassResult::NONE;
+// What the header asks for and the rules for OK: a password unless
+// uiWifiPassInitText() said otherwise.
+const char* s_prompt     = "PASSWORD FOR";
+uint8_t     s_max        = PASS_MAX;
+bool        s_allowEmpty = false;
 
 // Top of the first key row, as layout() worked it out. The chassis is drawn
 // from here rather than from TOP_H: the rows are bottom-aligned and their
@@ -88,6 +91,13 @@ void put(int x, int y, int w, int h, char ch) {
 
 void layout(int w, int h) {
     s_keyN = 0;
+#if defined(CARDPUTER_ADV)
+    // The Cardputer types on its own keyboard: no keys on the screen, which
+    // at 135 rows covered the field being typed into.
+    (void)w;
+    s_keyTop = h;
+    return;
+#endif
     const int avail = w - 2 * MARGIN;
     const int bandTop = TOP_H + 4, bandBottom = h - 4;
     int rh = (bandBottom - bandTop - 4 * ROW_GAP) / 5;
@@ -164,10 +174,10 @@ void type(char ch, uint32_t now) {
         case K_SHIFT: s_shift = !s_shift; break;
         case K_SYM:   s_sym = !s_sym; s_shift = false; break;
         case K_DEL:   if (s_len) s_buf[--s_len] = '\0'; break;
-        case K_OK:    if (s_len) s_result = WifiPassResult::OK; break;
+        case K_OK:    if (s_len || s_allowEmpty) s_result = WifiPassResult::OK; break;
         case K_NONE:  break;
         default:
-            if (s_len < PASS_MAX) { s_buf[s_len++] = ch; s_buf[s_len] = '\0'; s_typedAt = now; }
+            if (s_len < s_max) { s_buf[s_len++] = ch; s_buf[s_len] = '\0'; s_typedAt = now; }
             break;
     }
 }
@@ -182,9 +192,6 @@ void type(char ch, uint32_t now) {
 // cursor when it blinks, and every key when the page or SHIFT changes.
 uint32_t s_initAt = 0;
 bool     s_full   = true;
-// A direct TFT keyboard cannot safely repaint the whole screen on every
-// frame during the initial 400ms. Buffered screens retain the old cadence.
-bool     s_directPanel = false;
 int8_t   s_drawnLit   = -1;
 bool     s_drawnShift = false, s_drawnSym = false, s_drawnShow = false;
 uint8_t  s_drawnLen   = 0;
@@ -196,94 +203,48 @@ const uint32_t SETTLE_MS = 400;
 
 int fieldW(int w) { return showX(w) - GAP - MARGIN; }
 
-// xOffset/yOffset lets us paint a key into a tiny scratch sprite and
-// transfer its finished pixels to the panel in one operation. The same key
-// geometry and artwork are used for buffered and direct drawing.
-void paintKey(TFT_eSPI& t, uint8_t i, int xOffset = 0, int yOffset = 0) {
+void drawKey(TFT_eSPI& t, uint8_t i) {
     const Key& k = s_keys[i];
-    const int x = k.x - xOffset, y = k.y - yOffset;
     // A blank on the symbols page is chassis, not a hole in it.
-    if (k.ch == K_NONE) { t.fillRect(x, y, k.w, k.h, Theme::W95_FACE); return; }
+    if (k.ch == K_NONE) { t.fillRect(k.x, k.y, k.w, k.h, Theme::W95_FACE); return; }
     const bool lit = (s_armed == (int8_t)i) || (k.ch == K_SHIFT && s_shift);
-    Theme::drawSteelKey(t, x, y, k.w, k.h, lit);
+    Theme::drawSteelKey(t, k.x, k.y, k.w, k.h, lit);
     char one[2];
     const char* lab = label(k.ch, one);
-    Theme::drawButtonLabel(t,x,y,k.w,k.h,lab,
-                           lit ? Theme::VAPOR_YELLOW : Theme::WHITE,Theme::BLACK);
-}
-
-void drawKey(TFT_eSPI& t, uint8_t i) {
-#if defined(CYD32)
-    if (s_directPanel) {
-        // At most one key (typically ~1KB at RGB332) is allocated at a time.
-        // Never reserve another full-screen buffer: USE had to free the old
-        // 77KB buffer to leave enough RAM for WiFi in the first place.
-        const Key& k = s_keys[i];
-        TFT_eSprite patch(&t);
-        patch.setColorDepth(8);
-        if (patch.createSprite(k.w, k.h)) {
-            paintKey(patch, i, k.x, k.y);
-            patch.pushSprite(k.x, k.y);
-            patch.deleteSprite();
-            return;
-        }
-        // Low-heap fallback: still usable, but avoid touching WiFi or its
-        // allocated worker merely to improve cosmetics.
-    }
-#endif
-    paintKey(t, i);
+    t.setTextSize(2);
+    if (t.textWidth(lab) > k.w - 6) t.setTextSize(1);
+    t.setTextColor(lit ? Theme::VAPOR_YELLOW : Theme::WHITE);
+    t.setCursor(k.x + (k.w - t.textWidth(lab)) / 2, k.y + (k.h - t.fontHeight()) / 2);
+    t.print(lab);
+    t.setTextSize(1);
 }
 
 // The field: the password as stars but for the last character for a moment
 // (or all of it with SHOW on), and the cursor.
-void paintField(TFT_eSPI& t, int w, uint32_t now,
-                int xOffset = 0, int yOffset = 0) {
+void drawField(TFT_eSPI& t, int w, uint32_t now) {
     const int fw = fieldW(w);
-    // Keep the same bezel and text geometry as buffered rendering.
-    Theme::drawSteelPanel(t, MARGIN - 3 - xOffset, FIELD_Y - 3 - yOffset,
-                          fw + 6, FIELD_H + 6, true);
-    t.fillRect(MARGIN - xOffset, FIELD_Y - yOffset,
-               fw, FIELD_H, Theme::BLACK);
+    // The payphone's readout, to the pixel: a sunken steel bezel with a
+    // black screen in it and green text on that. Drawn here rather than
+    // once in drawAll() because the cursor brings us back every frame and
+    // a bezel that is only painted on a full redraw gets eaten by it.
+    Theme::drawSteelPanel(t, MARGIN - 3, FIELD_Y - 3, fw + 6, FIELD_H + 6, true);
+    t.fillRect(MARGIN, FIELD_Y, fw, FIELD_H, Theme::BLACK);
     const bool reveal = s_len && now - s_typedAt < 900;
     char shown[PASS_MAX + 1];
-    for (uint8_t i = 0; i < s_len; i++)
-        shown[i] = (s_show || (reveal && i + 1 == s_len)) ? s_buf[i] : '*';
+    for (uint8_t i = 0; i < s_len; i++) shown[i] = (s_show || (reveal && i + 1 == s_len)) ? s_buf[i] : '*';
     shown[s_len] = '\0';
     t.setTextSize(2);
     const int cw = t.textWidth("M");
     const int fits = (fw - 8) / cw;
     const char* tail = s_len > fits ? shown + (s_len - fits) : shown;
     t.setTextColor(Theme::GREEN, Theme::BLACK);
-    t.setCursor(MARGIN + 4 - xOffset,
-                FIELD_Y + (FIELD_H - t.fontHeight()) / 2 - yOffset);
+    t.setCursor(MARGIN + 4, FIELD_Y + (FIELD_H - t.fontHeight()) / 2);
     t.print(tail);
     s_cursorX = MARGIN + 4 + t.textWidth(tail) + 1;
     const bool cursor = (now / 500) % 2;
-    t.fillRect(s_cursorX - xOffset, FIELD_Y + 3 - yOffset, 2,
-               FIELD_H - 6, cursor ? Theme::GREEN : Theme::BLACK);
+    t.fillRect(s_cursorX, FIELD_Y + 3, 2, FIELD_H - 6, cursor ? Theme::GREEN : Theme::BLACK);
     t.setTextSize(1);
     s_drawnLen = s_len; s_drawnReveal = reveal; s_drawnCursor = cursor;
-}
-
-void drawField(TFT_eSPI& t, int w, uint32_t now) {
-#if defined(CYD32)
-    if (s_directPanel) {
-        // Joining WiFi no longer flashes; password editing needs the same
-        // atomic paint. A temporary 26px-tall sprite covers only the field,
-        // not the whole keyboard or display. Fallback is harmless if a
-        // memory-constrained board cannot allocate this optional patch.
-        const int x = MARGIN - 3, y = FIELD_Y - 3;
-        TFT_eSprite patch(&t);
-        patch.setColorDepth(8);
-        if (patch.createSprite(fieldW(w) + 6, FIELD_H + 6)) {
-            paintField(patch, w, now, x, y);
-            patch.pushSprite(x, y);
-            patch.deleteSprite();
-            return;
-        }
-    }
-#endif
-    paintField(t, w, now);
 }
 
 void drawShow(TFT_eSPI& t, int w) {
@@ -305,24 +266,41 @@ void drawAll(TFT_eSPI& t, uint32_t now) {
     // but floating on black they read as a wireframe of a keyboard rather
     // than as one. The panel is the whole difference.
     const int panelTop = s_keyTop - ROW_GAP;
-    Theme::drawSteelPanel(t, 0, panelTop, w, h - panelTop, false);
+    if (s_keyN) Theme::drawSteelPanel(t, 0, panelTop, w, h - panelTop, false);
     t.setTextWrap(false);
     // Header: BACK, then which network this is for.
     Theme::drawWin95Button(t, BACK_X, BACK_Y, BACK_W, BACK_H, "BACK", false);
-    t.setTextSize(1);
+    // On the large panels the two lines become one, in the body font: the
+    // 16-row face has no room to stack in the 25 rows above the field.
+    const bool big = Theme::large();
+    Theme::bodyFontOn(t);
     t.setTextColor(Theme::VAPOR_PINK, Theme::BG);
     t.setCursor(BACK_X + BACK_W + 8, BACK_Y + 1);
-    t.print("PASSWORD FOR");
+    t.print(s_prompt);
+    if (big) t.print(" ");
     t.setTextColor(Theme::CYAN, Theme::BG);
-    t.setCursor(BACK_X + BACK_W + 8, BACK_Y + 11);
+    const int sx = BACK_X + BACK_W + 8 + (big ? t.textWidth(s_prompt) + t.textWidth(" ") : 0);
+    t.setCursor(sx, big ? BACK_Y + 1 : BACK_Y + 11);
     char ssid[40];
-    const int maxChars = (w - (BACK_X + BACK_W + 8) - MARGIN) / t.textWidth("M");
+    const int maxChars = (w - sx - MARGIN) / t.textWidth("M");
     char pv[40];
     snprintf(ssid, sizeof ssid, "%.*s", maxChars > 32 ? 32 : maxChars, Privacy::name(s_ssid, pv, sizeof pv));
     t.print(ssid);
+    Theme::bodyFontOff(t);
     drawField(t, w, now);
     drawShow(t, w);
     drawKeys(t);
+#if defined(CARDPUTER_ADV)
+    {
+        static const char* const HINT[] = { "Type it on the keyboard.", "ENTER joins.  TAB shows it.", "ESC goes back." };
+        t.setTextSize(1);
+        t.setTextColor(Theme::CYAN, Theme::BLACK);
+        for (int i = 0; i < 3; i++) {
+            t.setCursor((w - t.textWidth(HINT[i])) / 2, FIELD_Y + FIELD_H + 18 + i * 14);
+            t.print(HINT[i]);
+        }
+    }
+#endif
     s_full = false;
 }
 
@@ -333,31 +311,34 @@ void uiWifiPassInit(TFT_eSPI& t, const char* ssid) {
     s_ssid[sizeof s_ssid - 1] = '\0';
     uiWifiPassClear();
     s_shift = s_sym = s_show = false;
+    s_prompt = "PASSWORD FOR";
+    s_max = PASS_MAX;
+    s_allowEmpty = false;
     s_result = WifiPassResult::NONE;
     s_armed = s_lastKey = -1;
     layout(t.width(), t.height());
     s_full   = true;
-    s_directPanel = false;
     s_initAt = millis();
     t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
 }
 
-void uiWifiPassTick(TFT_eSPI& t, uint32_t now, bool directPanel) {
-    // Changing between the physical LCD and a framebuffer requires exactly
-    // one complete paint of that new surface, never one per sprite band.
-    if (s_directPanel != directPanel) {
-        s_directPanel = directPanel;
-        s_full = true;
+void uiWifiPassInitText(TFT_eSPI& t, const char* prompt, const char* subject, const char* initial,
+                        uint8_t maxLen, bool allowEmpty) {
+    uiWifiPassInit(t, subject);
+    s_prompt     = prompt ? prompt : "";
+    s_max        = maxLen && maxLen < PASS_MAX ? maxLen : PASS_MAX;
+    s_allowEmpty = allowEmpty;
+    s_show       = true;
+    if (initial) {
+        snprintf(s_buf, (size_t)s_max + 1, "%s", initial);
+        s_len = (uint8_t)strlen(s_buf);
     }
+}
+
+void uiWifiPassTick(TFT_eSPI& t, uint32_t now) {
     const int w = t.width(), h = t.height();
     layout(w, h);
-    // A direct-panel full repaint visibly erases the keyboard before its
-    // key labels appear. There is no buffered transition animation to
-    // settle here, so one initial paint is enough.
-    if (WifiScreenPolicy::passwordFullPaint(s_full, directPanel, now - s_initAt, SETTLE_MS)) {
-        drawAll(t, now);
-        return;
-    }
+    if (s_full || now - s_initAt < SETTLE_MS) { drawAll(t, now); return; }
     // Every key when the page or SHIFT changes: the labels are different
     // and the SHIFT key lights while it is on.
     if (s_drawnShift != s_shift || s_drawnSym != s_sym) drawKeys(t);
@@ -376,6 +357,15 @@ void uiWifiPassTick(TFT_eSPI& t, uint32_t now, bool directPanel) {
         t.fillRect(s_cursorX, FIELD_Y + 3, 2, FIELD_H - 6, cursor ? Theme::GREEN : Theme::BLACK);
         s_drawnCursor = cursor;
     }
+}
+
+// A key from a real keyboard (the T-Deck's): the same path a tapped key takes.
+// '\b' deletes, '\n' is OK, anything else printable is typed as it came --
+// the keyboard's own shift and symbol keys already chose the character.
+void uiWifiPassKey(char c, uint32_t now) {
+    if (c == '\r') c = K_OK;
+    if (c == '\t') { s_show = !s_show; return; }
+    if (c == K_DEL || c == K_OK || (c >= ' ' && c < 0x7F)) type(c, now);
 }
 
 void uiWifiPassTouch(int x, int y, uint32_t now, WifiPassTouch phase) {
@@ -408,6 +398,8 @@ void uiWifiPassTouch(int x, int y, uint32_t now, WifiPassTouch phase) {
     }
 }
 
+void uiWifiPassRedrawAll() { s_full = true; }
+
 WifiPassResult uiWifiPassResult() { return s_result; }
 const char*    uiWifiPassText()   { return s_buf; }
 const char*    uiWifiPassSsid()   { return s_ssid; }
@@ -415,4 +407,10 @@ const char*    uiWifiPassSsid()   { return s_ssid; }
 void uiWifiPassClear() {
     memset(s_buf, 0, sizeof s_buf);
     s_len = 0;
+}
+
+// BACK's rectangle, for the boards that aim a cursor or use ESC.
+bool uiWifiPassBackRect(int16_t& x, int16_t& y, int16_t& w, int16_t& h) {
+    x = BACK_X; y = BACK_Y; w = BACK_W; h = BACK_H;
+    return true;
 }

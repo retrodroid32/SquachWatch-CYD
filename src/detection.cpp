@@ -1,23 +1,68 @@
 // SquachWatch-CYD — DetectionEngine implementation
 #include "detection.h"
-#include "trail_history.h"
-#include "hunt_signal.h"
+#include "trail.h"
+#include "ignore_list.h"
+#include "channel_yield.h"
+
+#include "places.h"
+#include "gnss.h"
+#include "wardrive.h"
+#include "wifi_auth.h"
 #include "serial_flush.h"
 #include "signatures.h"
 #include "settings.h"
-#include "ignore_list.h"
 #include "blackbox.h"
+#include "ota_core.h"
 #include "bingo.h"
 #include "dex.h"
 #include "regulars.h"
+#include "my_alerts.h"
 #include "clock.h"
-#include "ble_adv_utils.h"
-#include "channel_yield.h"
+#include "sound.h"
+#include "tag_ring.h"
+#if SQW_BOOT_POWEROFF
+void bootStage(uint8_t s);   // main.cpp: the power diary's steps through setup()
+#define BOOT_STAGE(n) bootStage(n)
+#else
+#define BOOT_STAGE(n) ((void)0)
+#endif
 #include <Arduino.h>
+
+// On the console whenever a tag's owner byte reads differently from the last
+// one seen, so a bench can pin the bits against a real tag: next to its
+// phone, then away from it for an hour.
+static void logOwner(const Detection& det, uint8_t st, uint8_t frame) {
+    static uint8_t s_lastMac[6], s_lastSt = 0xFF, s_lastFr = 0;
+    if (memcmp(s_lastMac, det.mac, 6) != 0 || s_lastSt != st || s_lastFr != frame) {
+        memcpy(s_lastMac, det.mac, 6); s_lastSt = st; s_lastFr = frame;
+        Serial.printf("[tag] %02x:%02x %s frame 0x%02x status 0x%02x -> %s\n", det.mac[4], det.mac[5],
+                      det.vendor ? det.vendor : "?", frame, st,
+                      det.owner == OWNER_WITH ? "WITH OWNER" : det.owner == OWNER_AWAY ? "AWAY" : "NOT SET UP");
+    }
+}
+// Which radios this file drives. The Tab5's ESP32-P4 has none of its own: its
+// WiFi frames come from the ESP32-C6 over ESP-Hosted (tab5_radio.h) and are
+// parsed by the same code every other board runs on its own sniffer. Its
+// Bluetooth is the C6's controller over the same link, driven by the NimBLE
+// host the Arduino core builds in, through esp-nimble-cpp: the same API as
+// NimBLE-Arduino, so the scanner below is the one every board runs.
+#if defined(TAB5)
+#define SQW_WIFI_HOSTED 1
+#else
+#define SQW_WIFI_HOSTED 0
+#endif
+#define SQW_BLE 1
+#if SQW_WIFI_HOSTED
+#include "tab5_radio.h"
+#include <esp_wifi.h>   // the C6 driver's scan, over ESP-Hosted (startRawWifiScan)
+#include <esp_event.h>
+#else
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <esp_wifi_netif.h>
+#endif
+#if SQW_BLE
 #include <NimBLEDevice.h>
 #include <NimBLEAdvertisedDevice.h>
 #include <NimBLEScan.h>
@@ -27,113 +72,111 @@
 #else
 #include "nimble/porting/nimble/include/nimble/nimble_port.h"
 #endif
+#endif
 #if SQUACH_MESH
 #include "squachmesh.h"
-#include "meshmsg.h"
 #include "squachy.h"
 #include "settings.h"
 #endif
+#if SQW_BLE && !defined(TAB5)   // the P4 has no controller of its own, so no esp_bt.h
 #include <esp_bt.h>
+#endif
+// esp_gap_bt_api.h was here and is not any more. It is a Bluetooth Classic
+// header and does not exist on BLE-only silicon -- on the ESP32-C5 the build
+// dies at "fatal error: esp_gap_bt_api.h: No such file or directory" before
+// anything in this file compiles. Nothing here ever used a symbol from it:
+// the only Classic reference in the file is esp_bt_controller_get_status()
+// below, and that is declared in esp_bt.h, included above.
+//
+// Removing it rather than guarding it is deliberate. The obvious guard,
+// #if SOC_BT_CLASSIC_SUPPORTED, is WRONG: that macro is in neither
+// toolchain's soc_caps.h -- not IDF 4.4's for the ESP32, nor IDF 5.5's for
+// the C5 -- so it evaluates to 0 everywhere. On the C5 that happens to give
+// the right answer; on the ESP32 it silently compiled the status check out
+// and shrank [env:cyd]'s .text by 8 bytes. A guard that is right by accident
+// on one target and wrong on another is worse than no guard.
 #include <esp_heap_caps.h>
 #include <string.h>
+#include <atomic>
+#include "ad_fields.h"
+#if !defined(TAB5)   // the Tab5's card is not driven yet; nothing here reads SD directly anyway
 #include <SD.h>
-
-#if defined(FREENOVE35_N)
-extern void freenoveBootProgress(const char* stage);
 #endif
+
+// -------- which heap the pressure numbers below are about --------
+//
+// Every "largest free block" this file reads is a number about INTERNAL
+// SRAM, and it has to be asked for that way: MALLOC_CAP_8BIT on its own is
+// not a question about internal SRAM at all.
+//
+// On a board with PSRAM -- sticks3, twatch-s3, tdeck-plus, crowpanel7 and
+// the Freenove S3 envs all build with -DBOARD_HAS_PSRAM -- arduino-esp32
+// registers the external RAM into the same capability-aware allocator that
+// holds internal SRAM, and the PSRAM region carries MALLOC_CAP_8BIT too. So
+// heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) walks both pools and
+// hands back the LARGER block, which on those boards is always PSRAM's:
+// megabytes against the few kilobytes the thresholds here are written in.
+// The comparison can then never come out true, so the seatbelt never arms,
+// the early flush never fires and the scan never falls back to passive: a
+// PSRAM board was reading the wrong pool, calling it healthy, and running
+// into the host-task abort those three exist to survive while every number
+// it printed looked fine. Reported by mattjfiorentino, issue #54.
+//
+// Internal SRAM is the pool that matters here whatever the board: the
+// strings NimBLE hands back, the library's per-device records, the WiFi
+// driver's buffers and every FreeRTOS object come out of it, and nothing in
+// this file ever allocates into PSRAM.
+//
+// MALLOC_CAP_8BIT stays in the mask beside MALLOC_CAP_INTERNAL rather than
+// being replaced by it. MALLOC_CAP_INTERNAL alone would also match the
+// IRAM-only region, which is internal but 32-bit-access only and can never
+// serve a byte-addressable allocation -- that would start inflating the
+// number on the classic ESP32 boards whose thresholds were measured. With
+// both bits set a board without PSRAM reads exactly what it read before, so
+// nothing changes on the shipping three.
+//
+// The thresholds themselves are untouched by this. They were measured
+// against MALLOC_CAP_8BIT figures on a 320 KB classic ESP32, and they are
+// what a PSRAM board will now actually be held to for the first time; what
+// the right bar is on a board with a different internal-SRAM budget is a
+// measurement somebody with that hardware still owes.
+//
+// The tree already names MALLOC_CAP_INTERNAL wherever internal SRAM is what
+// is meant: src/crowpanel7_probe.cpp asks for its free size and largest block
+// that way, and src/lora_sniffer.cpp allocates its ring from
+// MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT when PSRAM will not do. This file was
+// the one asking the looser question.
+static const uint32_t HEAP_PRESSURE_CAPS = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 
 // -------- global engine instance (referenced by callbacks) --------
 static DetectionEngine* g_engine = nullptr;
 
-// Wi-Fi RX callback -> Arduino loop: bounded Remote ID Message Pack mailbox.
-// Never decode or write the shared aircraft model inside the radio callback.
-// Each slot holds the ASTM maximum of 9 x 25-byte messages plus 3-byte header.
-struct WifiRemoteIdRecord {
-    uint8_t mac[6];
-    uint8_t len;
-    uint8_t pack[228];
-};
-static WifiRemoteIdRecord s_wifiRidQ[4] = {};
-static uint8_t s_wifiRidHead = 0, s_wifiRidTail = 0;
-static portMUX_TYPE s_wifiRidMutex = portMUX_INITIALIZER_UNLOCKED;
- // BLE RX callbacks and Wi-Fi queue drains run in different FreeRTOS tasks.
- // Keep the bounded contact table and its legacy latest-info snapshot atomic.
-static portMUX_TYPE s_remoteIdMutex = portMUX_INITIALIZER_UNLOCKED;
-// HUNT BLE writes arrive from NimBLE's host task while the gauge reads
-// from the Arduino loop. Never render an RSSI count/timestamp mid-update.
-static portMUX_TYPE s_huntMutex = portMUX_INITIALIZER_UNLOCKED;
-static void queueWifiRemoteId(const uint8_t mac[6], const uint8_t* pack, uint16_t len) {
-    if (!mac || !pack || len < 28 || len > 228) return;
-    WifiRemoteIdRecord rec = {};
-    memcpy(rec.mac, mac, 6);
-    rec.len = (uint8_t)len;
-    memcpy(rec.pack, pack, len);
-    portENTER_CRITICAL(&s_wifiRidMutex);
-    const uint8_t next = (uint8_t)((s_wifiRidHead + 1u) % 4u);
-    if (next != s_wifiRidTail) {
-        s_wifiRidQ[s_wifiRidHead] = rec;
-        s_wifiRidHead = next;
-    }
-    portEXIT_CRITICAL(&s_wifiRidMutex);
-}
-static bool popWifiRemoteId(WifiRemoteIdRecord& rec) {
-    bool got = false;
-    portENTER_CRITICAL(&s_wifiRidMutex);
-    if (s_wifiRidTail != s_wifiRidHead) {
-        rec = s_wifiRidQ[s_wifiRidTail];
-        s_wifiRidTail = (uint8_t)((s_wifiRidTail + 1u) % 4u);
-        got = true;
-    }
-    portEXIT_CRITICAL(&s_wifiRidMutex);
-    return got;
-}
+// The sniffer's three switches, on whichever radio this board has. On the
+// Tab5 each is a message to the C6 (an RPC over SDIO, a few hundred
+// microseconds); everywhere else the driver's own calls.
+#if SQW_WIFI_HOSTED
+static inline void sniffOn()                   { Tab5Radio::sniff(true); }
+static inline void sniffOff()                  { Tab5Radio::sniff(false); }
+static inline void setSniffChannel(uint8_t ch) { Tab5Radio::setChannel(ch); }
+static inline void rawScanDelete()             {}
+#else
+static inline void sniffOn()                   { esp_wifi_set_promiscuous(true); }
+static inline void sniffOff()                  { esp_wifi_set_promiscuous(false); }
+static inline void setSniffChannel(uint8_t ch) { esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE); }
+static inline void rawScanDelete()             { WiFi.scanDelete(); }
+#endif
 
-// NimBLE delivers scan results on its host task. Known detections are copied
-// into DetectionEngine's fixed mailbox and applied by loop(); this mux protects
-// only the tiny head/tail/copy operation, never log processing or flash I/O.
-static portMUX_TYPE s_bleQMutex = portMUX_INITIALIZER_UNLOCKED;
-// Radio callback -> loop-task mailbox for explicitly WATCHed BLE advertising
-// data. Fixed storage; no filesystem, I/O, or heap allocations in NimBLE.
-struct WatchAdvRecord {
-    uint8_t mac[6];
-    int8_t rssi;
-    uint8_t len;
-    uint16_t total;
-    uint8_t bytes[64];
-};
-static WatchAdvRecord s_watchAdv[8] = {};
-static uint8_t s_watchAdvHead = 0, s_watchAdvTail = 0;
-static portMUX_TYPE s_watchAdvMutex = portMUX_INITIALIZER_UNLOCKED;
-
-static void enqueueWatchAdvert(const uint8_t mac[6],
-                               const std::vector<uint8_t>& payload, int8_t rssi) {
-    if (!mac || payload.empty()) return;
-    WatchAdvRecord rec = {};
-    memcpy(rec.mac, mac, 6);
-    rec.rssi = rssi;
-    rec.total = (uint16_t)(payload.size() > 65535u ? 65535u : payload.size());
-    rec.len = (uint8_t)(payload.size() > sizeof rec.bytes ? sizeof rec.bytes : payload.size());
-    memcpy(rec.bytes, payload.data(), rec.len);
-    portENTER_CRITICAL(&s_watchAdvMutex);
-    const uint8_t next = (uint8_t)((s_watchAdvHead + 1u) % 8u);
-    if (next != s_watchAdvTail) {
-        s_watchAdv[s_watchAdvHead] = rec;
-        s_watchAdvHead = next;
-    }
-    portEXIT_CRITICAL(&s_watchAdvMutex);
-}
-static bool dequeueWatchAdvert(WatchAdvRecord& out) {
-    bool got = false;
-    portENTER_CRITICAL(&s_watchAdvMutex);
-    if (s_watchAdvTail != s_watchAdvHead) {
-        out = s_watchAdv[s_watchAdvTail];
-        s_watchAdvTail = (uint8_t)((s_watchAdvTail + 1u) % 8u);
-        got = true;
-    }
-    portEXIT_CRITICAL(&s_watchAdvMutex);
-    return got;
-}
-
+// Whether the Bluetooth stack is up. On the Tab5 the controller is the C6's,
+// and a boot whose link did not come up has no stack at all. Any board can
+// also boot without it on purpose (DetectionEngine::skipBleThisBoot: HUMAN
+// SENSING on a board with no PSRAM, which needs the heap the stack holds --
+// issue #175, after PR #154's Ragnar link). Everything that would post to
+// NimBLE's host task or touch the advertiser checks this first.
+static bool s_bleLive = false;
+static bool s_skipBle = false;
+static inline bool bleLive() { return s_bleLive; }
+void DetectionEngine::skipBleThisBoot() { s_skipBle = true; }
+bool DetectionEngine::bleUp() { return s_bleLive; }
 
 // -------- manual raw scanner state (see startRawBleScan/startRawWifiScan) --------
 // NONE = normal continuous signature-matched scanning (the default).
@@ -145,22 +188,6 @@ enum class RawScanMode : uint8_t { NONE, BLE, WIFI, UPDATE, REST };
 static bool g_restBle = false;   // REST: is the BLE scan resting too?
 static RawScanMode g_rawMode        = RawScanMode::NONE;
 static uint32_t    g_rawBleStartMs  = 0;
-#if defined(FREENOVE35_N)
-static uint32_t s_fnWifiStartMs = 0;
-static constexpr uint32_t FN_WIFI_SCAN_TIMEOUT_MS = 12000u;
-#endif
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-// GPIO35 GPS firmware revealed raw WiFi and NimBLE competing for RF airtime.
-// Pause BLE on its host task before doing an active WiFi survey, with a
-// bounded wait and a single retry instead of SCANNING forever on an error.
-static volatile bool s_rawWifiBlePaused = false;
-static bool          s_rawWifiStarted = false;
-static bool          s_rawWifiFinished = false;
-static bool          s_rawWifiFailed = false;
-static uint8_t       s_rawWifiAttempts = 0;
-static uint32_t      s_rawWifiRequestMs = 0, s_rawWifiStartedMs = 0;
-static uint32_t      s_bleRecoveryAt = 0;
-#endif
 // How long a raw BLE sweep stays open before the UI is told it's
 // "done" -- a deliberately longer, focused dwell than the continuous
 // scan ever gives any one moment, which is the actual "more thorough"
@@ -174,94 +201,6 @@ static const uint32_t RAW_BLE_SCAN_MS = 8000;
 static void formatMac(char* dst, size_t dstSize, const uint8_t* mac) {
     snprintf(dst, dstSize, "%02X:%02X:%02X:%02X:%02X:%02X",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-}
-
-// Allocation-free view of one AD structure inside NimBLE's already-owned
-// payload vector. len is data bytes only (the AD type byte is excluded).
-// Legacy scan responses are appended to this same vector by NimBLE, so the
-// walk naturally sees both the original advert and its scan response.
-struct AdvFieldView {
-    const uint8_t* data = nullptr;
-    uint8_t len = 0;
-};
-
-static bool advFieldAt(const std::vector<uint8_t>& payload, uint8_t type,
-                       uint8_t wantedIndex, AdvFieldView& out) {
-    size_t pos = 0;
-    uint8_t seen = 0;
-    while (pos < payload.size()) {
-        const uint8_t fieldLen = payload[pos];
-        if (fieldLen == 0) {
-            pos++;
-            continue;
-        }
-        const size_t next = pos + 1u + fieldLen;
-        if (next > payload.size()) return false;
-        const uint8_t fieldType = payload[pos + 1];
-        if (fieldType == type) {
-            if (seen == wantedIndex) {
-                out.data = &payload[pos + 2];
-                out.len = (uint8_t)(fieldLen - 1);
-                return true;
-            }
-            seen++;
-        }
-        pos = next;
-    }
-    return false;
-}
-
-static void copyAdvName(const std::vector<uint8_t>& payload, char* dst, size_t dstSize) {
-    BleAdv::copyLocalName(payload.data(), payload.size(), dst, dstSize);
-}
-
-static bool matchKnownServiceUuid16(const std::vector<uint8_t>& payload,
-                                    DetectionType& type, const char*& label,
-                                    uint16_t* matchedUuid = nullptr) {
-    // NimBLE enumerates incomplete 16-bit UUID lists before complete lists.
-    // Keep that ordering so Stage 3B changes allocation behavior, not which
-    // matching signature wins when a device advertises several services.
-    static const uint8_t kUuidFieldTypes[] = {
-        BLE_HS_ADV_TYPE_INCOMP_UUIDS16,
-        BLE_HS_ADV_TYPE_COMP_UUIDS16,
-    };
-
-    for (uint8_t fieldType : kUuidFieldTypes) {
-        for (uint8_t fieldIndex = 0;; fieldIndex++) {
-            AdvFieldView field;
-            if (!advFieldAt(payload, fieldType, fieldIndex, field)) break;
-            for (uint8_t off = 0; (uint16_t)off + 1u < field.len; off = (uint8_t)(off + 2)) {
-                const uint16_t uuid = (uint16_t)field.data[off] |
-                                      ((uint16_t)field.data[off + 1] << 8);
-                if (uuid == 0xFEAA || uuid == 0xFFFA) continue;
-                const DetectionType matched = lookupUuid(uuid);
-                if (matched != DetectionType::UNKNOWN) {
-                    type = matched;
-                    label = uuidName(uuid);
-                    if (matchedUuid) *matchedUuid = uuid;
-                    return true;
-                }
-            }
-        }
-    }
-    // v1.50: trackers commonly announce their assigned 16-bit service
-    // UUID inside SERVICE DATA (AD 0x16), not in a UUID list. A bare
-    // FEAA Eddystone frame is NEVER a tracker: fmdnFrameType checks it.
-    for (uint8_t fieldIndex = 0;; ++fieldIndex) {
-        AdvFieldView field;
-        if (!advFieldAt(payload, 0x16, fieldIndex, field)) break;
-        if (field.len < 2) continue;
-        const uint16_t uuid = (uint16_t)field.data[0] |
-                              ((uint16_t)field.data[1] << 8);
-        if (uuid == 0xFEAA || uuid == 0xFFFA) continue;
-        const DetectionType matched = lookupUuid(uuid);
-        if (matched == DetectionType::UNKNOWN) continue;
-        type = matched;
-        label = uuidName(uuid);
-        if (matchedUuid) *matchedUuid = uuid;
-        return true;
-    }
-    return false;
 }
 
 // scan->start(0, ...) starts an indefinite scan (0 = "forever" per
@@ -294,10 +233,36 @@ static volatile uint32_t s_wifiRaw = 0;  // every frame the sniffer was handed
 // hopChannel().
 static volatile uint16_t s_chanFrames[14];
 static uint16_t          s_chanRate[14];
-static uint16_t          s_chanYield[14]; // smoothed new AP BSSID/s
-// 32-bit approximate distinct BSSID count per channel dwell (atomic bitset).
-// Deliberately reset on each visit; 56 bytes total and no dynamic allocations.
+// Fork extra (after ESP32DualBandWardriver, MIT): how many DIFFERENT access
+// points a channel showed a second, smoothed, from a 32-bucket hash of the
+// beacons heard on it -- a channel full of new networks earns one extra
+// dwell share even when another is busier with one chatty router.
+static uint16_t          s_chanYield[14];
 static uint32_t          s_chanSeenBssidBits[14] = {};
+#if SQW_WIFI_5G
+// 5 GHz, on the one chip here that has it (the ESP32-C5). Indexed by the
+// driver's own 5 GHz channel bit, so 1-8 are channels 36-64, 9-20 are 100-144
+// and 21-28 are 149-177 (wifi_5g_channel_bit_t). Only channels the radio
+// agreed to tune to at boot are in s5Chan; the country decides which.
+//
+// The 2.4 GHz sweep is left exactly as it was. After each one, a short 5 GHz
+// slice: every 5 GHz channel that has been busy lately, plus two silent ones
+// in turn, so a new access point is found within a few sweeps. See hop5().
+#include <soc/soc_caps.h>
+static_assert(SOC_WIFI_SUPPORT_5G, "SQW_WIFI_5G needs a chip with 5 GHz WiFi");
+static uint8_t           s5Chan[29];        // bit -> channel; 0 = not allowed here
+static volatile uint16_t s5Frames[29];      // frames since the hop onto it
+static uint16_t          s5Rate[29];        // frames a second x16, smoothed, as s_chanRate
+static uint8_t           s5Count = 0;       // how many the radio accepted
+static bool              s5On    = true;    // BAND BOTH (true) or BAND 2 (false)
+static uint8_t           s5Slice[29];       // this slice's channels, in visiting order
+static uint8_t           s5Len = 0, s5Pos = 0;
+static uint8_t           s5Next = 1;        // where the silent-channel rotation resumes
+static uint32_t          s5Frames24 = 0;    // frames heard on 5 GHz since boot, for RADIO
+static inline uint8_t    bit5(uint8_t ch) { return (ch > 14) ? (uint8_t)CHANNEL_TO_BIT_NUMBER(ch) : 0; }
+bool wifi5Enabled()          { return s5On && s5Count; }
+void setWifi5Enabled(bool on) { s5On = on; }
+#endif
 #if defined(TWATCH_S3)
 // Two 512-bit memories of Bluetooth addresses, by hash: this five minutes
 // and the five before. An address in neither is an arrival. A collision
@@ -333,6 +298,17 @@ void radioReport(bool withScan) {
     if (g_bootRadioLine[0]) Serial.printf("[radio] boot: %s\n", g_bootRadioLine);
     Serial.printf("[radio] power saver %s, radio duty %s (set to %s)\n", Settings::powerSaver() ? "ON" : "OFF",
                   Settings::radioDutyName(Settings::radioDuty()), Settings::radioDutyName(Settings::radioDutyRaw()));
+#if SQW_WIFI_HOSTED
+    {
+        const Tab5Radio::Stats st = Tab5Radio::stats();
+        Serial.printf("[radio] wifi: the C6 over ESP-Hosted, link %s, tag \"%s\", sniffing on channel %u; c6 seen %lu fwd %lu drop %lu; host rx %lu qfull %lu pend %u acks %lu last %04x:%ld; frames %lu\n",
+                      Tab5Radio::up() ? "up" : "DOWN", Tab5Radio::tag(), (unsigned)st.channel,
+                      (unsigned long)st.seen, (unsigned long)st.forwarded, (unsigned long)st.dropped,
+                      (unsigned long)st.received, (unsigned long)st.queueFull, (unsigned)Tab5Radio::pending(),
+                      (unsigned long)st.acks, (unsigned)st.lastAckCmd, (long)st.lastAckStatus, (unsigned long)s_wifiRaw);
+    }
+    uint8_t ch = 0;
+#else
     wifi_mode_t mode = WIFI_MODE_NULL;
     const esp_err_t me = esp_wifi_get_mode(&mode);
     bool promisc = false;
@@ -346,24 +322,21 @@ void radioReport(bool withScan) {
     Serial.printf("[radio] wifi: mode %d (err %d), sniffer %s, channel %u, tx max %d, country %.2s %u-%u, frames %lu\n",
                   (int)mode, (int)me, promisc ? "on" : "off", (unsigned)ch, (int)txp, cc.cc,
                   (unsigned)cc.schan, (unsigned)(cc.schan + cc.nchan - 1), (unsigned long)s_wifiRaw);
-    NimBLEScan* sc = NimBLEDevice::getScan();
-    const QueuePerfStats qp = g_engine ? g_engine->queuePerf() : QueuePerfStats{};
-    Serial.printf("[radio] ble: init %d, scanning %d, adverts %lu, q %u hi %u drop %lu, drain %lu/%lu us, budget %lu, raw mode %d, chip %.1f C, up %lu s\n",
-                  (int)NimBLEDevice::isInitialized(), sc ? (int)sc->isScanning() : -1,
-                  (unsigned long)s_advRaw, (unsigned)qp.bleDepth, (unsigned)qp.bleHighWater,
-                  (unsigned long)qp.bleDropped, (unsigned long)qp.bleDrainAvgUs,
-                  (unsigned long)qp.bleDrainMaxUs, (unsigned long)qp.bleBudgetHits,
+#endif
+#if SQW_BLE
+    if (!bleLive()) {
+        Serial.printf("[radio] ble: off this boot, raw mode %d, chip %.1f C, up %lu s\n",
+                      (int)g_rawMode, temperatureRead(), (unsigned long)(millis() / 1000));
+    } else {
+        NimBLEScan* sc = NimBLEDevice::getScan();
+        Serial.printf("[radio] ble: init %d, scanning %d, adverts %lu, raw mode %d, chip %.1f C, up %lu s\n",
+                      (int)NimBLEDevice::isInitialized(), sc ? (int)sc->isScanning() : -1,
+                      (unsigned long)s_advRaw, (int)g_rawMode, temperatureRead(), (unsigned long)(millis() / 1000));
+    }
+#else
+    Serial.printf("[radio] ble: not driven on this board yet, raw mode %d, chip %.1f C, up %lu s\n",
                   (int)g_rawMode, temperatureRead(), (unsigned long)(millis() / 1000));
-    Serial.printf("[radio] ble gate: %s suppressed=%lu rawResults=%u heap=%lu/%lu\n",
-                  s_heapLow ? "BLOCKED" : "OPEN",
-                  (unsigned long)s_advertsDropped,
-                  g_engine ? (unsigned)g_engine->rawBleCount() : 0u,
-                  (unsigned long)ESP.getFreeHeap(),
-                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    Serial.printf("[radio] wifi queue: q %u hi %u drop %lu, drain %lu/%lu us, budget %lu\n",
-                  (unsigned)qp.wifiDepth, (unsigned)qp.wifiHighWater,
-                  (unsigned long)qp.wifiDropped, (unsigned long)qp.wifiDrainAvgUs,
-                  (unsigned long)qp.wifiDrainMaxUs, (unsigned long)qp.wifiBudgetHits);
+#endif
     {
         char line[160];
         int n = snprintf(line, sizeof line, "[radio] channel busyness, frames/s:");
@@ -373,65 +346,46 @@ void radioReport(bool withScan) {
 #endif
         Serial.println(line);
     }
+#if SQW_WIFI_5G
+    {
+        char line[200];
+        int n = snprintf(line, sizeof line, "[radio] 5 GHz %s, %u channels allowed, %lu frames; busy:",
+                         s5On ? "on" : "OFF (BAND 2)", (unsigned)s5Count, (unsigned long)s5Frames24);
+        bool any = false;
+        for (uint8_t b = 1; b <= 28 && n < (int)sizeof line - 12; b++)
+            if (s5Chan[b] && s5Rate[b]) { n += snprintf(line + n, sizeof line - n, " %u:%u", (unsigned)s5Chan[b], (unsigned)(s5Rate[b] / 16)); any = true; }
+        if (!any) snprintf(line + n, sizeof line - n, " none yet");
+        Serial.println(line);
+    }
+#endif
     if (!withScan) return;
-    if (g_rawMode != RawScanMode::NONE || WiFi.scanComplete() == WIFI_SCAN_RUNNING) {
-        Serial.printf("[radio] driver scan SKIPPED: another scan/update owns radio (raw mode %u, WiFi state %d)\n",
-                      (unsigned)g_rawMode, (int)WiFi.scanComplete());
-        return;
-    }
-    // Arduino-ESP32 2.0.14's WIFI_EVENT_SCAN_DONE handler unconditionally
-    // calls esp_wifi_scan_get_ap_records(), even for a scan started directly
-    // using esp_wifi_scan_start(). That consumes/frees the driver AP table.
-    // The old RADIO SCAN therefore printed 'found=5, read=0, err=0':
-    // a second get_ap_records() *after* Arduino had already consumed it.
-    // Use ONE API owner and read Arduino's retained scan table instead.
-    const uint32_t heapBefore = ESP.getFreeHeap();
-    const uint32_t blockBefore = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    const esp_err_t promOff = esp_wifi_set_promiscuous(false);
-    WiFi.scanDelete();
+#if SQW_WIFI_HOSTED
+    (void)ch;
+    Serial.println("[radio] no driver scan on this board: the C6's scan is a later round");
+#else
+    esp_wifi_set_promiscuous(false);
+    wifi_scan_config_t cfg = {};
+    cfg.show_hidden = true;
+    cfg.scan_type = WIFI_SCAN_TYPE_PASSIVE;
+    cfg.scan_time.passive = 150;
     const uint32_t t0 = millis();
-    // Same passive scan timing as the original RADIO SCAN; show hidden too.
-    const int n = WiFi.scanNetworks(false, true, true, 150);
-    int retrieved = 0, strongest = -127;
-    uint8_t channelCounts[14] = {};
-    if (n > 0) {
-        for (int i = 0; i < n; ++i) {
-            String ssid;
-            uint8_t encryption = 0;
-            int32_t rssi = -127, channel = 0;
-            uint8_t* bssid = nullptr;
-            if (!WiFi.getNetworkInfo((uint8_t)i, ssid, encryption, rssi, bssid, channel))
-                continue;
-            ++retrieved;
-            if (rssi > strongest) strongest = (int)rssi;
-            if (channel >= 1 && channel <= 13 && channelCounts[channel] < 255)
-                ++channelCounts[channel];
-        }
+    const esp_err_t se = esp_wifi_scan_start(&cfg, true);
+    uint16_t n = 0;
+    esp_wifi_scan_get_ap_num(&n);
+    int8_t best = -127;
+    if (n) {
+        uint16_t k = n > 20 ? 20 : n;
+        wifi_ap_record_t recs[20];
+        esp_wifi_scan_get_ap_records(&k, recs);
+        for (uint16_t i = 0; i < k; i++) if (recs[i].rssi > best) best = recs[i].rssi;
+    } else {
+        esp_wifi_clear_ap_list();
     }
-    const uint32_t heapAfter = ESP.getFreeHeap();
-    const uint32_t blockAfter = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    Serial.printf("[radio] arduino scan: found=%d readable=%d strongest=%d dBm, %lu ms, heap %lu/%lu -> %lu/%lu, promOff=%d\n",
-                  n, retrieved, retrieved ? strongest : 0,
-                  (unsigned long)(millis() - t0),
-                  (unsigned long)heapBefore, (unsigned long)blockBefore,
-                  (unsigned long)heapAfter, (unsigned long)blockAfter,
-                  (int)promOff);
-    if (retrieved) {
-        char summary[130];
-        int used = snprintf(summary, sizeof(summary), "[radio] AP channels:");
-        for (int c = 1; c <= 13 && used < (int)sizeof(summary) - 12; ++c)
-            if (channelCounts[c])
-                used += snprintf(summary + used, sizeof(summary) - used,
-                                 " %d:%u", c, (unsigned)channelCounts[c]);
-        Serial.println(summary);
-    }
-    // Free Arduino's heap-allocated AP array before resuming scanning.
-    WiFi.scanDelete();
-    const esp_err_t promOn = esp_wifi_set_promiscuous(true);
-    const esp_err_t chanRestore = esp_wifi_set_channel(ch ? ch : 1, WIFI_SECOND_CHAN_NONE);
-    if (promOn != ESP_OK || chanRestore != ESP_OK)
-        Serial.printf("[radio] restore: promErr=%d chanErr=%d\n",
-                      (int)promOn, (int)chanRestore);
+    Serial.printf("[radio] driver scan: err %d, %u network(s), strongest %d dBm, %lu ms\n",
+                  (int)se, (unsigned)n, n ? (int)best : 0, (unsigned long)(millis() - t0));
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(ch ? ch : 1, WIFI_SECOND_CHAN_NONE);
+#endif
 }
 static volatile uint8_t s_windowReq = 0;   // a WINDOW command waiting for the next restart
 static bool             s_windowPending = false;
@@ -456,6 +410,34 @@ void setScanInterval(uint16_t ms, uint8_t w) {
 static volatile uint8_t s_scanPin = 0;   // 0 auto, 1 active, 2 passive -- the bench's say
 void setScanPin(uint8_t pin) { s_scanPin = pin > 2 ? 0 : pin; }
 
+#if defined(CYD_GPS)
+// Wardriving's name and company ID from an advert's AD structures (length,
+// type, data): the complete name (0x09), else the short one (0x08), and the
+// first two bytes of the manufacturer data (0xFF). No allocation.
+static void wardriveAdFields(const uint8_t* p, size_t n, char* name /* [33] */, bool& hasId, uint16_t& cid) {
+    name[0] = 0;
+    bool full = false;
+    for (size_t i = 0; i + 1 < n; ) {
+        const uint8_t len = p[i];
+        if (!len || i + 1 + len > n) break;
+        const uint8_t type = p[i + 1];
+        const uint8_t* d = p + i + 2;
+        const size_t dn = len - 1;
+        if ((type == 0x09 || (type == 0x08 && !full && !name[0])) && dn) {
+            const size_t k = dn < 32 ? dn : 32;
+            memcpy(name, d, k);
+            name[k] = 0;
+            if (type == 0x09) full = true;
+        } else if (type == 0xFF && dn >= 2 && !hasId) {
+            hasId = true;
+            cid = (uint16_t)(d[0] | (d[1] << 8));
+        }
+        i += 1 + len;
+    }
+}
+#endif
+
+#if SQW_BLE
 class BleScanCallbacks : public NimBLEScanCallbacks {
     // First sight of every advert, before any reply. The counts live here
     // and not in onResult: in an active scan a device that never answers
@@ -494,21 +476,18 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
     }
     void onResult(const NimBLEAdvertisedDevice* adv) override { handle(adv); }
     void handle(const NimBLEAdvertisedDevice* adv) {
-        // The low-heap seatbelt remains even though Stage 3B parses names,
-        // manufacturer data and 16-bit service UUIDs directly from NimBLE's
-        // existing payload vector. Other callback-side work can still need
-        // heap, and dropping one advert is safer than aborting the host task.
+        // The seatbelt. Everything below asks NimBLE for strings, and a
+        // string on a heap of scraps throws, and a throw on the host task
+        // is the abort a user photographed at 28 seconds up. With nothing
+        // to allocate into, the advert is dropped instead: the next flush
+        // (see scanFlushTick) is what makes room, not this callback.
         if (s_heapLow) {
             s_advertsDropped++;
             return;
         }
-        // NimBLE exposes ble_addr_t::val in controller/native byte order.
-        // Keep that representation only for stack-internal mesh handling, then
-        // normalize once for every user-facing/stored SquachWatch address.
-        const uint8_t* nimbleMac = adv->getAddress().getBase()->val;
-        uint8_t mac[6];
-        BleAdv::canonicalMacFromNimble(nimbleMac, mac);
-        const std::vector<uint8_t>& payload = adv->getPayload();
+        // 2.x hands back a reference to the device's own address, so the
+        // pointer is good for the whole of this call.
+        const uint8_t* mac = adv->getAddress().getBase()->val;
 #if SQUACH_MESH
         // A peer is handled here and RETURNS, so it never reaches the
         // signature tables and can never become a Detection. Getting that
@@ -520,12 +499,16 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         // which is what lets the name from the first travel with the second.
         // v1.5.23 and earlier only ever read the first, and that is exactly
         // what keeps them seeing a peer that is in the middle of a message.
-        {
+        if (adv->haveManufacturerData()) {
             bool ours = false;
-            for (uint8_t i = 0;; i++) {
-                AdvFieldView md;
-                if (!advFieldAt(payload, BLE_HS_ADV_TYPE_MFG_DATA, i, md)) break;
-                if (Mesh::onManufacturerData(md.data, md.len, nimbleMac, millis())) ours = true;
+            // Read in place (include/ad_fields.h): a std::string per block
+            // was a malloc per advert on this task.
+            const std::vector<uint8_t>& mp = adv->getPayload();
+            const uint8_t mdN = AdFields::count(mp.data(), mp.size(), 0xFF);
+            for (uint8_t i = 0; i < mdN; i++) {
+                const uint8_t* md;
+                const size_t mdLen = AdFields::find(mp.data(), mp.size(), 0xFF, i, &md);
+                if (Mesh::onManufacturerData(md, mdLen, mac, millis())) ours = true;
             }
             // A SquachWatch is not a detection, but it can be a hunt target:
             // the SQUAD screen's HUNT aims the gauge at one. Its advert feeds
@@ -540,6 +523,41 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
             }
         }
 #endif
+        // Printed order from here on (issue #22). NimBLE keeps an address
+        // least-significant byte first, so every Bluetooth address this board
+        // showed was backwards next to a phone app or Home Assistant. Flipped
+        // here, after the squad above: its peers name each other in NimBLE's
+        // own order, in the sealed hello, and that must not change under it.
+        // Lists saved before this still match -- see IgnoreList, Regulars and
+        // BlackBox::forEachDetection.
+        uint8_t printed[6];
+        for (int i = 0; i < 6; i++) printed[i] = mac[5 - i];
+        mac = printed;
+#if defined(TWATCH_S3)
+        // Wardriving: every device, not just the ones worth an alert. The
+        // name and the company ID are only asked for while it is on -- both
+        // cost a string on this task.
+        if (Wardrive::enabled()) {
+            const std::string nm = adv->haveName() ? adv->getName() : std::string();
+            bool hasId = false; uint16_t cid = 0;
+            if (adv->haveManufacturerData()) {
+                const std::string md = adv->getManufacturerData();
+                if (md.size() >= 2) { hasId = true; cid = (uint16_t)((uint8_t)md[0] | ((uint8_t)md[1] << 8)); }
+            }
+            Wardrive::noteBle(mac, nm.c_str(), (int8_t)adv->getRSSI(), hasId, cid);
+        }
+#elif defined(CYD_GPS)
+        // Wardriving on the CYD GPS builds: the same, read straight from the
+        // advert's bytes. The watch's std::string calls would allocate on the
+        // Bluetooth task, and the CYD has too little heap for that.
+        if (Wardrive::enabled()) {
+            char nm[33];
+            bool hasId = false; uint16_t cid = 0;
+            const std::vector<uint8_t>& pl = adv->getPayload();
+            wardriveAdFields(pl.data(), pl.size(), nm, hasId, cid);
+            Wardrive::noteBle(mac, nm, (int8_t)adv->getRSSI(), hasId, cid);
+        }
+#endif
         if (!g_engine) return;
         // Checked regardless of raw-scan mode -- a watched/hunted
         // target still fires even if it's not a known signature and
@@ -549,32 +567,10 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         int8_t rssi = (int8_t)adv->getRSSI();
         g_engine->checkWatchBle(mac, rssi);
         g_engine->checkHuntBle(mac, rssi);
-#if SQUACH_MESH
-        // Do not capture an encrypted SquachMesh frame merely because DETECT
-        // was disabled (which makes Mesh::onManufacturerData return false).
-        // A legacy advertisement can have multiple manufacturer fields.
-        bool hasMeshPayload = false;
-        for (uint8_t i = 0;; ++i) {
-            AdvFieldView md;
-            if (!advFieldAt(payload, BLE_HS_ADV_TYPE_MFG_DATA, i, md)) break;
-            if (md.len >= 2 && (uint16_t)(md.data[0] | ((uint16_t)md.data[1] << 8)) == SquachMesh::COMPANY_ID &&
-                (MeshMsg::isFrame(md.data + 2, md.len - 2) ||
-                 (md.len >= 2 + SquachMesh::LEN_INDEXED &&
-                  md.data[2] == SquachMesh::MAGIC[0] &&
-                  md.data[3] == SquachMesh::MAGIC[1] &&
-                  md.data[4] == SquachMesh::MAGIC[2] &&
-                  md.data[5] == SquachMesh::MAGIC[3]))) {
-                hasMeshPayload = true;
-                break;
-            }
+        if (g_engine->huntBleKind()) {   // hunting a phone: is this its new ID?
+            const std::vector<uint8_t>& hp = adv->getPayload();
+            g_engine->checkHuntSwap(mac, rssi, hp.data(), hp.size(), millis());
         }
-        if (!hasMeshPayload && g_rawMode != RawScanMode::UPDATE && g_rawMode != RawScanMode::WIFI &&
-            g_engine->isWatched(mac, true))
-            enqueueWatchAdvert(mac, payload, rssi);
-#else
-        if (g_rawMode != RawScanMode::UPDATE && g_rawMode != RawScanMode::WIFI && g_engine->isWatched(mac, true))
-            enqueueWatchAdvert(mac, payload, rssi);
-#endif
         // The radio is dedicated to a WiFi sweep or a firmware update right now.
         if (g_rawMode == RawScanMode::WIFI || g_rawMode == RawScanMode::UPDATE) return;
         if (g_rawMode == RawScanMode::BLE) {
@@ -582,87 +578,87 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
             memset(&r, 0, sizeof(r));
             memcpy(r.mac, mac, 6);
             r.rssi = adv->getRSSI();
-            copyAdvName(payload, r.name, sizeof(r.name));
-            // The raw browser is user-facing and runs only for a focused
-            // eight-second sweep. If our allocation-free AD walker did not
-            // find a name, let NimBLE parse its assembled advert + scan
-            // response as a fallback. Keep the returned std::string alive
-            // while copying it; never take c_str() from a temporary.
-            if (!r.name[0] && adv->haveName()) {
-                const std::string name = adv->getName();
-                if (!name.empty()) {
-                    strncpy(r.name, name.c_str(), sizeof(r.name) - 1);
-                    r.name[sizeof(r.name) - 1] = 0;
-                }
-            }
+            // Copied out of the advert's own bytes, the way NimBLE's
+            // getName() finds it, without the std::string it would allocate.
+            const std::vector<uint8_t>& pl = adv->getPayload();
+            AdFields::copyName(pl.data(), pl.size(), r.name, sizeof(r.name));
+            r.kind = rawBleKindOf(pl.data(), pl.size());
             g_engine->postRawBle(r);
             return;
         }
         Detection det;
         memset(&det, 0, sizeof(det));
         memcpy(det.mac, mac, 6);
-        const uint32_t seenNow = millis();
-        detectionRssiInit(det, (int8_t)adv->getRSSI(), seenNow);
+        det.rssi   = adv->getRSSI();
         det.channel= 0;
-        det.firstSeen = det.lastSeen = seenNow;
+        det.firstSeen = det.lastSeen = millis();
         det.hits   = 1;
-        det.repeats = 1;
         det.active = true;
-        copyAdvName(payload, det.name, sizeof(det.name));
+        // Copied, never borrowed: a pointer into a temporary std::string
+        // once read freed memory as a nameless device's name -- and a garbage
+        // name that happened to be ten digits was logged as a Flock battery
+        // (#22). Read from the advert's bytes now, with no string at all.
+        const std::vector<uint8_t>& advPl = adv->getPayload();
+        AdFields::copyName(advPl.data(), advPl.size(), det.name, sizeof(det.name));
+#if SQW_RING
+        // RING NAME, for the bench: any device by its advertised name.
+        if (TagRing::findWanted())
+            TagRing::noteNamed(mac, adv->getAddress().getType(), det.name, adv->isConnectable(),
+                               advPl.data(), advPl.size());
+#endif
         // The matched row's own label, for the types that cover several
         // devices -- see where the vendor is written, below.
         const char* label = nullptr;
-        // Manufacturer data. Read the first raw AD field directly rather
-        // than asking NimBLE to copy it into a temporary std::string.
-        AdvFieldView mfg;
-        if (advFieldAt(payload, BLE_HS_ADV_TYPE_MFG_DATA, 0, mfg) && mfg.len >= 2) {
-            const uint16_t mfgId = (uint16_t)mfg.data[0] | ((uint16_t)mfg.data[1] << 8);
-            det.type = lookupMfgId(mfgId);
-            label    = mfgIdName(mfgId);
-            if (det.type != DetectionType::UNKNOWN) {
-                det.evidence = EvidenceKind::BLE_MFG;
-                det.evidenceCode = mfgId;
-            }
-            // Apple's company ID alone is every Apple device, so it
-            // still has to be confirmed as a tag. That check now
-            // runs against the RAW advert rather than this parsed
-            // field -- see isAirTagPayload().
-            if (det.type == DetectionType::AIRTAG) {
-                if (!isAirTagPayload(payload.data(), (uint8_t)payload.size())) {
-                    det.type = DetectionType::UNKNOWN;
-                    label    = nullptr;
-                    det.evidence = EvidenceKind::UNKNOWN;
-                    det.evidenceCode = 0;
-                    // Apple's company ID is also how an iBeacon announces
-                    // itself, so this is where they used to die: not an
-                    // AirTag, therefore nothing, therefore dropped. They
-                    // are probably the most numerous tracking transmitter
-                    // most people walk past in a day.
-                    const uint8_t* b = mfg.data;
-                    if (isIBeacon(b, mfg.len)) {
-                        det.type = DetectionType::IBEACON;
-                        det.evidence = EvidenceKind::BLE_IBEACON;
-                        det.evidenceCode = 0x004C;
-                        // Major and minor are BIG endian here, unlike the
-                        // company ID two bytes earlier -- Apple's format
-                        // is network order inside the block and Bluetooth
-                        // order outside it.
-                        const unsigned major = (unsigned)((b[20] << 8) | b[21]);
-                        const unsigned minor = (unsigned)((b[22] << 8) | b[23]);
-                        // Six hex of the proximity UUID plus major.minor.
-                        // The UUID is the DEPLOYMENT -- every beacon a
-                        // chain owns shares it -- so two sightings with
-                        // the same first half are the same operator in two
-                        // places, which is the part worth seeing. Six and
-                        // not eight so the unit number cannot be truncated
-                        // off the end of a 20-byte field.
-                        snprintf(det.name, sizeof(det.name), "%02X%02X%02X %u.%u",
-                                 b[4], b[5], b[6], major, minor);
-                    } else if (isHomePodSiri(b, mfg.len)) {
-                        det.type = DetectionType::LISTENER;
-                        label = "HomePod";
-                        det.evidence = EvidenceKind::BLE_MFG;
-                        det.evidenceCode = 0x004C;
+        // Manufacturer data
+        if (adv->haveManufacturerData()) {
+            const uint8_t* mfg;
+            const size_t mfgLen = AdFields::find(advPl.data(), advPl.size(), 0xFF, 0, &mfg);
+            if (mfgLen >= 2) {
+                uint16_t mfgId = (uint8_t)mfg[0] | ((uint8_t)mfg[1] << 8);
+                det.type = lookupMfgId(mfgId);
+                label    = mfgIdName(mfgId);
+                if (det.type != DetectionType::UNKNOWN) { det.evidence = EvidenceKind::BLE_MFG; det.evidenceCode = mfgId; }
+                // Apple's company ID alone is every Apple device, so it
+                // still has to be confirmed as a tag. That check now
+                // runs against the RAW advert rather than this parsed
+                // field -- see isAirTagPayload().
+                if (det.type == DetectionType::AIRTAG) {
+                    if (!isAirTagPayload(adv->getPayload().data(),
+                                         (uint8_t)adv->getPayload().size())) {
+                        det.type = DetectionType::UNKNOWN;
+                        label    = nullptr;
+                        det.evidence = EvidenceKind::UNKNOWN; det.evidenceCode = 0;
+                        // Apple's company ID is also how an iBeacon announces
+                        // itself, so this is where they used to die: not an
+                        // AirTag, therefore nothing, therefore dropped. They
+                        // are probably the most numerous tracking transmitter
+                        // most people walk past in a day.
+                        const uint8_t* b = mfg;
+                        if (isIBeacon(b, (uint8_t)mfgLen)) {
+                            det.type = DetectionType::IBEACON;
+                            det.evidence = EvidenceKind::BLE_IBEACON; det.evidenceCode = 0x004C;
+                            // Major and minor are BIG endian here, unlike the
+                            // company ID two bytes earlier -- Apple's format
+                            // is network order inside the block and Bluetooth
+                            // order outside it.
+                            const unsigned major = (unsigned)((b[20] << 8) | b[21]);
+                            const unsigned minor = (unsigned)((b[22] << 8) | b[23]);
+                            // Six hex of the proximity UUID plus major.minor.
+                            // The UUID is the DEPLOYMENT -- every beacon a
+                            // chain owns shares it -- so two sightings with
+                            // the same first half are the same operator in two
+                            // places, which is the part worth seeing. Six and
+                            // not eight so the unit number cannot be truncated
+                            // off the end of a 20-byte field.
+                            snprintf(det.name, sizeof(det.name), "%02X%02X%02X %u.%u",
+                                     b[4], b[5], b[6], major, minor);
+                        } else if (isHomePodSiri(b, (uint8_t)mfgLen)) {
+                            // A HomePod answering "Hey Siri": a smart speaker
+                            // with microphones, and certain (see the rule).
+                            det.type = DetectionType::LISTENER;
+                            label    = "HomePod";
+                            det.evidence = EvidenceKind::BLE_MFG; det.evidenceCode = 0x004C;
+                        }
                     }
                 }
             }
@@ -674,55 +670,91 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         // carries the Find My structure behind another AD structure, or
         // in a scan response, reaches the detector only through here.
         if (det.type == DetectionType::UNKNOWN &&
-            isAirTagPayload(payload.data(), (uint8_t)payload.size())) {
+            isAirTagPayload(adv->getPayload().data(), (uint8_t)adv->getPayload().size())) {
             det.type = DetectionType::AIRTAG;
-            det.evidence = EvidenceKind::BLE_FINDMY;
-            det.evidenceCode = 0x004C;
-        } else if (det.type == DetectionType::AIRTAG) {
-            // The Apple company ID is only accepted after the Find My
-            // structure check above, so report the stronger evidence.
-            det.evidence = EvidenceKind::BLE_FINDMY;
-            det.evidenceCode = 0x004C;
         }
+        // An AirTag is only ever accepted on its Find My structure, so that
+        // is the evidence, whichever check got there.
+        if (det.type == DetectionType::AIRTAG) { det.evidence = EvidenceKind::BLE_FINDMY; det.evidenceCode = 0x004C; }
 
-        // OpenDroneID Bluetooth Legacy does NOT advertise 0xFFFA in the
-        // ordinary UUID-list fields above. ASTM F3411 carries it inside
-        // AD type 0x16 (Service Data - 16-bit UUID), followed by app code
-        // 0x0D and the Remote ID message. Recognize that transport before
-        // the generic UUID-list matcher or compliant drones are invisible.
+        // Remote ID (issue #15). A real drone's advert is its service data and
+        // nothing else -- the 25-byte message fills all 31 bytes -- so 0xFFFA
+        // never appears in the UUID list the check below reads, and matching
+        // only there meant no real drone was ever reported.
         if (det.type == DetectionType::UNKNOWN &&
-            RemoteId::isBluetoothLegacy(payload.data(), (uint8_t)payload.size())) {
+            RemoteId::present(adv->getPayload().data(), (uint8_t)adv->getPayload().size())) {
             det.type = DetectionType::DRONE;
-            label = "DroneID";
-            det.evidence = EvidenceKind::BLE_UUID;
-            det.evidenceCode = 0xFFFA;
+            label    = uuidName(0xFFFA);
+            det.evidence = EvidenceKind::BLE_UUID; det.evidenceCode = 0xFFFA;
         }
 
-        // v1.50: Find Hub's 0x40 / 0x41 service-data frame is specific.
-        // Bare Eddystone/0xFEAA UUIDs are not Google tracking signatures.
-        if (det.type == DetectionType::UNKNOWN &&
-            isFmdnPayload(payload.data(), (uint8_t)payload.size())) {
-            det.type = DetectionType::GOOGLE_TAG;
-            label = "FindHub";
-            det.evidence = EvidenceKind::BLE_UUID;
-            det.evidenceCode = 0xFEAA;
-        }
-
-        if (det.type == DetectionType::UNKNOWN &&
-            isAxonBwcPayload(payload.data(), (uint8_t)payload.size())) {
+        // Axon's body-cam tag, "BWCDEVICE": the strongest Axon signature there
+        // is, and independent of the address, which Axon randomises.
+        const uint8_t* raw = adv->getPayload().data();
+        const uint8_t rawLen = (uint8_t)adv->getPayload().size();
+        if (det.type == DetectionType::UNKNOWN && isAxonBwcPayload(raw, rawLen)) {
             det.type = DetectionType::AXON;
-            label = "Axon-BWC";
-            det.evidence = EvidenceKind::BLE_UUID;
-            det.evidenceCode = 0;
+            label    = "Axon-BWC";
+            det.evidence = EvidenceKind::BLE_NAME;   // the BWCDEVICE tag in the advert
+        }
+        // Google's Find Hub trackers (Moto Tag, Chipolo Point, Pebblebee,
+        // eufy and the rest): FMDN's own frame types, which an Eddystone shop
+        // beacon on the same UUID never sends.
+        if (det.type == DetectionType::UNKNOWN && isFmdnPayload(raw, rawLen)) {
+            det.type = DetectionType::GOOGLE_TAG;
+            label    = "FindHub";
+            det.evidence = EvidenceKind::BLE_UUID; det.evidenceCode = 0xFEAA;
+        }
+        // A known UUID carried as service data rather than in the UUID list --
+        // how most trackers (Tile, the DULT standard) actually advertise.
+        if (det.type == DetectionType::UNKNOWN) {
+            if (const uint16_t u = serviceDataUuid(raw, rawLen)) {
+                det.type = lookupUuid(u);
+                label    = uuidName(u);
+                if (det.type != DetectionType::UNKNOWN) { det.evidence = EvidenceKind::BLE_UUID; det.evidenceCode = u; }
+            }
         }
 
-        // Other service UUIDs. Parse 16-bit UUID-list AD fields directly
-        // from the payload, avoiding temporary NimBLEUUID objects in the scan path.
-        if (det.type == DetectionType::UNKNOWN) {
-            uint16_t matchedUuid = 0;
-            if (matchKnownServiceUuid16(payload, det.type, label, &matchedUuid)) {
-                det.evidence = EvidenceKind::BLE_UUID;
-                det.evidenceCode = matchedUuid;
+        // Service UUIDs
+        if (det.type == DetectionType::UNKNOWN && adv->haveServiceUUID()) {
+            for (int j = 0; j < adv->getServiceUUIDCount(); j++) {
+                NimBLEUUID u = adv->getServiceUUID(j);
+                // 16-bit UUID match: avoid touching ble_uuid_t's
+                // internals (the struct layout varies between
+                // NimBLE-Arduino versions). The equals() method is
+                // a stable API and compares the logical 16-bit value.
+                if (u.bitSize() == 16) {
+                    // The signature table itself, not a hand-kept copy of it
+                    // (the copy had already drifted once). 0xFEAA is the one
+                    // exception: as a listed UUID it is any Eddystone beacon,
+                    // so Find Hub is matched on its frame type above instead.
+                    for (uint16_t i = 0; i < kUuidCount; i++) {
+                        const uint16_t k = kUuidTable[i].uuid;
+                        if (k == 0xFEAA) continue;
+                        if (u.equals(NimBLEUUID((uint16_t)k))) {
+                            det.type = lookupUuid(k);
+                            label    = uuidName(k);
+                            if (det.type != DetectionType::UNKNOWN) { det.evidence = EvidenceKind::BLE_UUID; det.evidenceCode = k; }
+                            break;
+                        }
+                    }
+                    // Raven is the five round services above and nothing in
+                    // between. Matching every value from 0x3100 to 0x3500 --
+                    // over a thousand numbers nobody has registered, on the
+                    // strength of 0x3101/0x3102, which the Raven write-ups
+                    // list inside its GPS service rather than in its advert
+                    // -- named an NVIDIA Shield a gunshot detector (issue #41).
+                    if (det.type != DetectionType::UNKNOWN) break;
+                } else if (u.bitSize() == 128) {
+                    // The Flock accessory service, from the GATT definition
+                    // in a Flock camera's firmware (Flock-You, issue #15).
+                    static const NimBLEUUID kFlockGatt("e8ccbb38-9532-46a8-9fe5-1814df172e6f");
+                    if (u.equals(kFlockGatt)) {
+                        det.type = DetectionType::FLOCK;   // labelled Flock-BLE below, like every Flock advert
+                        det.evidence = EvidenceKind::BLE_UUID;
+                        break;
+                    }
+                }
             }
         }
         // Name fallback
@@ -738,48 +770,30 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         // none of those tables has a per-row grade, so the type's own
         // grade stands. Only the OUI table needed splitting.
         det.conf = confidenceFor(det.type);
-        if (det.type == DetectionType::LISTENER && label && strcmp(label, "HomePod") == 0)
-            det.conf = Confidence::HIGH_CONF;
-        if (det.type == DetectionType::AIRTAG) {
-            uint8_t status = 0;
-            const uint8_t frameType = airTagFrame(payload.data(), (uint8_t)payload.size(), &status);
-            det.owner = frameType == 0x02 ? OWNER_WITH :
-                        frameType == 0x19 ? OWNER_AWAY : OWNER_UNKNOWN;
-        }
-        if (det.type == DetectionType::GOOGLE_TAG) {
-            const uint8_t frameType = fmdnFrameType(payload.data(), (uint8_t)payload.size());
-            det.owner = frameType == 0x40 ? OWNER_WITH :
-                        frameType == 0x41 ? OWNER_AWAY : OWNER_UNKNOWN;
-        }
-        // Common Apple proximity payloads can be AirPods or other accessories.
-        // Only the narrower Find My subtype retains the type-level grade.
-        if (det.type == DetectionType::AIRTAG &&
-            !isSeparatedFindMyPayload(payload.data(), (uint8_t)payload.size()))
-            det.conf = Confidence::LOW_CONF;
         // ...except HACKER, which is the one type deliberately holding
         // signatures of very different strength. Reaching here on anything
-        // but the name means one of the exact ones matched: a service UUID
-        // that exists on no other product, or Flipper's own SIG company ID.
+        // but the name means the exact one matched: a Flipper Zero service
+        // UUID, which exists on no other product.
         // Arriving on the name alone means somebody's BLE device is called
         // "Flipper", which is a string, not a signature.
         if (det.type == DetectionType::HACKER) {
             det.conf = matchedByName ? Confidence::MED_CONF : Confidence::HIGH_CONF;
         }
-        // A Flock/Penguin advertised name is useful, including the firmware-
-        // derived battery serial forms, but it is still user-controlled text.
-        // Company-ID and other non-name Flock evidence keep their stronger
-        // grade; name-only hits stay MED rather than pretending the string is
-        // cryptographic identity.
-        if (det.type == DetectionType::FLOCK && matchedByName) {
-            det.conf = Confidence::MED_CONF;
+        // A HomePod's own Siri block: only a HomePod sends that class.
+        if (det.type == DetectionType::LISTENER && label && strcmp(label, "HomePod") == 0) {
+            det.conf = Confidence::HIGH_CONF;
         }
-        // Generic Bluetooth serial modules are not proof of a skimmer.
-        if (det.type == DetectionType::SKIMMER && matchedByName)
+        // A bare ten-digit name is how one Penguin firmware names itself, and
+        // also something any gadget could be called. Logged, but LOW.
+        if (det.type == DetectionType::FLOCK && matchedByName && isBareSerialName(det.name)) {
             det.conf = Confidence::LOW_CONF;
+        }
         // A Remote ID advert carries far more than the fact that it exists.
         // Decode it before the entry is posted so the log row can be named
         // after the actual aircraft rather than after a service UUID.
         if (det.type == DetectionType::DRONE) {
+            // A copy of THIS aircraft's record: another drone's Wi-Fi beacon
+            // can replace the engine's "latest" while this one is named.
             RemoteId::Info rid;
             if (g_engine->mergeRemoteId(mac, adv->getPayload().data(),
                                         (uint8_t)adv->getPayload().size(), &rid) &&
@@ -791,6 +805,21 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         // Set vendor label based on the matched table entry.
         if (det.type == DetectionType::AIRTAG) {
             det.vendor = "Apple";
+            // With its owner or apart from it, from the status byte (see
+            // airTagStatusByte): the one fact about a tag that decides
+            // whether it is anyone's business.
+            // The frame says it: the short "nearby" frame (0x02) only goes
+            // out while the owner's phone is close, the full "separated"
+            // frame (0x19) once it is not. The status byte rides along on
+            // the console for the bench.
+            uint8_t st = 0;
+            const uint8_t fr = airTagFrame(adv->getPayload().data(), (uint8_t)adv->getPayload().size(), &st);
+            if (fr) {
+                // 0x07 is a tag nobody has set up: no owner to be with or
+                // away from, so the chip stays off and the console says so.
+                det.owner = (fr == 0x02) ? OWNER_WITH : (fr == 0x19) ? OWNER_AWAY : OWNER_UNKNOWN;
+                logOwner(det, st, fr);
+            }
         } else if (det.type == DetectionType::DRONE) {
             det.vendor = "DroneID";
         } else if (det.type == DetectionType::META) {
@@ -804,19 +833,33 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         } else if (det.type == DetectionType::SAMSUNG_TAG) {
             det.vendor = "Samsung";
         } else if (det.type == DetectionType::GOOGLE_TAG) {
+            // Find Hub, DULT or Chipolo: whichever row matched.
             det.vendor = label ? label : "Google";
-        } else if (det.type == DetectionType::LISTENER) {
-            det.vendor = label ? label : "Sonos";
+            // Frame type 0x41 is unwanted-tracking-protection mode, which
+            // the owner's phone turns on once the tag has been apart from
+            // them for a while; 0x40 is the tag at home with its owner.
+            const uint8_t ft = fmdnFrameType(adv->getPayload().data(), (uint8_t)adv->getPayload().size());
+            if (ft) {
+                det.owner = (ft == 0x41) ? OWNER_AWAY : OWNER_WITH;
+                logOwner(det, 0, ft);
+            }
         } else if (det.type == DetectionType::TILE) {
             det.vendor = "Tile";
+        } else if (det.type == DetectionType::AXON) {
+            // The tag, a service UUID, the company ID, or a name.
+            det.vendor = label ? label : (strcasestr(det.name, "BodyWorn") ? "BodyWorn" : "Axon");
         } else if (det.type == DetectionType::IBEACON) {
             det.vendor = "iBeacon";
         } else if (det.type == DetectionType::HACKER) {
             // Everything that reaches HACKER over BLE is a Flipper: the
-            // three service UUIDs, the company ID and the name prefix are
-            // all theirs. The Pineapple and the deauther arrive over WiFi
+            // three service UUIDs and the name prefix are both theirs. The Pineapple and the deauther arrive over WiFi
             // and are labelled in processWiFiQ().
             det.vendor = "Flipper";
+        } else if (det.type == DetectionType::LISTENER) {
+            // Sonos's company ID (0x05A7) and UUID (FE07) rows carry no label
+            // and fell through to "BLE" in the log (#167); the WiFi side's OUI
+            // rows already say Sonos. A HomePod's row names itself.
+            det.vendor = label ? label : "Sonos";
         } else if (det.type == DetectionType::SKIMMER && label) {
             // The serial-port UUID's row. A skimmer matched on its NAME has
             // no label and stays "BLE": its page is found by the name.
@@ -824,10 +867,143 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         } else {
             det.vendor = "BLE";
         }
+#if SQW_RING
+        // RING connects later and wants the address type this advert used.
+        if (TagRing::canRing(det.type)) TagRing::noteSeen(det.mac, adv->getAddress().getType(), adv->isConnectable());
+#endif
         g_engine->postBle(det);
     }
 };
 static BleScanCallbacks g_bleScanCallbacks;
+#endif  // SQW_BLE
+
+// -------- the WiFi frame parser --------
+// One 802.11 frame from the sniffer, whichever radio heard it: the driver's
+// promiscuous callback on a board with its own radio, the C6's forwarded
+// frame on the Tab5. `sigLen` is the frame's length on air; `avail` is how
+// many bytes of it are actually here (all of them from a driver, the first
+// 600 of a management frame or the 24-byte header of a data frame from the
+// C6). Everything the frame is read for is bounded by `avail`.
+//
+// 802.11 frame header: bytes 0..23 contain frame control, duration,
+// addr1 (DA, offset 4), addr2 (SA, offset 10), addr3 (BSSID, offset 16).
+volatile bool g_sniffMuted = false;
+
+static void onWifiFrame(const uint8_t* frame, uint16_t sigLen, uint16_t avail, int8_t rssi, uint8_t channel) {
+    s_wifiRaw++;
+    if (!g_engine) return;
+    {
+        const uint8_t ch = channel;
+        if (ch >= 1 && ch <= 13 && s_chanFrames[ch] < 0xFFFF) s_chanFrames[ch]++;
+#if SQW_WIFI_5G
+        else if (const uint8_t b = bit5(ch)) { if (s5Frames[b] < 0xFFFF) s5Frames[b]++; s5Frames24++; }
+#endif
+    }
+    if (sigLen < 24 || avail < 24) return;
+    const uint8_t fc0 = frame[0];
+    const uint8_t type    = (fc0 & 0x0C) >> 2;
+    const uint8_t subtype = (fc0 & 0xF0) >> 4;
+    // Management frame probe request: type=0, subtype=4
+    if (type == 0 && subtype == 4) {
+        // addr2 (transmitter) is at offset 10. Whether it asked for any
+        // network at all (an empty SSID) rides along: Flock cameras were
+        // seen doing it over and over (Flock-You), and it is what lets a
+        // weak Flock prefix count (fork extra).
+        g_engine->postWiFi(frame + 10, rssi, channel, nullptr, false, false, false,
+                           isWifiWildcardProbe(frame, avail));
+    } else if (type == 0 && subtype == 5) {
+        // A probe response: addr1 is whoever asked. A sleeping camera can be
+        // silent through our look at the channel and still turn up here when
+        // an access point answers it. Second-hand, so no wildcard flag.
+        g_engine->postWiFi(frame + 4, rssi, channel);
+    } else if (type == 2) {
+        // Data frame: addr1 (DA) and addr2 (SA) both interesting
+        g_engine->postWiFi(frame + 4,  rssi, channel);
+        g_engine->postWiFi(frame + 10, rssi, channel);
+    } else if (type == 0 && subtype == 8) {
+        // Beacon: fixed params (timestamp+interval+capability) run
+        // 12 bytes after the 24-byte header, then the information
+        // elements. They end four bytes before the end of the frame (the
+        // FCS) -- unless the frame arrived cut short, in which case they
+        // end where the bytes do.
+        const uint32_t ieEnd = (avail >= sigLen) ? (sigLen > 4u ? sigLen - 4u : 0u) : avail;
+        const uint16_t ieLen = (ieEnd > 36u) ? (uint16_t)(ieEnd - 36u) : 0;
+        const uint8_t* ies = frame + 36;
+        // The SSID is the first element: tag 0x00, 1-byte length, then up
+        // to 32 bytes of SSID (unescaped, not null-terminated in the frame).
+        char ssid[33] = {0};
+        if (ieLen >= 2 && ies[0] == 0x00) {
+            uint8_t ssidLen = ies[1];
+            if (ssidLen > 32) ssidLen = 32;
+            if (2u + ssidLen <= ieLen) {
+                memcpy(ssid, ies + 2, ssidLen);
+                ssid[ssidLen] = 0;
+            }
+        }
+        // Capability info is the last 2 bytes of the 12-byte fixed
+        // parameter block following the 24-byte header, so offset
+        // 34. Bit 4 (0x10) is Privacy: set means this BSS requires
+        // encryption. That one bit is what separates a mesh node
+        // from an evil twin -- see noteApBeacon().
+        const bool enc = (avail > 35) && ((frame[34] & 0x10) != 0);
+        // A pwnagotchi's beacon is checked before it is treated as an
+        // ordinary AP, and posts addr2 rather than the BSSID: this is a
+        // device announcing itself to its own kind, not an access point
+        // offering a network, and its SSID is throwaway. Its name goes
+        // where the SSID would have.
+#if defined(TWATCH_S3) || defined(CYD_GPS)
+        // Wardriving: every access point, with its security read from the
+        // RSN and WPA elements.
+        if (Wardrive::enabled() && ieLen) {
+            const uint16_t cap = (uint16_t)(frame[34] | (frame[35] << 8));
+            Wardrive::noteWifi(frame + 16, ssid, WifiAuth::parse(cap, ies, ieLen), channel, rssi);
+        }
+#endif
+        char pwnName[33];
+        // A drone's WiFi Remote ID rides in its beacons as a vendor
+        // element (issue #15): posted as a drone, named by its serial
+        // when the pack carried its Basic ID.
+        // Checked on a scratch record first, so the ordinary beacon (nearly
+        // all of them) never touches the aircraft table or its lock; a drone
+        // is then merged into its own record there.
+        RemoteId::Info rid;
+        if (ieLen && RemoteId::mergeBeacon(ies, ieLen, rid, 0)) {
+            g_engine->mergeRemoteIdBeacon(frame + 10, ies, ieLen, &rid);
+            g_engine->postWiFi(frame + 10, rssi, channel, rid.haveBasic ? rid.serial : "", false, false, true);
+        } else if (pwnagotchiName(frame, (uint32_t)(avail < sigLen ? avail : sigLen), pwnName, sizeof(pwnName))) {
+            g_engine->postWiFi(frame + 10, rssi, channel, pwnName, false, true);
+        } else {
+            g_engine->postWiFi(frame + 16, rssi, channel, ssid, enc);
+        }
+    } else if (type == 0 && subtype == 13 && RemoteId::isWifiNanAction(frame, avail)) {
+        // A drone's Remote ID over Wi-Fi NAN (fork extra): addr2 is the
+        // aircraft's radio, posted as a drone like the beacon form.
+        g_engine->postWiFi(frame + 10, rssi, channel, "", false, false, true);
+    } else if (type == 0 && (subtype == 12 || subtype == 10)) {
+        // Deauthentication, and disassociation, which the same tools
+        // send: addr2 (transmitter -- the attacker, or a spoofed AP
+        // address) at the same offset probe requests use above, and
+        // whether addr1 is the broadcast address, which is what a
+        // flood is usually aimed at. A single frame here is completely
+        // normal WiFi traffic (a phone disconnecting, an AP restarting);
+        // postDeauth()/processDeauthQ() is what actually decides
+        // whether a BURST of them is happening.
+        bool bcast = true;
+        for (int i = 4; i < 10; i++) if (frame[i] != 0xFF) { bcast = false; break; }
+        g_engine->postDeauth(frame + 10, rssi, channel, bcast);
+    }
+}
+
+#if SQW_WIFI_HOSTED
+// The frames the C6 forwarded since the last pass, into the parser above.
+// From loop(), so the parser runs on the loop task here where every other
+// board runs it on the WiFi task; the queues it posts to do not mind.
+static void drainHostedFrames() {
+    static Tab5Radio::Frame f;   // 608 bytes: not on the loop task's stack
+    for (uint8_t n = 0; n < 96 && Tab5Radio::next(f); n++)
+        onWifiFrame(f.data, f.sigLen, f.dataLen, f.rssi, f.channel);
+}
+#endif
 
 // -------- DetectionEngine --------
 
@@ -846,9 +1022,25 @@ void DetectionEngine::resetLifetime() {
     saveLifetimeByType();
 }
 
+// The detection log is written from two tasks on two cores: the NimBLE host
+// task (postBle) and the loop (the WiFi and deauth queues, expireStale,
+// CLEAR LOG). Unlocked, two new rows in the same instant could take the same
+// slot -- one catch overwrote the other, a LOG row came out blank, latest()
+// pointed at the wrong row and a type counter drifted. Every writer takes
+// this; readers (the screens) do not, and a torn read there is one frame of
+// one row. Recursive, because the merges call pushLog() with it held.
+static SemaphoreHandle_t s_logMx = nullptr;
+namespace {
+struct LogLock {
+    LogLock()  { if (s_logMx) xSemaphoreTakeRecursive(s_logMx, portMAX_DELAY); }
+    ~LogLock() { if (s_logMx) xSemaphoreGiveRecursive(s_logMx); }
+};
+}
+
 bool DetectionEngine::init() {
     if (g_engine) return true;
     g_engine = this;
+    if (!s_logMx) s_logMx = xSemaphoreCreateRecursiveMutex();
 
     // The SD card is mounted LAST, after both radios -- see the end of this
     // function. It used to be first, and on a board with a card in the slot
@@ -879,6 +1071,24 @@ bool DetectionEngine::init() {
     // the step that might brown the board out -- because a brownout leaves no
     // crash dump and the reset reason alone does not say which of the two it
     // was. A board that boot-loops prints the last one it reached.
+#if SQW_WIFI_HOSTED
+    // The C6 over ESP-Hosted: power, link, hello, its WiFi driver, then the
+    // sniffer on channel 1 with the engine's own hop clock driving it
+    // (hopChannel sends each hop as a CMD_CHANNEL). A board whose link does
+    // not come up runs on without WiFi, and says so.
+    BOOT_STAGE(4);
+    Serial.println("[boot] starting WiFi: the C6 over ESP-Hosted");
+    serialFlush();
+    Serial.printf("[boot] heap before the link: %lu free, %lu largest\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS));
+    if (Tab5Radio::begin()) {
+        setSniffChannel(_wifiChannel);
+        sniffOn();
+        Serial.printf("[boot] heap with the link up: %lu free, %lu largest\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS));
+    } else {
+        Serial.println("[boot] no radio this boot: WiFi detections are off");
+    }
+    BOOT_STAGE(14);
+#else
 #if defined(TWATCH_S3)
     // Not on the watch. It has the heap to spare, and tearing the driver down
     // 50 ms after WiFi.mode() started it -- while the radio may still be
@@ -889,13 +1099,12 @@ bool DetectionEngine::init() {
 #else
     static const bool SLIM_WIFI = true;    // A/B on the bench: 45 frames/40 s slim, 20/45 s stock
 #endif
-#if defined(FREENOVE35_N)
-    freenoveBootProgress("Starting Wi-Fi...");
-#endif
+    BOOT_STAGE(4);
     Serial.println("[boot] starting WiFi");
     serialFlush();
-    Serial.printf("[boot] heap before WiFi: %lu free, %lu largest\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    Serial.printf("[boot] heap before WiFi: %lu free, %lu largest\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS));
     WiFi.mode(WIFI_STA);
+    BOOT_STAGE(11);
     WiFi.disconnect();
     delay(50);
     // The driver again, on a sniffer's budget. The Arduino core starts WiFi
@@ -906,11 +1115,24 @@ bool DetectionEngine::init() {
     // network interface stays; it is re-attached to the new driver so an
     // update over WiFi still gets an address.
     if (SLIM_WIFI) {
-#if defined(FREENOVE35_N)
-        freenoveBootProgress("Configuring Wi-Fi memory...");
-#endif
         esp_wifi_stop();
         esp_wifi_deinit();
+        BOOT_STAGE(12);
+        // A tick between the teardown and the rebuild. On the ESP32-S3
+        // (arduino-esp32 2.0.14) esp_wifi_deinit() returns before the last of
+        // the teardown has run on its task, and an esp_wifi_init() in the
+        // same tick races it: the driver comes up with the RECEIVER OFF --
+        // scans find no networks and the sniffer no frames, in every
+        // configuration, while transmitting works and the BLE receiver next to
+        // it hears everything. Bisected on an Elecrow CrowPanel 7 (S3) on
+        // 2026-09-23: zero delay here was deaf on every boot; delay(1) heard
+        // on 3/3, delay(10) 3/3, delay(50) 3/3, with nothing else changed --
+        // and a delay placed BEFORE the stop (50 ms to 3 s) does nothing. It
+        // is also why a boot that did something slow first (the touch
+        // calibration, an earlier Arduino WiFi.mode) hears the room: a driver
+        // that has settled tears down synchronously. The classic ESP32 never
+        // showed it. Ten milliseconds is the margin.
+        delay(10);
         wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
         cfg.static_rx_buf_num  = 2;    // the DMA landing zone; 2 is the floor
         cfg.dynamic_rx_buf_num = 16;
@@ -921,7 +1143,14 @@ bool DetectionEngine::init() {
         cfg.ampdu_rx_enable    = 0;
         cfg.ampdu_tx_enable    = 0;
         cfg.amsdu_tx_enable    = 0;
+#if defined(SENSE_CYD_APP)
+        // HUMAN SENSING reads channel state from this same driver: with
+        // csi_enable 0, esp_wifi_set_csi(true) fails (ESP_FAIL) on every try,
+        // and each try held the loop up for seconds (bench, 2026-11-08).
+        cfg.csi_enable         = 1;
+#else
         cfg.csi_enable         = 0;
+#endif
         cfg.mgmt_sbuf_num      = 6;    // the floor
         cfg.nvs_enable         = 0;
         const esp_err_t rc = esp_wifi_init(&cfg);
@@ -930,119 +1159,44 @@ bool DetectionEngine::init() {
             if (sta) esp_netif_attach_wifi_station(sta);
             esp_wifi_set_mode(WIFI_MODE_STA);
             esp_wifi_start();
+            BOOT_STAGE(13);
         } else {
             Serial.printf("[boot] slim WiFi init failed (%d), back to the core's\n", (int)rc);
             WiFi.mode(WIFI_OFF);
             WiFi.mode(WIFI_STA);
         }
     }
-    Serial.printf("[boot] heap with WiFi started: %lu free, %lu largest\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    Serial.printf("[boot] heap with WiFi started: %lu free, %lu largest\n", (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS));
     esp_wifi_set_promiscuous(true);
+    BOOT_STAGE(14);
+#if SQW_WIFI_5G
+    {
+        // Both bands, then ask the radio which 5 GHz channels it will tune
+        // to. Receive only: nothing here transmits, but the driver still
+        // applies the country's channel list, so its answer is the list.
+        const esp_err_t be = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+        s5Count = 0;
+        for (uint8_t b = 1; b <= 28; b++) {
+            const uint8_t ch = (uint8_t)BIT_NUMBER_TO_CHANNEL(b, WIFI_BAND_5G);
+            s5Chan[b] = (be == ESP_OK && esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE) == ESP_OK) ? ch : 0;
+            if (s5Chan[b]) s5Count++;
+        }
+        esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+        s5On = Settings::wifi5();
+        Serial.printf("[boot] 5 GHz: band mode err %d, %u of 28 channels accepted, %s\n",
+                      (int)be, (unsigned)s5Count, s5On ? "on" : "off (BAND 2)");
+    }
+#endif
     wifi_promiscuous_filter_t filter;
     filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
     esp_wifi_set_promiscuous_filter(&filter);
     esp_wifi_set_promiscuous_rx_cb([](void* buf, wifi_promiscuous_pkt_type_t) {
-        s_wifiRaw++;
-        if (!g_engine) return;
+        if (g_sniffMuted) return;   // HUMAN SENSING has the channel (include/detection.h)
         const wifi_promiscuous_pkt_t* pkt = (const wifi_promiscuous_pkt_t*)buf;
-        {
-            const uint8_t ch = pkt->rx_ctrl.channel;
-            if (ch >= 1 && ch <= 13 && s_chanFrames[ch] < 0xFFFF) s_chanFrames[ch]++;
-        }
-        if (pkt->rx_ctrl.sig_len < 24) return;
-        // 802.11 frame header: bytes 0..23 contain frame control, duration,
-        // addr1 (DA, offset 4), addr2 (SA, offset 10), addr3 (BSSID, offset 16)
-        const uint8_t* frame = pkt->payload;
-        uint8_t fc0 = frame[0];
-        uint8_t type  = (fc0 & 0x0C) >> 2;
-        uint8_t subtype = (fc0 & 0xF0) >> 4;
-        // Management frame probe request: type=0, subtype=4
-        if (type == 0 && subtype == 4) {
-            // addr2 (transmitter) is at offset 10. Flock-You's field research
-            // found Flock cameras repeatedly sending wildcard probes (empty
-            // SSID IE), so carry that frame-level corroboration with the MAC.
-            const bool flockWildcard =
-                isWifiWildcardProbe(frame, (uint32_t)pkt->rx_ctrl.sig_len);
-            g_engine->postWiFi(frame + 10, pkt->rx_ctrl.rssi,
-                               pkt->rx_ctrl.channel, nullptr, false, false,
-                               false, flockWildcard);
-        } else if (type == 0 && subtype == 5) {
-            // Probe Response: addr1 is the receiver. A sleeping Flock camera
-            // may be silent during our dwell yet still appear here when a
-            // nearby AP answers its wildcard probe. This is second-hand
-            // evidence, so no wildcard flag is attached; community prefixes
-            // therefore remain LOW on this receiver-only path.
-            g_engine->postWiFi(frame + 4, pkt->rx_ctrl.rssi,
-                               pkt->rx_ctrl.channel);
-        } else if (type == 2) {
-            // Data frame: addr1 (DA) and addr2 (SA) both interesting
-            g_engine->postWiFi(frame + 4,  pkt->rx_ctrl.rssi, pkt->rx_ctrl.channel);
-            g_engine->postWiFi(frame + 10, pkt->rx_ctrl.rssi, pkt->rx_ctrl.channel);
-        } else if (type == 0 && subtype == 13 &&
-                   RemoteId::isWifiNanAction(frame, (uint16_t)pkt->rx_ctrl.sig_len)) {
-            // OpenDroneID Wi-Fi NAN public-action frame. Use addr2 as the
-            // aircraft radio identity and route it through the same bounded
-            // Wi-Fi queue as beacon-form Remote ID.
-            g_engine->postWiFi(frame + 10, pkt->rx_ctrl.rssi,
-                               pkt->rx_ctrl.channel, nullptr, false, false, true);
-        } else if (type == 0 && subtype == 8) {
-            // Beacon: fixed params (timestamp+interval+capability) run
-            // 12 bytes after the 24-byte header, then the SSID is the
-            // first information element — tag 0x00, 1-byte length,
-            // then up to 32 bytes of SSID (unescaped, not
-            // null-terminated in the frame itself).
-            char ssid[33] = {0};
-            uint32_t sigLen = pkt->rx_ctrl.sig_len;
-            if (sigLen > 37) {
-                const uint8_t* ie = frame + 36;
-                if (ie[0] == 0x00) {
-                    uint8_t ssidLen = ie[1];
-                    if (ssidLen > 32) ssidLen = 32;
-                    if (36 + 2 + ssidLen <= sigLen) {
-                        memcpy(ssid, ie + 2, ssidLen);
-                        ssid[ssidLen] = 0;
-                    }
-                }
-            }
-            // Capability info is the last 2 bytes of the 12-byte fixed
-            // parameter block following the 24-byte header, so offset
-            // 34. Bit 4 (0x10) is Privacy: set means this BSS requires
-            // encryption. That one bit is what separates a mesh node
-            // from an evil twin -- see noteApBeacon().
-            bool enc = (sigLen > 35) && ((frame[34] & 0x10) != 0);
-            // A pwnagotchi's beacon is checked before it is treated as an
-            // ordinary AP, and posts addr2 rather than the BSSID: this is a
-            // device announcing itself to its own kind, not an access point
-            // offering a network, and its SSID is throwaway. Its name goes
-            // where the SSID would have.
-            const uint8_t* ridPack = nullptr;
-            uint16_t ridPackLen = 0;
-            const bool remoteId = RemoteId::wifiBeaconPack(frame, (uint16_t)sigLen,
-                                                              ridPack, ridPackLen);
-            if (remoteId) queueWifiRemoteId(frame + 10, ridPack, ridPackLen);
-            char pwnName[33];
-            if (remoteId) {
-                // Use addr2 (the transmitter) as the device identity. In a
-                // normal beacon addr2 and BSSID are the same, but Remote ID
-                // is about the aircraft radio, not the network abstraction.
-                g_engine->postWiFi(frame + 10, pkt->rx_ctrl.rssi,
-                                   pkt->rx_ctrl.channel, ssid, enc, false, true);
-            } else if (pwnagotchiName(frame, sigLen, pwnName, sizeof(pwnName))) {
-                g_engine->postWiFi(frame + 10, pkt->rx_ctrl.rssi,
-                                   pkt->rx_ctrl.channel, pwnName, false, true);
-            } else {
-                g_engine->postWiFi(frame + 16, pkt->rx_ctrl.rssi, pkt->rx_ctrl.channel, ssid, enc);
-            }
-        } else if (type == 0 && (subtype == 12 || subtype == 10)) {
-            // Deauthentication and disassociation share addr2 (transmitter -- the attacker, or
-            // a spoofed AP address) at the same offset probe requests
-            // use above. A single frame here is completely normal
-            // WiFi traffic (a phone disconnecting, an AP restarting);
-            // postDeauth()/processDeauthQ() is what actually decides
-            // whether a BURST of them is happening.
-            g_engine->postDeauth(frame + 10, pkt->rx_ctrl.rssi, pkt->rx_ctrl.channel);
-        }
+        onWifiFrame(pkt->payload, pkt->rx_ctrl.sig_len, pkt->rx_ctrl.sig_len, pkt->rx_ctrl.rssi, pkt->rx_ctrl.channel);
     });
+
+#endif  // SQW_WIFI_HOSTED
 
     // 3. NimBLE scan — onResult() fires live per-advertisement via
     // g_bleScanCallbacks (see above), not via a scan-complete callback
@@ -1051,18 +1205,40 @@ bool DetectionEngine::init() {
     // asked for both at once -- see the backlight note in main.cpp's setup().
     delay(150);
     s_bootHeap.wifiFree    = ESP.getFreeHeap();
-    s_bootHeap.wifiLargest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    s_bootHeap.wifiLargest = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS);
     Serial.printf("[boot] heap with WiFi up: %lu free, %lu largest\n",
                   (unsigned long)s_bootHeap.wifiFree, (unsigned long)s_bootHeap.wifiLargest);
-#if defined(FREENOVE35_N)
-    freenoveBootProgress("Starting Bluetooth...");
-#endif
+#if SQW_BLE
+    BOOT_STAGE(5);
     Serial.println("[boot] starting Bluetooth");
     serialFlush();
-    NimBLEDevice::init("");
-#if defined(FREENOVE35_N)
-    freenoveBootProgress("Starting BLE scan...");
+#if defined(TAB5)
+    // The C6's controller first; without it NimBLEDevice::init() waits for
+    // a sync that never comes, forever.
+    if (!Tab5Radio::bleBegin()) {
+        Serial.println("[boot] no Bluetooth this boot: BLE detections are off");
+        BOOT_STAGE(7);
+        s_bootHeap.bleFree    = ESP.getFreeHeap();
+        s_bootHeap.bleLargest = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS);
+        _sd.begin();
+        BOOT_STAGE(8);
+        return true;
+    }
 #endif
+    if (s_skipBle) {
+        // HUMAN SENSING on a board with no PSRAM wants the heap the stack
+        // would take. Leaving the screen restarts with Bluetooth back on.
+        Serial.println("[boot] Bluetooth off this boot: HUMAN SENSING has the heap");
+        BOOT_STAGE(7);
+        s_bootHeap.bleFree    = ESP.getFreeHeap();
+        s_bootHeap.bleLargest = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS);
+        _sd.begin();
+        BOOT_STAGE(8);
+        return true;
+    }
+    NimBLEDevice::init("");
+    s_bleLive = true;
+    BOOT_STAGE(6);
     NimBLEScan* scan = NimBLEDevice::getScan();
     // Passive to start, whatever the room: the first second of an active
     // scan in a crowded building is what killed a user's board. Active
@@ -1108,33 +1284,26 @@ bool DetectionEngine::init() {
     // scan-complete callback below are never read).
     scan->setMaxResults(0);
     scan->start(0, false, false);   // forever; not a restart
+    BOOT_STAGE(7);
     s_bootHeap.bleFree    = ESP.getFreeHeap();
-    s_bootHeap.bleLargest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    s_bootHeap.bleLargest = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS);
     Serial.printf("[boot] heap with Bluetooth up: %lu free, %lu largest\n",
                   (unsigned long)s_bootHeap.bleFree, (unsigned long)s_bootHeap.bleLargest);
 
+#if !defined(TAB5)
     // 4. BT Classic inquiry for skimmer names (best-effort, every 60 s)
     if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED) {
         // We don't try to *start* the controller here — NimBLE may have
         // taken it over. The v1.0 implementation is BLE-only for skimmers
         // (advertised name match). Documented in docs/DETECTIONS.md.
     }
+#endif
+#endif  // SQW_BLE
 
     // 5. SD card (best-effort), now that the radios have what they need.
-#if !defined(FREENOVE35_N)
     _sd.begin();
-#if !(defined(CYD) && !defined(CYD32) && !defined(CYD35) && !defined(AWOK) && !defined(RLPHANTOM) && !defined(RLPHANTOM_R))
-    _sd.startMonitor();  // other boards preserve original startup behavior
-#else
-    // Start the optional monitor only after MeshTalk's crypto self-test has
-    // run; the 2.8 boot log shows the SD stack exhausting its last block.
-#endif
+    BOOT_STAGE(8);
 
-#else
-    // FNK0104N shares LCD/SD resources differently from CYD. Never start
-    // the classic SPI SD implementation on an unvalidated QSPI panel bus.
-    Serial.println("[freenove35] SDMMC worker starts after Mesh initialization");
-#endif
     return true;
 }
 
@@ -1191,14 +1360,14 @@ Stats stats() {
     st.advOn  = Mesh::advertising();
     st.advMs  = 1500;
     st.heapFreeKb  = ESP.getFreeHeap() / 1024;
-    st.heapBlockKb = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024;
+    st.heapBlockKb = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS) / 1024;
     return st;
 }
 
 } // namespace MeshProbe
 #endif
 
-#if SQUACH_MESH
+#if SQUACH_MESH && SQW_BLE
 #include "meshmsg.h"
 #include "meshtalk.h"
 #include "mesh_airtime.h"
@@ -1226,6 +1395,7 @@ static bool            s_txWasSending = false;
 // The old s_advOn flag meant "we requested advertising" and was set even
 // when NimBLE failed to start. Never use it to claim that RF is enabled.
 bool advertising() {
+    if (!bleLive()) return false;
     NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
     return adv && adv->isAdvertising();
 }
@@ -1243,7 +1413,7 @@ static void txFailure(uint8_t code, const char* stage) {
         Serial.printf("[mesh-tx] FAILED %s (%u), count=%lu, heap=%lu, largest=%lu\n",
                       stage, (unsigned)code, (unsigned long)s_txFailures,
                       (unsigned long)ESP.getFreeHeap(),
-                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                      (unsigned long)heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS));
 }
 
 // The payload we last handed the stack, so an unchanged one is never handed
@@ -1350,7 +1520,7 @@ static void setAdvertising(bool on, uint32_t now) {
     if (out && !s_txWasSending) {
         Serial.printf("[mesh-tx] controller advertising PRIMARY MESSAGE/INVITE (%u-byte frame), heap=%lu, largest=%lu\n",
                       (unsigned)outLen, (unsigned long)ESP.getFreeHeap(),
-                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                      (unsigned long)heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS));
     }
     s_txWasSending = MeshTalk::sending(now);
     memcpy(s_lastAdv, buf, n);
@@ -1364,6 +1534,7 @@ void radioTick(uint32_t now) {
     // Resting radios have nothing to advertise with unless BLE stayed up.
     if (g_rawMode == RawScanMode::UPDATE) return;
     if (g_rawMode == RawScanMode::REST && g_restBle) return;
+    if (!bleLive()) return;
     // Our own address goes into the nonce of every message we send, so the
     // runtime needs it -- read once, after the stack is up, and copied out of
     // a named NimBLEAddress rather than through a pointer into a temporary.
@@ -1409,11 +1580,12 @@ void radioTick(uint32_t now) {
     if (!want) s_txWasSending = false;
 }
 
-void stopAdvertisingForUpdate() { setAdvertising(false, 0); }
+void stopAdvertisingForUpdate() { if (bleLive()) setAdvertising(false, 0); }
 
 } // namespace Mesh
 #endif
 
+#if SQW_BLE
 // ---- the scan-result flush --------------------------------------------------
 // The scan is restarted once a minute. Under the old library this was the
 // only thing that ever freed a record for a device that never answered a
@@ -1434,9 +1606,8 @@ static const uint32_t SCAN_FLUSH_MS = 60000;
 static const uint32_t SCAN_FLUSH_MIN_MS   = 4000;
 // Measured on the bench: a healthy 2.8" board has 12 KB in a piece with
 // Bluetooth up, and a board under real pressure sat at 5 KB and below, so
-// the flush bar goes between them. Keep 8 KB for ALL boards now that mesh
-// packets are delivered in primary advertisements, including while passive.
-static const uint32_t SCAN_FLUSH_BLOCK_B = 8192;
+// the bar goes between them. At 20 KB it fired every four seconds at rest.
+static const uint32_t SCAN_FLUSH_BLOCK_B  = 8192;
 // A breath after the radios come up, no more: the same user's board, with
 // fifteen seconds here, was dead at two seconds up.
 static const uint32_t SCAN_FLUSH_SETTLE_MS = 1000;
@@ -1455,17 +1626,16 @@ static const uint8_t  SCAN_PRESSED_LIMIT  = 3;       // pressed flushes inside a
 // board) those records ate a 14 KB block in under a second. So the scan is
 // passive until the room has been quiet for a while, active while it stays
 // quiet, and passive again the moment it gets loud. A passive scan misses
-// only what a device says when asked, such as some device names. SquachMesh
-// now sends messages in primary advertisements, without scan responses.
+// only what a device says when asked: some names, and a squad message.
 static const uint32_t SCAN_ACTIVE_BELOW   = 50;      // adverts/s: quiet enough to ask
 // Raised from 90 to 300 on 2.x: with the 200 ms reply timeout an active scan
 // costs about 3 KB under a 200-a-second flood (measured, the fake flood plus
 // a Flipper), so a busy room keeps its names and squad messages. Passive is
 // still the net above this, and heap pressure still forces it regardless.
 static const uint32_t SCAN_PASSIVE_ABOVE  = 300;     // adverts/s: too loud to keep asking
-// Restore the original 8 KB contiguous-memory bar for ACTIVE scans on
-// every board. PASSIVE remains capable of receiving all upgraded SquachMesh
-// primary messages, so no reduced mesh-specific memory threshold is needed.
+// The block an active scan needs to spare before it starts. Measured on the
+// bench: a 2.8" board has 12 KB in a piece once Bluetooth is up, and ran
+// active scans on that for a year, so the bar sits under it.
 static const uint32_t SCAN_ACTIVE_BLOCK_B = 8192;
 static const uint32_t SCAN_MODE_SETTLE_MS = 5000;    // listen this long before the first change
 static const uint32_t SCAN_MODE_DWELL_MS  = 30000;   // and this long between changes
@@ -1490,20 +1660,7 @@ static void scanFlushOnHost(struct ble_npl_event*) {
     // Checked again here: a raw scan may have started, or scanning been
     // switched off, between the post and now.
     if ((g_rawMode != RawScanMode::NONE && !(g_rawMode == RawScanMode::REST && !g_restBle)) ||
-        !scan) return;
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    // Scan ownership is already held by the host task here. Repair an
-    // unexpectedly stopped BLE scanner without rebooting or touching mesh.
-    if (!scan->isScanning()) {
-        scan->setActiveScan(!s_wantPassive);
-        s_passiveNow = s_wantPassive;
-        scan->start(0, false, true);
-        Serial.printf("[scan] BLE scan recovery: running=%u\n", (unsigned)scan->isScanning());
-        return;
-    }
-#else
-    if (!scan->isScanning()) return;
-#endif
+        !scan || !scan->isScanning()) return;
     // Measured across the stop alone -- start() may allocate, and that is not
     // what this number is for.
     const uint32_t before = ESP.getFreeHeap();
@@ -1533,14 +1690,18 @@ static bool scanModeTick(uint32_t now, uint32_t largest) {
     s_advRate = (raw - lastRaw) * 1000UL / (now - lastAt);
     lastRaw = raw;
     lastAt  = now;
-    const bool pressedWindow = s_passiveUntil && (int32_t)(s_passiveUntil - now) > 0;
+    // An expired deadline is cleared, not left set: 2^31 ms later the signed
+    // difference turns positive again and would pin the scan passive for
+    // another 24.8 days.
+    if (s_passiveUntil && (int32_t)(s_passiveUntil - now) <= 0) s_passiveUntil = 0;
+    const bool pressedWindow = s_passiveUntil != 0;
     bool want = s_wantPassive;
     // Heap pressure first: the bench may pin the scan active to watch it
     // suffer, but a board that is out of room goes passive whatever the pin
     // says, since the pin ships in every build and the abort is real. That
     // is the pressed window (three early flushes in a minute) and the same
     // block bar that gates going active in AUTO.
-    if (pressedWindow) want = true;
+    if (pressedWindow)       want = true;
     else if (s_scanPin == 1) {
         // Pinned active, while there is room: under the bar it goes passive
         // at once, and comes back only after the same dwell AUTO keeps, or
@@ -1564,6 +1725,17 @@ static bool scanModeTick(uint32_t now, uint32_t largest) {
 uint32_t advertRate() { return s_advRate; }
 
 static void scanFlushTick() {
+    // The heap walk below takes the heap lock for a few hundred microseconds;
+    // ten times a second is plenty for a seatbelt the adverts outrun anyway
+    // only in bursts, and at 25-30 fps it was being done three times as often.
+    static uint32_t s_lastTickMs = 0;
+    const uint32_t tickNow = millis();
+    if (s_lastTickMs && tickNow - s_lastTickMs < 100) return;
+    s_lastTickMs = tickNow;
+    if (!bleLive()) {
+        s_heapLow = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS) < 1536;
+        return;
+    }
     // Printed from here rather than the host task, which should never be kept
     // waiting on the UART.
     if (s_flush.count != s_flushLogged) {
@@ -1571,32 +1743,19 @@ static void scanFlushTick() {
         Serial.printf("[scan] restart %lu freed %lu B (%lu total), heap %lu, largest %lu, dropped %lu\n",
                       (unsigned long)s_flush.count, (unsigned long)s_flush.lastFreed,
                       (unsigned long)s_flush.totalFreed, (unsigned long)ESP.getFreeHeap(),
-                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                      (unsigned long)heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS),
                       (unsigned long)s_advertsDropped);
     }
     const uint32_t now = millis();
-    const uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    const uint32_t largest = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS);
     s_heapLow = largest < 1536;
     bool modeChanged = scanModeTick(now, largest);
     if (s_windowPending) { s_windowPending = false; modeChanged = true; Serial.printf("[scan] window %u from the next restart\n", (unsigned)s_windowReq); }
     // A passive scan holds nothing between flushes, so heap pressure there
     // is somebody else's and a restart would not help.
-    const bool pressed = !s_passiveNow && largest < SCAN_FLUSH_BLOCK_B &&
-                         now > SCAN_FLUSH_SETTLE_MS &&
+    const bool pressed = !s_passiveNow && largest < SCAN_FLUSH_BLOCK_B && now > SCAN_FLUSH_SETTLE_MS &&
                          now - s_lastFlush >= SCAN_FLUSH_MIN_MS;
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    NimBLEScan* scan = NimBLEDevice::getScan();
-    const bool bleStopped = g_rawMode == RawScanMode::NONE && scan && !scan->isScanning();
-    const bool needsRecovery = bleStopped && now - s_bleRecoveryAt >= 5000u;
-    if (!pressed && !modeChanged && !needsRecovery && now - s_lastFlush < SCAN_FLUSH_MS) return;
-    if (needsRecovery) {
-        s_bleRecoveryAt = now;
-        Serial.printf("[scan] BLE stopped unexpectedly, requesting host-task restart (heap %lu, largest %lu)\n",
-                      (unsigned long)ESP.getFreeHeap(), (unsigned long)largest);
-    }
-#else
     if (!pressed && !modeChanged && now - s_lastFlush < SCAN_FLUSH_MS) return;
-#endif
     if (pressed) {
         Serial.printf("[scan] heap pressed: largest block %lu, flushing early\n", (unsigned long)largest);
         // Three pressed flushes inside a minute: flushing is losing, go passive.
@@ -1606,23 +1765,17 @@ static void scanFlushTick() {
         for (uint8_t i = 0; i < SCAN_PRESSED_LIMIT; i++)
             if (!s_pressedAt[i] || now - s_pressedAt[i] > 60000) allRecent = false;
         if (allRecent && !(s_passiveUntil && (int32_t)(s_passiveUntil - now) > 0)) {
-            s_passiveUntil = now + SCAN_PASSIVE_MS;
+            s_passiveUntil = (now + SCAN_PASSIVE_MS) | 1u;   // never 0, which means unset
             for (uint8_t i = 0; i < SCAN_PRESSED_LIMIT; i++) s_pressedAt[i] = 0;
             Serial.printf("[scan] passive for %lu s: too many devices for the heap here\n",
                           (unsigned long)(SCAN_PASSIVE_MS / 1000));
         }
     }
     s_lastFlush = now;
-#if !(defined(GPS_SUPPORT) && defined(GPS_RX_PIN))
     NimBLEScan* scan = NimBLEDevice::getScan();
-#endif
-    // Never override an UPDATE/REST/WIFI owner. Normal CYD operation may
-    // recover a stopped scan via scanFlushOnHost(), not from this loop task.
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    if (!scan || (!scan->isScanning() && !needsRecovery)) return;
-#else
+    // Never restart a scan that is not running: that would be switching
+    // Bluetooth scanning back on behind whoever turned it off.
     if (!scan || !scan->isScanning()) return;
-#endif
     if (!s_flushEvReady) {
         ble_npl_event_init(&s_flushEv, scanFlushOnHost, nullptr);
         s_flushEvReady = true;
@@ -1631,49 +1784,71 @@ static void scanFlushTick() {
     ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_flushEv);
 }
 
-static void rawWifiScanTick();
-void DetectionEngine::loop() {
-    // Bound radio work per pass so a dense RF burst cannot monopolise one UI
-    // frame. When a mailbox is at least half full the allowance expands
-    // automatically so the engine catches up quickly without returning to the
-    // old unbounded "drain everything before drawing" behaviour.
-    const QueuePerfStats q0 = queuePerf();
-    const bool blePressed  = q0.bleDepth  >= (BLE_Q_CAP  / 2);
-    const bool wifiPressed = q0.wifiDepth >= (WIFI_Q_CAP / 2);
-    const uint32_t bleBudgetUs  = blePressed  ? 2200u : 1100u;
-    const uint32_t wifiBudgetUs = wifiPressed ? 2200u : 1100u;
-    const uint8_t bleMax  = blePressed  ? (BLE_Q_CAP  - 1) : 4;
-    const uint8_t wifiMax = wifiPressed ? (WIFI_Q_CAP - 1) : 3;
-
-    // First take ownership of anything NimBLE handed us. This runs before the
-    // raw-scan early return so a result queued just before a mode change is not
-    // stranded until that scan ends.
-#if SQW_TRAIL_ENABLED
-    Places::tick(millis());
-#endif
-    processBleQ(bleBudgetUs, bleMax);
-    rawWifiScanTick();
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    // Manual BLE mode returns early instead of calling scanFlushTick().
-    // Its low-memory flag was therefore stale and could suppress EVERY
-    // result even after the heap became usable. Refresh without touching
-    // NimBLE's host task or allocating memory inside its callback.
-    if (g_rawMode == RawScanMode::BLE) {
-        static uint32_t lastRawBleHeapAt = 0;
-        const uint32_t now = millis();
-        if (now - lastRawBleHeapAt >= 500u) {
-            lastRawBleHeapAt = now;
-            const uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-            const bool low = largest < 1536u;
-            if (low != s_heapLow)
-                Serial.printf("[raw-ble] memory gate %s largest=%lu B results=%u\n",
-                              low ? "BLOCKED" : "OPEN",
-                              (unsigned long)largest, (unsigned)_rawBleCount);
-            s_heapLow = low;
-        }
+// The raw Bluetooth scan asks every device for its scan response (fork
+// extra): plenty of ordinary devices only say their name there, and a list
+// of bare addresses was what the passive scan gave. The sweep is short and
+// bounded, so it goes active for its eight seconds -- unless the heap is
+// already too tight for that -- and back to the detector's own choice after.
+// On the host task, for the reason above scanFlushOnHost().
+static struct ble_npl_event s_rawModeEv;
+static bool                 s_rawModeEvReady = false;
+static void rawBleModeOnHost(struct ble_npl_event*) {
+    NimBLEScan* scan = NimBLEDevice::getScan();
+    if (!scan || !scan->isScanning()) return;
+    const bool roomy = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS) >= SCAN_ACTIVE_BLOCK_B;
+    const bool passive = (g_rawMode == RawScanMode::BLE && roomy) ? false : s_wantPassive;
+    if (passive == s_passiveNow) return;
+    scan->stop();
+    scan->setActiveScan(!passive);
+    s_passiveNow = passive;
+    scan->start(0, false, true);
+}
+static void requestRawBleScanMode() {
+    if (!s_rawModeEvReady) {
+        ble_npl_event_init(&s_rawModeEv, rawBleModeOnHost, nullptr);
+        s_rawModeEvReady = true;
     }
-#endif
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_rawModeEv);
+}
 
+#else
+static void requestRawBleScanMode() {}
+// No Bluetooth scan to flush or to switch between active and passive: the
+// loop's share of that is a heap check, and the numbers read elsewhere are
+// zero.
+bool scanPassiveNow()           { return true; }
+ScanFlushStats scanFlushStats() { return ScanFlushStats{ 0, 0, 0 }; }
+uint32_t advertRate()           { return 0; }
+static void scanFlushTick() {
+    s_heapLow = heap_caps_get_largest_free_block(HEAP_PRESSURE_CAPS) < 1536;
+}
+#endif  // SQW_BLE
+
+// When the radios stopped listening for the detection log (NEARBY, a WiFi
+// sweep, an update), so the rows can be given that time back on return.
+// Without it, everything still in the room went stale on the first pass
+// after a minute away and then "arrived" again: hits +1, a black-box row,
+// a fresh ALERT for a tag that never left. A rest (the watch's duty cycle)
+// is not counted here; that is how the rest is meant to behave.
+static uint32_t s_agePausedAt = 0;   // 0 = listening
+static void noteAgeingPaused() { if (!s_agePausedAt) s_agePausedAt = millis() | 1u; }
+
+void DetectionEngine::resumeAgeing() {
+    if (!s_agePausedAt) return;
+    const uint32_t now = millis();
+    const uint32_t gap = now - s_agePausedAt;
+    s_agePausedAt = 0;
+    LogLock lock;
+    for (uint8_t i = 0; i < _logCount; i++) {
+        Detection& d = _log[(_logHead + LOG_CAP - 1 - i) % LOG_CAP];
+        if (!d.active) continue;
+        uint32_t seen = d.lastSeen + gap;
+        if ((int32_t)(seen - now) > 0) seen = now;   // heard again since: never ahead of now
+        d.lastSeen = seen;
+    }
+}
+
+void DetectionEngine::loop() {
     // Resting radios still take the BLE side of the loop when BLE is up;
     // only the WiFi steps below are skipped, since WiFi is stopped.
     if (g_rawMode != RawScanMode::NONE && g_rawMode != RawScanMode::REST) {
@@ -1682,64 +1857,66 @@ void DetectionEngine::loop() {
         // sweep, and the WiFi promiscuous queue is empty anyway (it's
         // disabled for the duration of either raw mode, see
         // startRawBleScan/startRawWifiScan).
+        // The seatbelt still has to move: the host task keeps building
+        // strings for every advert during NEARBY, and a flag frozen at
+        // "fine" is the abort it exists to prevent (frozen at "low", every
+        // advert is dropped and NEARBY lists nothing).
+        s_heapLow = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < 1536;
+        noteAgeingPaused();
         _sd.tick();
         return;
+    }
+    // Back from NEARBY, a WiFi sweep or an update: the room was not being
+    // listened to, so that time does not count against "last seen".
+    resumeAgeing();
+    // Where the board is, for the trail: the WiFi fingerprint every pass, a
+    // GPS position when there is a fresh one.
+    {
+        const uint32_t now = millis();
+        Places::tick(now);
+        static uint32_t s_fixAt = 0;
+        if (Gnss::fresh(now) && now - s_fixAt >= 5000) {
+            s_fixAt = now;
+            Places::noteFix(Gnss::fix().lat7, Gnss::fix().lon7, now);
+        }
     }
     // After the raw-scan return above, so a raw scan that owns the radio is
     // never restarted out from under it.
     scanFlushTick();
     if (g_rawMode != RawScanMode::REST) {
+#if SQW_WIFI_HOSTED
+        drainHostedFrames();
+#endif
         hopChannel();
-        processWiFiQ(wifiBudgetUs, wifiMax);
-        // Drain at most two Wi-Fi Remote ID packs per loop iteration. Preserve
-        // the existing BLE decode model and never block the radio task.
-        WifiRemoteIdRecord ridRecord;
-        for (uint8_t i = 0; i < 2 && popWifiRemoteId(ridRecord); ++i)
-            mergeRemoteIdWifiPack(ridRecord.mac, ridRecord.pack, ridRecord.len);
+        processWiFiQ();
         processDeauthQ();
     }
     expireStale();
-
-    // A flood can be faster than STALE_MS: if forty genuinely new tracker
-    // identities arrived in the last minute, trip the same per-type guard
-    // without waiting for each row to age out. Only pushLog() feeds this
-    // counter, so repeats/reactivations do not inflate it.
+    // A flood too fast for its fakes to go stale: more new addresses of one
+    // type in a minute than a crowd makes. Counted on the host task in
+    // pushLog, read here once a minute; a lost increment is one fake fewer.
     {
+        static uint32_t at = 0;
+        static uint16_t seen[SpamWatch::TYPES];
         const uint32_t now = millis();
-        if (!_spamMinuteAt) _spamMinuteAt = now;
-        if ((uint32_t)(now - _spamMinuteAt) >= 60000u) {
-            _spamMinuteAt = now;
+        if (now - at >= 60000) {
+            at = now;
             for (uint8_t k = 0; k < SpamWatch::TYPES; k++) {
-                const uint16_t n = _newBleThisMinute[k];
-                _newBleThisMinute[k] = 0;
-                if (n && _spam.noteBurst((DetectionType)k, n, now)) {
-                    Serial.printf("[spam] %s flood: %u new tracker identities in a minute\n",
-                                  detectionTypeName((DetectionType)k), (unsigned)n);
-                }
+                const uint16_t n = _newBle[k], fresh = (uint16_t)(n - seen[k]);
+                seen[k] = n;
+                if (_spam.noteBurst(k, fresh, now))
+                    Serial.printf("[spam] %s flood: %u new addresses in a minute; one alert, then quiet\n",
+                                  detectionTypeName((DetectionType)k), (unsigned)fresh);
             }
         }
     }
-
     decayChannelActivity();
     saveLifetime(millis());
     drainBlackBox(millis());
     if (_sdQTail != _sdQHead) {
-        // Radio callbacks only enqueue detections. Evidence and ordinary
-        // event logging are both handled by this loop-task consumer.
-        const Detection& event = _sdQ[_sdQTail];
-        _sd.logEvent(event);
-        const bool watched = isWatched(event.mac, true) || isWatched(event.mac, false);
-        const bool hunted = isHunted(event.mac, true) || isHunted(event.mac, false);
-        if (watched || hunted || event.type == DetectionType::EVILTWIN)
-            _sd.logTargetEvidence(event, watched, hunted);
+        _sd.logEvent(_sdQ[_sdQTail]);
         _sdQTail = (uint8_t)((_sdQTail + 1) % SD_Q_CAP);
     }
-    // Drain at most one record per loop; the queue drops excess traffic
-    // rather than holding NimBLE or consuming unlimited RAM.
-    WatchAdvRecord watched = {};
-    if (dequeueWatchAdvert(watched))
-        _sd.logWatchAdvertisement(watched.mac, watched.bytes,
-                                  watched.len, watched.total, watched.rssi);
     _sd.tick();
 }
 
@@ -1766,24 +1943,28 @@ void DetectionEngine::hopChannel() {
     // still sees every channel; the shortest look still outlasts a router's
     // beacon interval (about 100 ms).
     const uint32_t now = millis();
-    // While the user is actively hunting a Wi-Fi target, spend airtime on
-    // the observed BSSID's actual channel instead of sweeping 13 others.
-    // Resume the normal adaptive sweep if no target packet arrives within
-    // two seconds; this also lets us reacquire an AP that changes channel.
-    // No retune is attempted during raw scans, REST, or Wi-Fi USE (caller
-    // already excludes those modes).
-    HuntSignalSnapshot hunt;
-    if (huntSignalSnapshot(hunt) && hunt.kind == WatchKind::WIFI &&
-        HuntSignal::focusWifi(hunt.channel, hunt.samples, hunt.lastSeenMs, now)) {
-        if (_wifiChannel != hunt.channel) {
-            _wifiChannel = hunt.channel;
-            _lastHopMs = now;
-            s_chanFrames[_wifiChannel] = 0;
-            esp_wifi_set_channel(_wifiChannel, WIFI_SECOND_CHAN_NONE);
-        }
-        return;
-    }
     if (now - _lastHopMs < _dwellMs) return;
+#if SQW_WIFI_5G
+    if (hop5(now)) return;
+#endif
+    // HUNT on a Wi-Fi target (fork extra): stay on the channel it was last
+    // heard on instead of sweeping the other twelve, so the gauge gets every
+    // frame. Two seconds without one and the sweep resumes, which is also
+    // how an access point that changed channel is found again.
+    {
+        HuntSignalSnapshot hunt;
+        if (huntSignalSnapshot(hunt) && hunt.kind == TargetKind::WIFI &&
+            HuntSignal::focusWifi(hunt.channel, hunt.samples, hunt.lastSeenMs, now)) {
+            _lastHopMs = now;
+            _dwellMs   = 250;            // look again in a quarter second
+            if (_wifiChannel != hunt.channel) {
+                _wifiChannel = hunt.channel;
+                s_chanFrames[_wifiChannel] = 0;
+                setSniffChannel(_wifiChannel);
+            }
+            return;
+        }
+    }
     {
         // How busy the channel being left was: frames a second, times 16.
         // A visit that ran long (the loop was held up, or the radios were
@@ -1791,22 +1972,27 @@ void DetectionEngine::hopChannel() {
         const uint32_t spent = now - _lastHopMs;
         const uint32_t f = s_chanFrames[_wifiChannel];
         s_chanFrames[_wifiChannel] = 0;
-        const uint32_t bits = __atomic_exchange_n(
-            &s_chanSeenBssidBits[_wifiChannel], 0u, __ATOMIC_RELAXED);
+        const uint32_t seen = __atomic_exchange_n(&s_chanSeenBssidBits[_wifiChannel], 0u, __ATOMIC_RELAXED);
         if (spent <= 2u * _dwellMs + 200u) {
-            s_chanYield[_wifiChannel] = updateChannelYieldEma(
-                s_chanYield[_wifiChannel],
-                (uint16_t)__builtin_popcount(bits), spent);
+            s_chanYield[_wifiChannel] = updateChannelYieldEma(s_chanYield[_wifiChannel],
+                                                              (uint16_t)__builtin_popcount(seen), spent);
             uint32_t rate = f * 16000u / (spent ? spent : 1);
             if (rate > 0xFFFFu) rate = 0xFFFFu;
             s_chanRate[_wifiChannel] = (uint16_t)(((uint32_t)s_chanRate[_wifiChannel] * 3u + rate) / 4u);
         }
     }
     _lastHopMs = now;
+#if SQW_WIFI_5G
+    const uint8_t left = _wifiChannel;
+#endif
     _wifiChannel = (_wifiChannel % 13) + 1;
+#if SQW_WIFI_5G
+    if (left == 13 && start5(now)) return;
+#endif
     s_chanFrames[_wifiChannel] = 0;
     // Shares: 4 for a channel at least a quarter as busy as the busiest,
     // 2 for one with anything on it, 1 for a silent one. Split 3.9 s.
+    // Plus one for a channel within a quarter of the most new networks.
     uint16_t top = 0, topYield = 0;
     for (uint8_t c = 1; c <= 13; c++) {
         if (s_chanRate[c] > top) top = s_chanRate[c];
@@ -1815,122 +2001,85 @@ void DetectionEngine::hopChannel() {
     uint16_t total = 0, mine = 2;
     for (uint8_t c = 1; c <= 13; c++) {
         const uint16_t r = s_chanRate[c];
-        const uint16_t base = !top ? 2 : ((uint32_t)r * 4u >= top ? 4 : (r ? 2 : 1));
-        const uint16_t sh = base + (channelYieldBonus(s_chanYield[c], topYield) ? 1u : 0u);
+        const uint16_t sh = (uint16_t)((!top ? 2 : (r * 4u >= top ? 4 : (r ? 2 : 1))) +
+                                       (channelYieldBonus(s_chanYield[c], topYield) ? 1 : 0));
         total += sh;
         if (c == _wifiChannel) mine = sh;
     }
     _dwellMs = (uint16_t)(3900u * mine / total);
     if (_dwellMs < 120) _dwellMs = 120;
-    esp_wifi_set_channel(_wifiChannel, WIFI_SECOND_CHAN_NONE);
+    setSniffChannel(_wifiChannel);
 }
 
-uint8_t DetectionEngine::logIndexHash(const uint8_t* mac, DetectionType type) const {
-    uint32_t h = 2166136261u;
-    for (uint8_t i = 0; i < 6; i++) h = (h ^ mac[i]) * 16777619u;
-    h = (h ^ (uint8_t)type) * 16777619u;
-    return (uint8_t)(h & (LOG_INDEX_CAP - 1));
+#if SQW_WIFI_5G
+// The 5 GHz slice, between one 2.4 GHz sweep and the next. The busy 5 GHz
+// channels are where the access points and their clients are, so each gets a
+// look every sweep. A silent channel gets one every few sweeps, two at a time
+// in rotation, which is how a new one is found. A slice never runs past
+// 1.5 s, so 2.4 GHz keeps about three quarters of the radio's time.
+//
+// 150 ms is the shortest look: an access point beacons about every 102 ms,
+// so any access point on the channel is heard at least once.
+static const uint16_t SLICE5_MS = 1500, LOOK5_BUSY = 250, LOOK5_QUIET = 150;
+
+bool DetectionEngine::start5(uint32_t now) {
+    if (!s5On || !s5Count) return false;
+    s5Len = 0;
+    uint16_t budget = SLICE5_MS;
+    for (uint8_t b = 1; b <= 28 && budget >= LOOK5_BUSY; b++)
+        if (s5Chan[b] && s5Rate[b]) { s5Slice[s5Len++] = b; budget -= LOOK5_BUSY; }
+    for (uint8_t k = 0, tried = 0; k < 2 && tried < 28 && budget >= LOOK5_QUIET; tried++) {
+        const uint8_t b = s5Next;
+        s5Next = (uint8_t)(s5Next % 28 + 1);
+        if (!s5Chan[b] || s5Rate[b]) continue;
+        s5Slice[s5Len++] = b; budget -= LOOK5_QUIET; k++;
+    }
+    if (!s5Len) return false;
+    s5Pos = 0;
+    const uint8_t b = s5Slice[0];
+    s5Frames[b] = 0;
+    _dwellMs = s5Rate[b] ? LOOK5_BUSY : LOOK5_QUIET;
+    _lastHopMs = now;
+    esp_wifi_set_channel(s5Chan[b], WIFI_SECOND_CHAN_NONE);
+    return true;
 }
 
-int16_t DetectionEngine::findLogSlot(const uint8_t* mac, DetectionType type) const {
-    const uint8_t start = logIndexHash(mac, type);
-    for (uint8_t probe = 0; probe < LOG_INDEX_CAP; probe++) {
-        const uint8_t ix = (uint8_t)((start + probe) & (LOG_INDEX_CAP - 1));
-        const uint8_t encoded = _logIndex[ix];
-        if (encoded == 0) return -1;
-        if (encoded == LOG_INDEX_TOMBSTONE) continue;
-        const uint8_t slot = (uint8_t)(encoded - 1);
-        if (slot < LOG_CAP && _log[slot].type == type &&
-            memcmp(_log[slot].mac, mac, 6) == 0) {
-            return slot;
+// True while the slice still owns the radio. After the last channel it
+// returns false and hopChannel() carries on to channel 1. It leaves
+// _wifiChannel at 0 for that: hopChannel() then scores "channel 0", which
+// nothing counts and nothing reads (every busyness loop runs 1-13), instead
+// of scoring 13 as silent for a visit it never had. 13 was scored when the
+// slice began, and 0 wraps to 1 without starting another slice.
+bool DetectionEngine::hop5(uint32_t now) {
+    if (s5Pos >= s5Len) return false;
+    {
+        const uint8_t b = s5Slice[s5Pos];
+        const uint32_t spent = now - _lastHopMs, f = s5Frames[b];
+        s5Frames[b] = 0;
+        if (spent <= 2u * _dwellMs + 200u) {
+            uint32_t rate = f * 16000u / (spent ? spent : 1);
+            if (rate > 0xFFFFu) rate = 0xFFFFu;
+            // A busy channel that goes quiet decays to silent within a few
+            // looks, and then goes back into the rotation.
+            s5Rate[b] = (uint16_t)(((uint32_t)s5Rate[b] * 3u + rate) / 4u);
+            if (s5Rate[b] < 4) s5Rate[b] = 0;
         }
     }
-    return -1;
+    if (++s5Pos >= s5Len) { s5Len = 0; s5Pos = 0; _wifiChannel = 0; return false; }
+    const uint8_t b = s5Slice[s5Pos];
+    s5Frames[b] = 0;
+    _dwellMs = s5Rate[b] ? LOOK5_BUSY : LOOK5_QUIET;
+    _lastHopMs = now;
+    esp_wifi_set_channel(s5Chan[b], WIFI_SECOND_CHAN_NONE);
+    return true;
 }
-
-void DetectionEngine::rebuildLogIndex() {
-    memset(_logIndex, 0, sizeof _logIndex);
-    _logIndexTombstones = 0;
-    for (uint8_t i = 0; i < _logCount; i++) {
-        const uint8_t slot = (uint8_t)((_logHead + LOG_CAP - 1 - i) % LOG_CAP);
-        indexLogSlot(slot);
-    }
-}
-
-void DetectionEngine::indexLogSlot(uint8_t slot) {
-    if (slot >= LOG_CAP) return;
-    if (_logIndexTombstones >= (LOG_INDEX_CAP / 4)) rebuildLogIndex();
-
-    const Detection& d = _log[slot];
-    const uint8_t start = logIndexHash(d.mac, d.type);
-    int16_t firstTombstone = -1;
-    for (uint8_t probe = 0; probe < LOG_INDEX_CAP; probe++) {
-        const uint8_t ix = (uint8_t)((start + probe) & (LOG_INDEX_CAP - 1));
-        const uint8_t encoded = _logIndex[ix];
-        if (encoded == LOG_INDEX_TOMBSTONE) {
-            if (firstTombstone < 0) firstTombstone = ix;
-            continue;
-        }
-        if (encoded == 0) {
-            const uint8_t dst = firstTombstone >= 0 ? (uint8_t)firstTombstone : ix;
-            if (_logIndex[dst] == LOG_INDEX_TOMBSTONE && _logIndexTombstones) {
-                _logIndexTombstones--;
-            }
-            _logIndex[dst] = (uint8_t)(slot + 1);
-            return;
-        }
-
-        const uint8_t other = (uint8_t)(encoded - 1);
-        if (other == slot ||
-            (other < LOG_CAP && _log[other].type == d.type &&
-             memcmp(_log[other].mac, d.mac, 6) == 0)) {
-            _logIndex[ix] = (uint8_t)(slot + 1);
-            return;
-        }
-    }
-
-    // With 128 buckets for at most 64 live rows this is only reachable if
-    // the table is saturated with tombstones. A rebuild re-indexes every
-    // valid ring row, including this slot when the ring is full.
-    rebuildLogIndex();
-    if (findLogSlot(d.mac, d.type) == slot) return;
-
-    // Defensive path for a not-yet-counted slot; normally unreachable.
-    const uint8_t retry = logIndexHash(d.mac, d.type);
-    for (uint8_t probe = 0; probe < LOG_INDEX_CAP; probe++) {
-        const uint8_t ix = (uint8_t)((retry + probe) & (LOG_INDEX_CAP - 1));
-        if (_logIndex[ix] == 0) {
-            _logIndex[ix] = (uint8_t)(slot + 1);
-            return;
-        }
-    }
-}
-
-void DetectionEngine::unindexLogSlot(uint8_t slot) {
-    if (slot >= LOG_CAP) return;
-    const Detection& d = _log[slot];
-    const uint8_t start = logIndexHash(d.mac, d.type);
-    for (uint8_t probe = 0; probe < LOG_INDEX_CAP; probe++) {
-        const uint8_t ix = (uint8_t)((start + probe) & (LOG_INDEX_CAP - 1));
-        const uint8_t encoded = _logIndex[ix];
-        if (encoded == 0) return;
-        if (encoded == (uint8_t)(slot + 1)) {
-            _logIndex[ix] = LOG_INDEX_TOMBSTONE;
-            _logIndexTombstones++;
-            return;
-        }
-    }
-}
+#endif
 
 void DetectionEngine::clearLog() {
-#if SQW_TRAIL_ENABLED
-    TrailHistory::clear();
-#endif
+    LogLock lock;
     _logCount = 0;
     _logHead  = 0;
     _latest   = nullptr;
-    memset(_logIndex, 0, sizeof _logIndex);
-    _logIndexTombstones = 0;
     for (uint8_t i = 0; i < (uint8_t)DetectionType::COUNT; i++) {
         _typeCounts[i] = 0;
     }
@@ -1938,8 +2087,7 @@ void DetectionEngine::clearLog() {
 
 void IRAM_ATTR DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel,
                                          const char* ssid, bool encrypted,
-                                         bool pwnagotchi, bool remoteId,
-                                         bool flockWildcardProbe) {
+                                         bool pwnagotchi, bool drone, bool wildcardProbe) {
     if (!mac) return;
     // Group-addressed (broadcast/multicast) destinations can never be a
     // real device: bit 0 of byte 0 is the I/G bit, and every OUI in
@@ -1956,18 +2104,15 @@ void IRAM_ATTR DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_
     // identical rssi/channel, so every frame still lands in that
     // running maximum exactly once.
     if (mac[0] & 0x01) return;
-    if (ssid && ssid[0] && !pwnagotchi && !remoteId &&
-        channel >= 1 && channel <= 13) {
+    // A named network on a 2.4 GHz channel: one bit of its channel's
+    // 32-bucket "different networks seen" mask (the channel yield above).
+    if (ssid && ssid[0] && !pwnagotchi && !drone && channel >= 1 && channel <= 13) {
         uint32_t h = 2166136261u;
         for (uint8_t i = 0; i < 6; i++) h = (h ^ mac[i]) * 16777619u;
-        // Only capture distinct hash buckets, not packet counts. This is
-        // the extra metric from ESP32DualBandWardriver. Atomic: the
-        // promiscuous task and loop hop can run on different cores.
-        __atomic_fetch_or(&s_chanSeenBssidBits[channel],
-                          (uint32_t)1u << (h & 31u), __ATOMIC_RELAXED);
+        __atomic_fetch_or(&s_chanSeenBssidBits[channel], (uint32_t)1u << (h & 31u), __ATOMIC_RELAXED);
     }
     uint8_t next = (_wifiQHead + 1) % WIFI_Q_CAP;
-    if (next == _wifiQTail) { _wifiQDropped++; return; } // queue full, drop
+    if (next == _wifiQTail) return;            // queue full, drop
     WiFiQEntry& e = (WiFiQEntry&)_wifiQ[_wifiQHead];
     memcpy((void*)e.mac, mac, 6);
     e.rssi    = rssi;
@@ -1980,14 +2125,12 @@ void IRAM_ATTR DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_
     }
     e.encrypted = encrypted;
     e.pwnagotchi = pwnagotchi;
-    e.remoteId = remoteId;
-    e.flockWildcardProbe = flockWildcardProbe;
+    e.drone      = drone;
+    e.wildcardProbe = wildcardProbe;
     _wifiQHead = next;
-    const uint8_t depth = (uint8_t)((_wifiQHead + WIFI_Q_CAP - _wifiQTail) % WIFI_Q_CAP);
-    if (depth > _wifiQHighWater) _wifiQHighWater = depth;
 }
 
-void IRAM_ATTR DetectionEngine::postDeauth(const uint8_t* mac, int8_t rssi, uint8_t channel) {
+void IRAM_ATTR DetectionEngine::postDeauth(const uint8_t* mac, int8_t rssi, uint8_t channel, bool bcast) {
     if (!mac) return;
     uint8_t next = (_deauthQHead + 1) % DEAUTH_Q_CAP;
     if (next == _deauthQTail) return;           // queue full, drop
@@ -1995,11 +2138,13 @@ void IRAM_ATTR DetectionEngine::postDeauth(const uint8_t* mac, int8_t rssi, uint
     memcpy((void*)e.mac, mac, 6);
     e.rssi    = rssi;
     e.channel = channel;
+    e.bcast   = bcast;
     _deauthQHead = next;
 }
 
 void DetectionEngine::processDeauthQ() {
     while (_deauthQTail != _deauthQHead) {
+        LogLock lock;
         DeauthQEntry e;
         {
             noInterrupts();
@@ -2009,81 +2154,94 @@ void DetectionEngine::processDeauthQ() {
         }
 
         uint32_t now = millis();
-        // Rolling window: resets after a gap longer than the window
-        // itself rather than a fixed calendar-aligned interval, so an
-        // isolated frame (normal traffic) never counts toward a burst
-        // that happened long before or after it.
-        if (now - _deauthWinStart > DEAUTH_WINDOW_MS) {
-            _deauthWinStart = now;
-            _deauthWinCount = 0;
+        // Every broadcast frame, whoever sent it, in one shared window.
+        if (now - _deauthAllStart > DEAUTH_WINDOW_MS) { _deauthAllStart = now; _deauthAllBcast = 0; }
+        if (e.bcast && _deauthAllBcast < 255) _deauthAllBcast++;
+
+        // This sender's rolling window: resets after a gap longer than the
+        // window itself, so an isolated frame (normal traffic) never counts
+        // toward a burst that happened long before or after it. A sender
+        // not seen before takes a slot whose window has run out -- the
+        // oldest of those -- and never one still counting: pushing a live
+        // count out let a sender rotation keep every count under the bar.
+        DeauthSender* s = nullptr;
+        for (uint8_t i = 0; i < DEAUTH_SENDERS; i++)
+            if (memcmp(_deauthSenders[i].mac, e.mac, 6) == 0) { s = &_deauthSenders[i]; break; }
+        if (!s) {
+            for (uint8_t i = 0; i < DEAUTH_SENDERS; i++) {
+                DeauthSender& c = _deauthSenders[i];
+                if (c.winStart && now - c.winStart <= DEAUTH_WINDOW_MS) continue;   // still counting
+                if (!s || (int32_t)(c.winStart - s->winStart) < 0) s = &c;
+            }
+            if (s) {
+                memcpy(s->mac, e.mac, 6);
+                s->winStart = now; s->count = 0; s->bcastCount = 0;
+            }
         }
-        _deauthWinCount++;
+        if (s && now - s->winStart > DEAUTH_WINDOW_MS) {
+            s->winStart = now;
+            s->count = 0; s->bcastCount = 0;
+        }
+        if (s && s->count < 255) s->count++;
+        if (s && e.bcast && s->bcastCount < 255) s->bcastCount++;
+        const bool oneSender = s && (s->count >= DEAUTH_THRESHOLD || s->bcastCount >= DEAUTH_BCAST);
+        const bool anySender = _deauthAllBcast >= DEAUTH_BCAST_ALL;
+        const uint8_t burst = oneSender ? s->count : _deauthAllBcast;
 
         // Window/cooldown bookkeeping above still runs even while
         // disabled, so re-enabling doesn't instantly fire off a stale
-        // accumulated count -- only the actual recording is gated.
-        if (_deauthWinCount >= DEAUTH_THRESHOLD &&
-            (_deauthLastFireMs == 0 || (uint32_t)(now - _deauthLastFireMs) > DEAUTH_COOLDOWN_MS) &&
+        // accumulated count -- only the actual recording is gated. The
+        // cooldown starts at the first alert, not at boot: "0 ms ago" kept
+        // the first fifteen seconds after a restart deaf.
+        if ((oneSender || anySender) &&
+            (!_deauthLastFireMs || now - _deauthLastFireMs > DEAUTH_COOLDOWN_MS) &&
             Settings::typeEnabled(DetectionType::DEAUTH)) {
-            _deauthLastFireMs = now ? now : 1u; // 0 is the never-fired sentinel
+            _deauthLastFireMs = now | 1u;
             Detection d;
             memset(&d, 0, sizeof(d));
             memcpy(d.mac, e.mac, 6);
-            detectionRssiInit(d, e.rssi, now);
+            d.rssi    = e.rssi;
             d.channel = e.channel;
             d.type    = DetectionType::DEAUTH;
             d.conf    = confidenceFor(DetectionType::DEAUTH);
             d.evidence = EvidenceKind::WIFI_DEAUTH;
             d.vendor = "Deauth";
             d.firstSeen = d.lastSeen = now;
-            // One qualifying burst is one sighting. Keep raw frame count in
-            // hits; repeats must retain the same meaning across radios so a
-            // future "alert after N sightings" rule cannot be satisfied by
-            // one noisy deauth burst.
-            d.repeats = 1;
             // hits doubles as "how many frames triggered this" here,
             // rather than a repeat-sighting count like every other
             // type uses it for -- there's no single persistent device
             // identity behind a flood the way there is for a tracker
             // or camera.
-            d.hits   = _deauthWinCount;
+            d.hits   = burst;
             d.active = true;
             // A second flood from the same source is the same attacker, so
             // it lands on the row the first one made -- it used to push a
             // fresh row per burst, and a noisy neighbour filled the LOG with
             // copies of one MAC. It counts and alerts again, like any device
             // that went quiet and came back.
-            const int16_t foundSlot = findLogSlot(e.mac, DetectionType::DEAUTH);
-            if (foundSlot >= 0) {
-                Detection& row = _log[(uint8_t)foundSlot];
-                const bool reactivating = !row.active;
-                const uint8_t beforeRepeats = reactivating ? 0 : row.repeats;
-                if (reactivating) {
-                    row.repeats = 1;
-                    detectionRssiInit(row, e.rssi, now);
-                } else {
-                    if (row.repeats < 255) row.repeats++;
-                    detectionRssiSample(row, e.rssi, now);
-                }
+            for (uint8_t i = 0; i < _logCount; i++) {
+                const uint8_t slot = (_logHead + LOG_CAP - 1 - i) % LOG_CAP;
+                Detection& row = _log[slot];
+                if (row.type != DetectionType::DEAUTH || memcmp(row.mac, e.mac, 6) != 0) continue;
+                row.prevRssi  = row.rssi;
+                row.rssi      = e.rssi;
                 row.channel   = e.channel;
-                row.hits      = _deauthWinCount;
+                row.hits      = burst;
                 row.lastSeen  = now;
                 row.firstSeen = now;
                 row.restored  = 0;
-                row.evidence  = EvidenceKind::WIFI_DEAUTH;
-                if (reactivating) {
+                // One qualifying burst is one sighting, whatever its frame count.
+                noteRepeat(row, !row.active);
+                if (!row.active) {
                     row.active = true;
                     _typeCounts[(uint8_t)DetectionType::DEAUTH]++;
                 }
                 Bingo::note(DetectionType::DEAUTH);
                 Dex::note(DetectionType::DEAUTH, e.rssi);
                 Regulars::note(e.mac, DetectionType::DEAUTH);
-                const uint8_t need = Settings::alertMinRepeats(row.type);
-                const bool ruleEvent = need <= 1 ||
-                    (beforeRepeats < need && row.repeats >= need);
-                if (ruleEvent) {
-                    publishAlertOpportunity(&row, now);
-                }
+                _latest = &row;
+                _latestNew = false;      // the row the first flood made
+                _latestSeq = _latestSeq + 1;
                 queueBlackBox(row, true);
                 return;
             }
@@ -2092,123 +2250,9 @@ void DetectionEngine::processDeauthQ() {
     }
 }
 
-bool DetectionEngine::mergeRemoteId(const uint8_t* mac, const uint8_t* payload,
-                                    uint8_t len, RemoteId::Info* decoded) {
-    // BLE host callback: independent MAC+transport record. Wi-Fi decoding
-    // also runs on the Arduino loop, so guard both writers with one lock.
-    if (!mac || !payload) return false;
-    const uint32_t now = millis();
-    portENTER_CRITICAL(&s_remoteIdMutex);
-    const RemoteId::Tracker::Contact* contact =
-        _ridTracker.ingestBle(mac, payload, len, now);
-    const bool accepted = contact != nullptr;
-    if (contact) {
-        _rid = contact->info;  // preserve existing most-recent UI
-        memcpy(_ridMac, contact->mac, sizeof(_ridMac));
-        // Copy under the same lock: BLE log labels must describe this
-        // packet's MAC, even if Wi-Fi updates the latest record next.
-        if (decoded) *decoded = contact->info;
-    }
-    portEXIT_CRITICAL(&s_remoteIdMutex);
-    return accepted;
-}
-
-void DetectionEngine::mergeRemoteIdWifiPack(const uint8_t* mac, const uint8_t* pack,
-                                            uint16_t len) {
-    // Radio callback only enqueues; we decode in the regular loop.
-    if (!mac || !pack) return;
-    const uint32_t now = millis();
-    portENTER_CRITICAL(&s_remoteIdMutex);
-    const RemoteId::Tracker::Contact* contact =
-        _ridTracker.ingestWifiPack(mac, pack, len, now);
-    if (contact) {
-        _rid = contact->info;
-        memcpy(_ridMac, contact->mac, sizeof(_ridMac));
-    }
-    portEXIT_CRITICAL(&s_remoteIdMutex);
-}
-
-uint8_t DetectionEngine::remoteIdTrackCount(uint32_t now) const {
-    portENTER_CRITICAL(&s_remoteIdMutex);
-    const uint8_t n = _ridTracker.liveCount(now);
-    portEXIT_CRITICAL(&s_remoteIdMutex);
-    return n;
-}
-
-bool DetectionEngine::copyRemoteIdTrack(uint8_t index, uint32_t now,
-                                        RemoteId::Tracker::Contact& out) const {
-    portENTER_CRITICAL(&s_remoteIdMutex);
-    const RemoteId::Tracker::Contact* rec = _ridTracker.contactAt(index, now);
-    if (rec) out = *rec;
-    portEXIT_CRITICAL(&s_remoteIdMutex);
-    return rec != nullptr;
-}
+// mergeRemoteId: detection_rid.inl, shared with the emulator.
 
 void DetectionEngine::postBle(Detection d) {
-#if defined(ESP32) || defined(ARDUINO_ARCH_ESP32)
-    portENTER_CRITICAL(&s_bleQMutex);
-    const uint8_t next = (uint8_t)((_bleQHead + 1) % BLE_Q_CAP);
-    if (next != _bleQTail) {
-        _bleQ[_bleQHead] = d;
-        _bleQHead = next;
-        const uint8_t depth = (uint8_t)((_bleQHead + BLE_Q_CAP - _bleQTail) % BLE_Q_CAP);
-        if (depth > _bleQHighWater) _bleQHighWater = depth;
-    } else {
-        // Under an extreme burst, prefer refreshing an already-queued device
-        // to losing a distinct one. Only if all pending rows are different is
-        // this result dropped; the counter is exposed by RADIO diagnostics.
-        bool merged = false;
-        for (uint8_t i = _bleQTail; i != _bleQHead; i = (uint8_t)((i + 1) % BLE_Q_CAP)) {
-            if (_bleQ[i].type == d.type && memcmp(_bleQ[i].mac, d.mac, 6) == 0) {
-                _bleQ[i] = d;
-                merged = true;
-                break;
-            }
-        }
-        if (!merged) _bleQDropped++;
-    }
-    portEXIT_CRITICAL(&s_bleQMutex);
-#else
-    // Native tests/emulator are single-threaded and keep the historical
-    // immediate semantics.
-    applyBle(d);
-#endif
-}
-
-void DetectionEngine::processBleQ(uint32_t budgetUs, uint8_t maxItems) {
-#if defined(ESP32) || defined(ARDUINO_ARCH_ESP32)
-    const uint32_t started = micros();
-    uint8_t processed = 0;
-    for (;;) {
-        if (processed >= maxItems || (processed && (uint32_t)(micros() - started) >= budgetUs)) {
-            if (_bleQTail != _bleQHead) _bleBudgetHits++;
-            break;
-        }
-        Detection d;
-        bool have = false;
-        portENTER_CRITICAL(&s_bleQMutex);
-        if (_bleQTail != _bleQHead) {
-            d = _bleQ[_bleQTail];
-            _bleQTail = (uint8_t)((_bleQTail + 1) % BLE_Q_CAP);
-            have = true;
-        }
-        portEXIT_CRITICAL(&s_bleQMutex);
-        if (!have) break;
-        applyBle(d);
-        processed++;
-    }
-    const uint32_t spent = micros() - started;
-    if (processed) {
-        _bleDrainAvgUs = _bleDrainAvgUs ? _bleDrainAvgUs + ((int32_t)spent - (int32_t)_bleDrainAvgUs) / 8 : spent;
-        if (spent > _bleDrainMaxUs) _bleDrainMaxUs = spent;
-    }
-#else
-    (void)budgetUs;
-    (void)maxItems;
-#endif
-}
-
-void DetectionEngine::applyBle(Detection d) {
     // Disabled types (Settings > DETECTION FILTER) are dropped here,
     // before the dedupe/merge below -- that merge branch re-activates
     // and re-alerts on an already-logged device without ever reaching
@@ -2218,10 +2262,12 @@ void DetectionEngine::applyBle(Detection d) {
     // the normal expireStale() path like any other device that goes
     // out of range.
     if (!Settings::typeEnabled(d.type)) return;
-    // Try to dedupe / merge with existing log entry by MAC+type.
-    const int16_t foundSlot = findLogSlot(d.mac, d.type);
-    if (foundSlot >= 0) {
-        const uint8_t slot = (uint8_t)foundSlot;
+    LogLock lock;
+    // Try to dedupe / merge with existing log entry by MAC
+    for (uint8_t i = 0; i < _logCount; i++) {
+        uint8_t slot = (_logHead + LOG_CAP - 1 - i) % LOG_CAP;
+        if (memcmp(_log[slot].mac, d.mac, 6) == 0 &&
+            _log[slot].type == d.type) {
             // Real bug, not a no-op: this used to be
             // `_typeCounts[...] = _typeCounts[...]`, which does
             // nothing. If the device had already gone stale (see
@@ -2248,37 +2294,71 @@ void DetectionEngine::applyBle(Detection d) {
             // nearby instead of meaning anything. rssi/lastSeen still
             // update on every packet regardless, since those drive
             // "is it still actually here" freshness, not the count.
-            const uint32_t nowMs = millis();
-            const uint8_t beforeRepeats = _log[slot].repeats;
-            if (_log[slot].repeats < 255) _log[slot].repeats++;
-            detectionRssiSample(_log[slot], d.rssi, nowMs);
-#if SQW_TRAIL_ENABLED
-            TrailHistory::note(_log[slot].mac,(uint8_t)_log[slot].type,nowMs);
-#endif
-            _log[slot].lastSeen = nowMs;
-            if (_log[slot].evidence == EvidenceKind::UNKNOWN &&
-                d.evidence != EvidenceKind::UNKNOWN) {
-                _log[slot].evidence = d.evidence;
-                _log[slot].evidenceCode = d.evidenceCode;
+            {
+                const uint8_t nowAt = (uint8_t)(millis() >> 11);
+                if (_log[slot].prevAt != nowAt) {
+                    _log[slot].prevRssi = _log[slot].rssi;
+                    _log[slot].prevAt   = nowAt;
+                }
             }
+            _log[slot].rssi = d.rssi;
+            _log[slot].lastSeen = millis();
+            noteRepeat(_log[slot], reactivating);
+            Trail::noteSighting(_log[slot], d.rssi, millis());
+            if (_log[slot].evidence == EvidenceKind::UNKNOWN) { _log[slot].evidence = d.evidence; _log[slot].evidenceCode = d.evidenceCode; }
+            Trail::noteOwner(_log[slot], d.owner, millis());
             Bingo::note(d.type);
             Dex::note(d.type, d.rssi);
             Regulars::note(d.mac, d.type);
-            const uint8_t need = Settings::alertMinRepeats(d.type);
-            if (!reactivating && beforeRepeats < need && _log[slot].repeats >= need) {
-                publishAlertOpportunity(&_log[slot], nowMs);
-            }
             if (reactivating) {
                 _log[slot].hits++;
                 _log[slot].active = true;
                 _log[slot].restored = 0;
-                _log[slot].firstSeen = nowMs;      // fresh sighting for alert purposes
-                _log[slot].repeats = 1;
-                detectionRssiInit(_log[slot], d.rssi, nowMs);
+                _log[slot].firstSeen = millis();   // fresh sighting for alert purposes
                 _typeCounts[(uint8_t)d.type]++;
-                publishAlertOpportunity(&_log[slot], nowMs);
+                _latest = &_log[slot];
+                _latestNew = false;                // ...but a device we had already
+                _latestSeq = _latestSeq + 1;
                 queueBlackBox(_log[slot], true);
             }
+            return;
+        }
+    }
+    pushLog(d);
+}
+
+void DetectionEngine::postLora(Detection d) {
+    if (!Settings::typeEnabled(d.type)) return;
+    const uint32_t now = millis();
+    for (uint8_t i = 0; i < _logCount; i++) {
+        const uint8_t slot = (_logHead + LOG_CAP - 1 - i) % LOG_CAP;
+        Detection& row = _log[slot];
+        if (memcmp(row.mac, d.mac, 6) != 0 || row.type != d.type) continue;
+        // A row kept from before this boot has no lastSeen to measure from,
+        // and the first frame of a new boot is news either way.
+        const bool gone = row.restored || (now - row.lastSeen) > LORA_GONE_MS;
+        {
+            const uint8_t nowAt = (uint8_t)(now >> 11);
+            if (row.prevAt != nowAt) { row.prevRssi = row.rssi; row.prevAt = nowAt; }
+        }
+        row.rssi     = d.rssi;
+        row.lastSeen = now;
+        Bingo::note(d.type);
+        Dex::note(d.type, d.rssi);
+        Regulars::note(d.mac, d.type);
+        if (!row.active) {
+            row.active = true;
+            _typeCounts[(uint8_t)d.type]++;
+        }
+        if (gone) {
+            row.hits++;
+            row.restored  = 0;
+            row.firstSeen = d.firstSeen;       // a fresh sighting, for the alert; the caller's stamp
+            _latest = &row;
+            _latestNew = false;
+            _latestSeq = _latestSeq + 1;
+            queueBlackBox(row, true);
+        }
         return;
     }
     pushLog(d);
@@ -2300,6 +2380,7 @@ void DetectionEngine::postRawBle(RawBleResult r) {
             _rawBle[i].prev = _rawBle[i].rssi;   // for the NEARBY list's closer/further arrow
             _rawBle[i].rssi = r.rssi;
             if (r.name[0]) strncpy(_rawBle[i].name, r.name, sizeof(_rawBle[i].name) - 1);
+            if (r.kind > _rawBle[i].kind) _rawBle[i].kind = r.kind;   // the best guess yet
             return;
         }
     }
@@ -2313,85 +2394,21 @@ void DetectionEngine::postRawBle(RawBleResult r) {
     // how many devices happen to be nearby.
 }
 
-// Manual BLE browsing needs scan responses: many perfectly ordinary BLE
-// devices put their Local Name in the scan response rather than the primary
-// advertisement. The normal detector may deliberately run passive in a busy
-// room for heap safety, but the manual eight-second BLE sweep is bounded and
-// should actively ask for those responses. Stop/restart must happen on the
-// NimBLE host task -- doing it from loop() can free a record underneath a
-// callback on the other core.
-static struct ble_npl_event s_rawBleModeEv;
-static bool                 s_rawBleModeEvReady = false;
-
-static void rawBleModeOnHost(struct ble_npl_event*) {
-    NimBLEScan* scan = NimBLEDevice::getScan();
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    // The raw WiFi survey temporarily needs the shared 2.4 GHz radio.
-    // All NimBLE stop/start operations remain on the host task.
-    if (g_rawMode == RawScanMode::WIFI) {
-        if (scan && scan->isScanning()) scan->stop();
-        s_rawWifiBlePaused = true;
-        return;
-    }
-    if (g_rawMode == RawScanMode::UPDATE ||
-        (g_rawMode == RawScanMode::REST && g_restBle)) return;
-    if (!scan) return;
-    // Also recover a scan that unexpectedly stopped; the old guard
-    // returned without ever restarting, leaving BLE deaf until reboot.
-    const bool passive = (g_rawMode == RawScanMode::BLE) ? false : s_wantPassive;
-    if (scan->isScanning()) {
-        if (passive == s_passiveNow) return;
-        scan->stop();
-    }
-    scan->setActiveScan(!passive);
-    s_passiveNow = passive;
-    const bool started = scan->start(0, false, true);
-    if (g_rawMode == RawScanMode::BLE)
-        Serial.printf("[raw-ble] host start=%u scanning=%u largest=%lu\n",
-                      (unsigned)started, (unsigned)scan->isScanning(),
-                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-#else
-    if (!scan || !scan->isScanning()) return;
-    const bool passive = (g_rawMode == RawScanMode::BLE) ? false : s_wantPassive;
-    if (passive == s_passiveNow) return;
-    scan->stop();
-    scan->setActiveScan(!passive);
-    s_passiveNow = passive;
-    scan->start(0, false, true);
-#endif
-}
-
-static void requestRawBleScanMode() {
-    if (!s_rawBleModeEvReady) {
-        ble_npl_event_init(&s_rawBleModeEv, rawBleModeOnHost, nullptr);
-        s_rawBleModeEvReady = true;
-    }
-    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_rawBleModeEv);
-}
-
 void DetectionEngine::startRawBleScan() {
-    if (g_rawMode == RawScanMode::WIFI) {
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-        if (s_rawWifiStarted && !s_rawWifiFinished) esp_wifi_scan_stop();
-        s_rawWifiStarted = s_rawWifiFinished = s_rawWifiFailed = false;
-#endif
-        WiFi.scanDelete();
-    }
+    // A rest (the watch's duty cycle, the T-Deck's detections OFF) gives way:
+    // the radios come back first, or the scan would hear nothing.
+    if (g_rawMode == RawScanMode::REST) wakeRadios();
+    if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
     _rawBleCount = 0;
-    // The same indefinite NimBLE scanner is reused, but the focused manual
-    // sweep temporarily forces ACTIVE scanning so Local Names carried in scan
-    // responses are available. The host-task event above performs the safe
-    // restart; leaving raw BLE restores the detector's normal scan mode.
-    esp_wifi_set_promiscuous(false);
+    // The continuous NimBLE scan (started once, forever, in init())
+    // keeps running -- onResult() just routes into postRawBle() above
+    // instead of the signature matcher while g_rawMode == BLE. WiFi's
+    // promiscuous capture is switched off so the radio is focused on
+    // BLE for the duration, per the "pause the continuous scan and
+    // focus on what we're scanning for" design.
+    sniffOff();
     g_rawMode = RawScanMode::BLE;
     g_rawBleStartMs = millis();
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    const uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    s_heapLow = largest < 1536u;
-    Serial.printf("[raw-ble] enter heap=%lu/%lu gate=%s\n",
-                  (unsigned long)ESP.getFreeHeap(), (unsigned long)largest,
-                  s_heapLow ? "BLOCKED" : "OPEN");
-#endif
     requestRawBleScanMode();
 }
 
@@ -2404,233 +2421,148 @@ const RawBleResult* DetectionEngine::rawBleAt(uint8_t idx) const {
     return &_rawBle[idx];
 }
 
+#if SQW_WIFI_HOSTED
+// The C6 driver's own network scan, over ESP-Hosted (each esp_wifi_* call on
+// the P4 is an RPC to the C6). The sniffer is off while it runs, as it is for
+// a scan everywhere. The add-a-network screen and SCAN read the results: it
+// said "No networks found" on the Tab5 until this (2026-11-17), because the
+// sweep used to finish at once with nothing. Strongest first, one row per
+// name (the strongest access point of each), hidden networks left out.
+static wifi_ap_record_t* s_hostRec = nullptr;
+static uint16_t          s_hostRecN = 0;
+static volatile bool     s_hostScanDone = false;
+static bool              s_hostScanOk = false, s_hostCollected = false;
+static uint32_t          s_hostScanAt = 0;
+static void hostScanDone(void*, esp_event_base_t, int32_t, void*) { s_hostScanDone = true; }
+static void hostCollect() {
+    s_hostCollected = true;
+    free(s_hostRec); s_hostRec = nullptr; s_hostRecN = 0;
+    if (!s_hostScanOk) return;
+    uint16_t n = 0;
+    if (esp_wifi_scan_get_ap_num(&n) != ESP_OK || !n) { esp_wifi_clear_ap_list(); return; }
+    if (n > 24) n = 24;
+    wifi_ap_record_t* r = (wifi_ap_record_t*)calloc(n, sizeof(wifi_ap_record_t));
+    if (!r) { esp_wifi_clear_ap_list(); return; }
+    uint16_t got = n;
+    if (esp_wifi_scan_get_ap_records(&got, r) != ESP_OK) { free(r); return; }
+    for (uint16_t i = 1; i < got; i++) { wifi_ap_record_t x = r[i]; int j = i; while (j && r[j - 1].rssi < x.rssi) { r[j] = r[j - 1]; j--; } r[j] = x; }
+    uint16_t k = 0;
+    for (uint16_t i = 0; i < got; i++) {
+        if (!r[i].ssid[0]) continue;
+        bool dup = false;
+        for (uint16_t j = 0; j < k && !dup; j++) dup = !strcmp((const char*)r[j].ssid, (const char*)r[i].ssid);
+        if (!dup) r[k++] = r[i];
+    }
+    s_hostRec = r; s_hostRecN = k > 12 ? 12 : k;
+    Serial.printf("[scan] wifi: %u networks heard over the C6\n", (unsigned)s_hostRecN);
+}
 void DetectionEngine::startRawWifiScan() {
-    const bool leavingRawBle = (g_rawMode == RawScanMode::BLE);
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    if (g_rawMode == RawScanMode::WIFI && s_rawWifiStarted && !s_rawWifiFinished)
-        esp_wifi_scan_stop();
-    WiFi.scanDelete();
-    s_rawWifiBlePaused = false;
-    s_rawWifiStarted = s_rawWifiFinished = s_rawWifiFailed = false;
-    s_rawWifiAttempts = 0;
-    s_rawWifiRequestMs = millis();
-    s_rawWifiStartedMs = 0;
-#endif
-    _rawWifiCachedCount = 0;
+    if (g_rawMode == RawScanMode::REST) wakeRadios();
+    g_rawMode = RawScanMode::WIFI;
+    sniffOff();
+    requestRawBleScanMode();   // a raw Bluetooth scan before this one goes back to its own mode
+    static bool registered = false;
+    if (!registered) { esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, hostScanDone, nullptr, nullptr); registered = true; }
+    free(s_hostRec); s_hostRec = nullptr; s_hostRecN = 0;
+    s_hostScanDone = false; s_hostCollected = false;
+    wifi_scan_config_t cfg = {};
+    cfg.show_hidden = false;
+    // Passive, like every other scan here: listen for beacons, send nothing
+    // (tools/check_emissions.sh). 150 ms a channel catches a 102 ms beacon.
+    cfg.scan_type = WIFI_SCAN_TYPE_PASSIVE;
+    cfg.scan_time.passive = 150;
+    const esp_err_t e = esp_wifi_scan_start(&cfg, false);
+    s_hostScanOk = e == ESP_OK;
+    s_hostScanAt = millis();
+    if (!s_hostScanOk) { Serial.printf("[scan] wifi scan refused: %s\n", esp_err_to_name(e)); s_hostScanDone = true; }
+}
+bool DetectionEngine::rawWifiScanDone() const {
+    if (g_rawMode != RawScanMode::WIFI) return false;
+    // The event, or 8 s (a scan of every channel takes ~2 s): either way, collect.
+    if (!s_hostScanDone && millis() - s_hostScanAt > 8000) s_hostScanDone = true;
+    if (s_hostScanDone && !s_hostCollected) hostCollect();
+    return s_hostScanDone;
+}
+uint8_t DetectionEngine::rawWifiCount() const { return rawWifiScanDone() ? (uint8_t)s_hostRecN : 0; }
+const char* DetectionEngine::rawWifiSsid(uint8_t i) const { return i < rawWifiCount() ? (const char*)s_hostRec[i].ssid : ""; }
+int8_t DetectionEngine::rawWifiRssi(uint8_t i) const { return i < rawWifiCount() ? s_hostRec[i].rssi : 0; }
+uint8_t DetectionEngine::rawWifiChannel(uint8_t i) const { return i < rawWifiCount() ? s_hostRec[i].primary : 0; }
+bool DetectionEngine::rawWifiOpen(uint8_t i) const { return i < rawWifiCount() && s_hostRec[i].authmode == WIFI_AUTH_OPEN; }
+const uint8_t* DetectionEngine::rawWifiBssid(uint8_t i) const { return i < rawWifiCount() ? s_hostRec[i].bssid : nullptr; }
+
+#else
+void DetectionEngine::startRawWifiScan() {
+    // A rest gives way first: WiFi is stopped outright while resting.
+    if (g_rawMode == RawScanMode::REST) wakeRadios();
+    // Gate the BLE callback off first (it'd otherwise still be live
+    // during the scan) before touching the radio.
     g_rawMode = RawScanMode::WIFI;
     esp_wifi_set_promiscuous(false);
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    // Host-task acknowledgement prevents an active BLE scan from consuming
-    // 75% of airtime while WiFi surveys all the available 2.4 GHz channels.
-    requestRawBleScanMode();
-#else
-    if (leavingRawBle) requestRawBleScanMode();
-#if defined(FREENOVE35_N)
-    // A transient WIFI_SCAN_FAILED can precede the asynchronous completion.
-    // Do not expose it as terminal while the scan's completion window is open.
-    WiFi.scanDelete();
-    s_fnWifiStartMs = millis();
-#endif
-    WiFi.scanNetworks(true /* async */, true /* hidden */, true /* passive */, 150);
-#endif
-}
-
-// Called from the regular loop, never from NimBLE callbacks or UI paint.
-static void rawWifiScanTick() {
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    if (g_rawMode != RawScanMode::WIFI || s_rawWifiFinished) return;
-    const uint32_t now = millis();
-    if (!s_rawWifiStarted) {
-        // A dead BLE host must not prevent the WiFi survey indefinitely.
-        if (!s_rawWifiBlePaused && now - s_rawWifiRequestMs < 1500u) return;
-        if (s_rawWifiAttempts && now - s_rawWifiRequestMs < 350u) return;
-        if (!s_rawWifiBlePaused)
-            Serial.println("[raw-wifi] BLE pause unacknowledged after 1500 ms");
-        // Active directed probes discover ordinary broadcasting APs. Include
-        // hidden networks, use a longer bounded channel dwell than the old
-        // default, and do not change the ongoing promiscuous detector profile.
-        const uint32_t beforeHeap = ESP.getFreeHeap();
-        const uint32_t beforeBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-        wifi_country_t cc = {};
-        esp_wifi_get_country(&cc);
-        const int rc = WiFi.scanNetworks(true, true, true, 180);
-        Serial.printf("[raw-wifi] start rc=%d heap=%lu/%lu country=%.2s ch=%u-%u\n",
-                      rc, (unsigned long)beforeHeap, (unsigned long)beforeBlock,
-                      cc.cc, (unsigned)cc.schan, (unsigned)(cc.schan + cc.nchan - 1));
-        ++s_rawWifiAttempts;
-        s_rawWifiStartedMs = now;
-        if (rc == -2) {
-            Serial.printf("[raw-wifi] start failed (try %u)\n", (unsigned)s_rawWifiAttempts);
-            WiFi.scanDelete();
-            if (s_rawWifiAttempts >= 2) { s_rawWifiFailed = s_rawWifiFinished = true; }
-            else s_rawWifiRequestMs = now;
-            return;
-        }
-        s_rawWifiStarted = true;
-        Serial.printf("[raw-wifi] scan started (try %u, BLE paused %u)\n",
-                      (unsigned)s_rawWifiAttempts, (unsigned)s_rawWifiBlePaused);
-    }
-    const int result = WiFi.scanComplete();
-    if (result >= 0) {
-        s_rawWifiFinished = true;
-        Serial.printf("[raw-wifi] scan complete: %d networks in %lu ms, heap=%lu/%lu\n",
-                      result, (unsigned long)(now - s_rawWifiStartedMs),
-                      (unsigned long)ESP.getFreeHeap(),
-                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-        // AP identity is deliberately NOT logged. Channel distribution
-        // shows if a 3.2 board is actually sweeping all 2.4 GHz channels.
-        uint8_t chCounts[14] = {};
-        int8_t strongest = -127;
-        for (int i = 0; i < result; ++i) {
-            const int ch = WiFi.channel(i);
-            if (ch >= 1 && ch <= 13 && chCounts[ch] != 255) ++chCounts[ch];
-            const int8_t rssi = (int8_t)WiFi.RSSI(i);
-            if (rssi > strongest) strongest = rssi;
-        }
-        char summary[130];
-        int n = snprintf(summary, sizeof(summary), "[raw-wifi] channels:");
-        for (int ch = 1; ch <= 13 && n < (int)sizeof(summary)-12; ++ch)
-            if (chCounts[ch]) n += snprintf(summary+n, sizeof(summary)-n,
-                                            " %d:%u", ch, (unsigned)chCounts[ch]);
-        Serial.printf("%s; strongest=%d dBm\n", summary,
-                      result ? (int)strongest : 0);
-    } else if (result == -2 || now - s_rawWifiStartedMs >= 12000u) {
-        Serial.printf("[raw-wifi] scan %s (try %u, elapsed %lu ms)\n",
-                      result == -2 ? "failed" : "timed out",
-                      (unsigned)s_rawWifiAttempts,
-                      (unsigned long)(now - s_rawWifiStartedMs));
-        if (result == -1) esp_wifi_scan_stop();
-        WiFi.scanDelete();
-        s_rawWifiStarted = false;
-        if (s_rawWifiAttempts >= 2) s_rawWifiFailed = s_rawWifiFinished = true;
-        else s_rawWifiRequestMs = now;
-    }
-#endif
+    requestRawBleScanMode();   // a raw Bluetooth scan before this one goes back to its own mode
+    // PASSIVE, like the detection sweep in radioReport() above. The default
+    // scanNetworks() is an ACTIVE scan: it TRANSMITS a probe request on every
+    // channel, carrying this board's own MAC. A surveillance detector that
+    // announces itself on all thirteen channels is the one emission nobody
+    // asked for, and the FAQ's "everything that goes out" table never listed
+    // it. Passive is also quicker here: 150ms x 13 ~= 2s, against the active
+    // default of up to 300ms x 13. Hidden networks are the only thing a probe
+    // would have added, and this screen never showed them anyway.
+    WiFi.scanNetworks(true /* async */, false /* no hidden */, true /* passive */, 150);
 }
 
 bool DetectionEngine::rawWifiScanDone() const {
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    return g_rawMode == RawScanMode::WIFI && s_rawWifiFinished && !s_rawWifiFailed &&
-           WiFi.scanComplete() >= 0;
-#else
     return g_rawMode == RawScanMode::WIFI && WiFi.scanComplete() >= 0;
-#endif
-}
-bool DetectionEngine::rawWifiScanFailed() const {
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    return g_rawMode == RawScanMode::WIFI && s_rawWifiFailed;
-#else
-#if defined(FREENOVE35_N)
-    if (g_rawMode != RawScanMode::WIFI) return false;
-    const int result = WiFi.scanComplete();
-    // Success always takes precedence; do not flash a failure during startup.
-    return result < 0 && (uint32_t)(millis() - s_fnWifiStartMs) >= FN_WIFI_SCAN_TIMEOUT_MS;
-#else
-    return g_rawMode == RawScanMode::WIFI && WiFi.scanComplete() == -2;
-#endif
-#endif
 }
 
 uint8_t DetectionEngine::rawWifiCount() const {
-    if (rawWifiScanDone()) {
-        const int n = WiFi.scanComplete();
-        return n > 0 ? (uint8_t)((n > RAW_WIFI_CAP) ? RAW_WIFI_CAP : n) : 0;
-    }
-    return _rawWifiCachedCount;
+    if (!rawWifiScanDone()) return 0;
+    int n = WiFi.scanComplete();
+    return n > 0 ? (uint8_t)n : 0;
 }
 
 const char* DetectionEngine::rawWifiSsid(uint8_t idx) const {
     // WiFi.SSID() returns a temporary String -- copy into a static
     // buffer rather than returning a pointer into it (same pattern as
-    // macFmt() below). Once the active scan is released, serve the
-    // preserved snapshot instead.
+    // macFmt() below).
     static char buf[33];
     buf[0] = 0;
-    if (rawWifiScanDone()) {
-        if (idx < rawWifiCount()) {
-            String s = WiFi.SSID(idx);
-            strncpy(buf, s.c_str(), sizeof(buf) - 1);
-            buf[sizeof(buf) - 1] = 0;
-            if (buf[0] == 0) strncpy(buf, "(hidden)", sizeof(buf) - 1);
-        }
-    } else if (idx < _rawWifiCachedCount) {
-        strncpy(buf, _rawWifi[idx].ssid, sizeof(buf) - 1);
+    if (idx < rawWifiCount()) {
+        String s = WiFi.SSID(idx);
+        strncpy(buf, s.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = 0;
+        if (buf[0] == 0) strncpy(buf, "(hidden)", sizeof(buf) - 1);
     }
     return buf;
 }
 
 int8_t DetectionEngine::rawWifiRssi(uint8_t idx) const {
-    if (rawWifiScanDone())
-        return idx < rawWifiCount() ? (int8_t)WiFi.RSSI(idx) : 0;
-    return idx < _rawWifiCachedCount ? _rawWifi[idx].rssi : 0;
+    return idx < rawWifiCount() ? (int8_t)WiFi.RSSI(idx) : 0;
 }
 
 uint8_t DetectionEngine::rawWifiChannel(uint8_t idx) const {
-    if (rawWifiScanDone())
-        return idx < rawWifiCount() ? (uint8_t)WiFi.channel(idx) : 0;
-    return idx < _rawWifiCachedCount ? _rawWifi[idx].channel : 0;
+    return idx < rawWifiCount() ? (uint8_t)WiFi.channel(idx) : 0;
 }
 
 bool DetectionEngine::rawWifiOpen(uint8_t idx) const {
-    if (rawWifiScanDone())
-        return idx < rawWifiCount() && WiFi.encryptionType(idx) == WIFI_AUTH_OPEN;
-    return idx < _rawWifiCachedCount && _rawWifi[idx].open;
+    return idx < rawWifiCount() && WiFi.encryptionType(idx) == WIFI_AUTH_OPEN;
 }
 
 const uint8_t* DetectionEngine::rawWifiBssid(uint8_t idx) const {
-    if (rawWifiScanDone())
-        return idx < rawWifiCount() ? WiFi.BSSID(idx) : nullptr;
-    return idx < _rawWifiCachedCount ? _rawWifi[idx].bssid : nullptr;
+    if (!rawWifiScanDone() || idx >= rawWifiCount()) return nullptr;
+    return WiFi.BSSID(idx);
 }
+
+#endif  // SQW_WIFI_HOSTED
 
 void DetectionEngine::stopRawScan() {
-    const bool leavingRawBle = (g_rawMode == RawScanMode::BLE);
-    const bool leavingRawWifi = (g_rawMode == RawScanMode::WIFI);
-    if (g_rawMode == RawScanMode::WIFI) {
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-        if (s_rawWifiStarted && !s_rawWifiFinished) esp_wifi_scan_stop();
-#endif
-        // A TRACK THIS TARGET action can temporarily leave this screen.
-        // Copy the completed scan before freeing Arduino-WiFi's table so BACK
-        // can restore the exact rows without another RF sweep.
-        const int n = WiFi.scanComplete();
-        if (n >= 0) {
-            const uint8_t keep = (uint8_t)((n > RAW_WIFI_CAP) ? RAW_WIFI_CAP : n);
-            _rawWifiCachedCount = keep;
-            for (uint8_t i = 0; i < keep; ++i) {
-                RawWifiResult& r = _rawWifi[i];
-                const uint8_t* bssid = WiFi.BSSID(i);
-                if (bssid) memcpy(r.bssid, bssid, sizeof r.bssid);
-                else       memset(r.bssid, 0, sizeof r.bssid);
-                r.rssi = (int8_t)WiFi.RSSI(i);
-                r.channel = (uint8_t)WiFi.channel(i);
-                r.open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
-                String s = WiFi.SSID(i);
-                strncpy(r.ssid, s.c_str(), sizeof(r.ssid) - 1);
-                r.ssid[sizeof(r.ssid) - 1] = 0;
-                if (!r.ssid[0]) strncpy(r.ssid, "(hidden)", sizeof(r.ssid) - 1);
-            }
-        }
-        WiFi.scanDelete();
-    }
+    if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
+    const bool wasBle = g_rawMode == RawScanMode::BLE;
     g_rawMode = RawScanMode::NONE;
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    s_rawWifiStarted = s_rawWifiFinished = s_rawWifiFailed = false;
-    // Return the host-owned BLE scanner to its normal mode after WiFi has
-    // finished, even if the previous scan had already stopped unexpectedly.
-    if (leavingRawBle || leavingRawWifi) requestRawBleScanMode();
-#else
-    if (leavingRawBle) requestRawBleScanMode();
-#endif
-    const esp_err_t rc = esp_wifi_set_promiscuous(true);
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    if (rc != ESP_OK) Serial.printf("[raw-wifi] promiscuous restore failed (%d)\n", (int)rc);
-#else
-    (void)rc;
-#endif
+    sniffOn();
+    if (wasBle) requestRawBleScanMode();   // back to the detector's own active/passive
 }
 
+#if SQW_BLE
 // ---- Bluetooth update mode --------------------------------------------------
 // The scan stops and starts ON THE HOST TASK, for the reason spelled out above
 // scanFlushOnHost(): the host hands its records to the scan callbacks on the
@@ -2646,28 +2578,33 @@ static void updScanStopOnHost(struct ble_npl_event*) {
 
 static void updScanStartOnHost(struct ble_npl_event*) {
     NimBLEScan* scan = NimBLEDevice::getScan();
-    if (g_rawMode == RawScanMode::NONE && scan && !scan->isScanning()) scan->start(0, false, false);
+    // NONE as before; and a raw scan that took over from a rest straight
+    // after the wake (startRawBleScan) wants the continuous scan running too.
+    const bool want = g_rawMode == RawScanMode::NONE || g_rawMode == RawScanMode::BLE || g_rawMode == RawScanMode::WIFI;
+    if (want && scan && !scan->isScanning()) scan->start(0, false, false);
 }
 
 void DetectionEngine::startUpdateRadio() {
-    if (!s_updEvReady) {
+    if (g_rawMode == RawScanMode::REST) wakeRadios();   // a rest gives way to an update
+    if (!s_updEvReady && bleLive()) {
         ble_npl_event_init(&s_updStopEv,  updScanStopOnHost,  nullptr);
         ble_npl_event_init(&s_updStartEv, updScanStartOnHost, nullptr);
         s_updEvReady = true;
     }
-    if (g_rawMode == RawScanMode::WIFI) WiFi.scanDelete();
+    if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
     g_rawMode = RawScanMode::UPDATE;
-    esp_wifi_set_promiscuous(false);
+    noteAgeingPaused();
+    sniffOff();
 #if SQUACH_MESH
     Mesh::stopAdvertisingForUpdate();
 #endif
-    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_updStopEv);
+    if (s_updEvReady) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_updStopEv);
 }
 
 void DetectionEngine::stopUpdateRadio() {
     if (g_rawMode != RawScanMode::UPDATE) return;
     g_rawMode = RawScanMode::NONE;
-    esp_wifi_set_promiscuous(true);
+    sniffOn();
     if (s_updEvReady) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_updStartEv);
 }
 
@@ -2679,20 +2616,22 @@ void DetectionEngine::stopUpdateRadio() {
 // owns the radio, and the cycle waits its turn.
 bool DetectionEngine::restRadios(bool bleToo) {
     if (g_rawMode != RawScanMode::NONE) return false;
-    if (!s_updEvReady) {
+    if (!s_updEvReady && bleLive()) {
         ble_npl_event_init(&s_updStopEv,  updScanStopOnHost,  nullptr);
         ble_npl_event_init(&s_updStartEv, updScanStartOnHost, nullptr);
         s_updEvReady = true;
     }
     g_rawMode = RawScanMode::REST;
     g_restBle = bleToo;
-    esp_wifi_set_promiscuous(false);
-    esp_wifi_stop();
+    sniffOff();
+#if !SQW_WIFI_HOSTED
+    esp_wifi_stop();   // not the C6's: its driver carries the sniff extension
+#endif
     if (bleToo) {
 #if SQUACH_MESH
         Mesh::stopAdvertisingForUpdate();
 #endif
-        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_updStopEv);
+        if (s_updEvReady) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_updStopEv);
     }
     return true;
 }
@@ -2700,499 +2639,93 @@ bool DetectionEngine::restRadios(bool bleToo) {
 void DetectionEngine::wakeRadios() {
     if (g_rawMode != RawScanMode::REST) return;
     g_rawMode = RawScanMode::NONE;
+#if !SQW_WIFI_HOSTED
     esp_wifi_start();
-    esp_wifi_set_promiscuous(true);
-    esp_wifi_set_channel(_wifiChannel, WIFI_SECOND_CHAN_NONE);
+#endif
+    sniffOn();
+#if SQW_WIFI_5G
+    s5Len = s5Pos = 0;                           // a slice cut short by the rest is dropped, not scored
+    if (!_wifiChannel) _wifiChannel = 1;
+#endif
+    setSniffChannel(_wifiChannel);
     _lastHopMs = millis();                       // the visit starts now, not before the rest
     s_chanFrames[_wifiChannel] = 0;
     if (g_restBle && s_updEvReady) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_updStartEv);
     g_restBle = false;
 }
 
+#else
+// No Bluetooth to stop or start: an update owns the radio by switching the
+// sniffer off, and a rest is the sniffer off until the wake.
+void DetectionEngine::startUpdateRadio() {
+    if (g_rawMode == RawScanMode::REST) wakeRadios();
+    if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
+    g_rawMode = RawScanMode::UPDATE;
+    noteAgeingPaused();
+    sniffOff();
+}
+
+void DetectionEngine::stopUpdateRadio() {
+    if (g_rawMode != RawScanMode::UPDATE) return;
+    g_rawMode = RawScanMode::NONE;
+    sniffOn();
+}
+
+bool DetectionEngine::restRadios(bool bleToo) {
+    if (g_rawMode != RawScanMode::NONE) return false;
+    g_rawMode = RawScanMode::REST;
+    g_restBle = bleToo;
+    sniffOff();
+    return true;
+}
+
+void DetectionEngine::wakeRadios() {
+    if (g_rawMode != RawScanMode::REST) return;
+    g_rawMode = RawScanMode::NONE;
+    setSniffChannel(_wifiChannel);
+    sniffOn();
+    _lastHopMs = millis();                       // the visit starts now, not before the rest
+    s_chanFrames[_wifiChannel] = 0;
+    g_restBle = false;
+}
+#endif  // SQW_BLE
+
 bool DetectionEngine::radiosResting() { return g_rawMode == RawScanMode::REST; }
 
-int8_t DetectionEngine::findWatchTarget(const uint8_t* mac, WatchKind kind) const {
-    if (!mac || kind == WatchKind::NONE) return -1;
-    for (uint8_t i = 0; i < _watchTargetCount; i++) {
-        if (_watchTargets[i].kind == kind && memcmp(_watchTargets[i].mac, mac, 6) == 0)
-            return (int8_t)i;
-    }
-    return -1;
+// ---- WATCH list (watch_targets.h) ---------------------------------------
+// A snoozed device's hits are dropped, and its old notices with them; ALWAYS
+// ALERT keeps it through a snooze.
+static bool watchQuiet(const uint8_t* mac) {
+    return IgnoreList::snoozed(mac) && !IgnoreList::alwaysAlert(mac);
 }
-
-int8_t DetectionEngine::watchEntryRssiAt(const WatchEntry& e, uint8_t idx) const {
-    if (idx >= e.rssiCount) return 0;
-    const uint8_t start = (e.rssiCount < WATCH_RSSI_CAP) ? 0 : e.rssiHead;
-    return e.rssiHist[(uint8_t)((start + idx) % WATCH_RSSI_CAP)];
-}
-
-DetectionEngine::WatchToggle DetectionEngine::toggleWatch(const uint8_t* mac,
-                                                           const char* label,
-                                                           WatchKind kind) {
-    const int8_t found = findWatchTarget(mac, kind);
-    if (found >= 0) {
-        const bool wasActive = (_watchKind == kind && memcmp(_watchMac, mac, 6) == 0);
-        for (uint8_t i = (uint8_t)found; i + 1 < _watchTargetCount; i++)
-            _watchTargets[i] = _watchTargets[i + 1];
-        if (_watchTargetCount) {
-            _watchTargetCount--;
-            _watchTargets[_watchTargetCount] = WatchEntry();
-        }
-        if (wasActive) deactivateWatch();
-        return WatchToggle::REMOVED;
-    }
-
-    if (_watchTargetCount >= WATCH_TARGET_CAP) return WatchToggle::FULL;
-    WatchEntry& e = _watchTargets[_watchTargetCount++];
-    e = WatchEntry();
-    e.kind = kind;
-    memcpy(e.mac, mac, 6);
-    const char* fallback = (kind == WatchKind::BLE) ? "Unnamed device" : "(hidden)";
-    strncpy(e.label, (label && label[0]) ? label : fallback, sizeof(e.label) - 1);
-    e.label[sizeof(e.label) - 1] = 0;
-    return WatchToggle::ADDED;
-}
-
-DetectionEngine::WatchToggle DetectionEngine::toggleWatchBle(const uint8_t* mac, const char* name) {
-    return toggleWatch(mac, name, WatchKind::BLE);
-}
-
-DetectionEngine::WatchToggle DetectionEngine::toggleWatchWifi(const uint8_t* bssid, const char* ssid) {
-    return toggleWatch(bssid, ssid, WatchKind::WIFI);
-}
-
-bool DetectionEngine::isWatched(const uint8_t* mac, bool ble) const {
-    return findWatchTarget(mac, ble ? WatchKind::BLE : WatchKind::WIFI) >= 0;
-}
-
-bool DetectionEngine::watchTargetInfo(uint8_t idx, WatchTargetInfo& out) const {
-    if (idx >= _watchTargetCount) return false;
-    const WatchEntry& e = _watchTargets[idx];
-    out = WatchTargetInfo();
-    out.kind = e.kind;
-    memcpy(out.mac, e.mac, 6);
-    strncpy(out.label, e.label, sizeof(out.label) - 1);
-    out.label[sizeof(out.label) - 1] = 0;
-    out.samples = e.rssiCount;
-    out.lastSeenMs = e.lastSeenMs;
-    out.seen = e.rssiCount > 0;
-    out.needsAcknowledgement = e.unacknowledged;
-    if (e.rssiCount) {
-        out.rssi = watchEntryRssiAt(e, (uint8_t)(e.rssiCount - 1));
-        out.previousRssi = e.rssiCount >= 2
-            ? watchEntryRssiAt(e, (uint8_t)(e.rssiCount - 2))
-            : out.rssi;
-        out.trend = classifyRssiTrend((int)watchEntryRssiAt(e, 0),
-                                     (int)out.rssi, e.rssiCount);
-    }
-    return true;
-}
-
-bool DetectionEngine::activateWatchTarget(uint8_t idx) {
-    if (idx >= _watchTargetCount) return false;
-    const WatchEntry& e = _watchTargets[idx];
-    _watchKind = e.kind;
-    memcpy(_watchMac, e.mac, 6);
-    strncpy(_watchLabel, e.label, sizeof(_watchLabel) - 1);
-    _watchLabel[sizeof(_watchLabel) - 1] = 0;
-    return true;
-}
-
-void DetectionEngine::deactivateWatch() {
-    _watchKind = WatchKind::NONE;
-    memset(_watchMac, 0, sizeof _watchMac);
-    _watchLabel[0] = 0;
-}
-
-void DetectionEngine::acknowledgeWatch() {
-    const int8_t idx = findWatchTarget(_watchMac, _watchKind);
-    if (idx >= 0) {
-        _watchTargets[(uint8_t)idx].unacknowledged = false;
-        _watchTargets[(uint8_t)idx].pending = false;
-    }
-    deactivateWatch();
-}
-
-uint8_t DetectionEngine::watchUnacknowledgedCount() const {
-    uint8_t count = 0;
-    for (uint8_t i = 0; i < _watchTargetCount; i++) {
-        const WatchEntry& e = _watchTargets[i];
-        if (e.unacknowledged && (!IgnoreList::snoozed(e.mac) || IgnoreList::alwaysAlert(e.mac)))
-            count++;
-    }
-    return count;
-}
-
-void DetectionEngine::clearWatch() {
-    if (_watchKind == WatchKind::NONE) return;
-    const int8_t found = findWatchTarget(_watchMac, _watchKind);
-    if (found >= 0) {
-        for (uint8_t i = (uint8_t)found; i + 1 < _watchTargetCount; i++)
-            _watchTargets[i] = _watchTargets[i + 1];
-        _watchTargetCount--;
-        _watchTargets[_watchTargetCount] = WatchEntry();
-    }
-    deactivateWatch();
-}
-
-void DetectionEngine::clearWatches() {
-    for (uint8_t i = 0; i < WATCH_TARGET_CAP; i++) _watchTargets[i] = WatchEntry();
-    _watchTargetCount = 0;
-    deactivateWatch();
-}
-
-void DetectionEngine::watchBle(const uint8_t* mac, const char* name) {
-    int8_t idx = findWatchTarget(mac, WatchKind::BLE);
-    if (idx < 0) {
-        if (toggleWatch(mac, name, WatchKind::BLE) != WatchToggle::ADDED) return;
-        idx = findWatchTarget(mac, WatchKind::BLE);
-    }
-    if (idx >= 0) activateWatchTarget((uint8_t)idx);
-}
-
-void DetectionEngine::watchWifi(const uint8_t* bssid, const char* ssid) {
-    int8_t idx = findWatchTarget(bssid, WatchKind::WIFI);
-    if (idx < 0) {
-        if (toggleWatch(bssid, ssid, WatchKind::WIFI) != WatchToggle::ADDED) return;
-        idx = findWatchTarget(bssid, WatchKind::WIFI);
-    }
-    if (idx >= 0) activateWatchTarget((uint8_t)idx);
-}
-
-void DetectionEngine::noteWatchRssi(WatchEntry& e, int8_t rssi) {
-    const uint32_t now = millis();
-    e.lastSeenMs = now;
-    if (e.rssiCount && now - e.rssiLastMs < WATCH_RSSI_SAMPLE_MS) return;
-    e.rssiLastMs = now;
-    e.rssiHist[e.rssiHead] = rssi;
-    e.rssiHead = (uint8_t)((e.rssiHead + 1) % WATCH_RSSI_CAP);
-    if (e.rssiCount < WATCH_RSSI_CAP) e.rssiCount++;
-}
-
+uint8_t DetectionEngine::watchUnacknowledgedCount() const { return _watch.unacknowledged(watchQuiet); }
+bool DetectionEngine::watchHitPending() { return _watch.takeHit(watchQuiet); }
 void DetectionEngine::checkWatchBle(const uint8_t* mac, int8_t rssi) {
-    const uint32_t now = millis();
-    for (uint8_t i = 0; i < _watchTargetCount; i++) {
-        WatchEntry& e = _watchTargets[i];
-        if (e.kind != WatchKind::BLE || memcmp(e.mac, mac, 6) != 0) continue;
-        noteWatchRssi(e, rssi);
-        if (e.lastHitMs && now - e.lastHitMs < WATCH_COOLDOWN_MS) return;
-        e.lastHitMs = now;
-        // A minimized but unacknowledged hit already has a visible WATCH
-        // pill notice. Avoid repeatedly reopening its card every cooldown.
-        if (!e.unacknowledged) e.pending = true;
-        return;
-    }
+    _watch.hear(mac, TargetKind::BLE, rssi, millis(), watchQuiet);
 }
-
 void DetectionEngine::checkWatchWifi(const uint8_t* mac, int8_t rssi) {
-    const uint32_t now = millis();
-    for (uint8_t i = 0; i < _watchTargetCount; i++) {
-        WatchEntry& e = _watchTargets[i];
-        if (e.kind != WatchKind::WIFI || memcmp(e.mac, mac, 6) != 0) continue;
-        noteWatchRssi(e, rssi);
-        if (e.lastHitMs && now - e.lastHitMs < WATCH_COOLDOWN_MS) return;
-        e.lastHitMs = now;
-        if (!e.unacknowledged) e.pending = true;
-        return;
-    }
+    _watch.hear(mac, TargetKind::WIFI, rssi, millis(), watchQuiet);
 }
 
-bool DetectionEngine::watchHitPending() {
-    int8_t best = -1;
-    uint32_t newest = 0;
-    for (uint8_t i = 0; i < _watchTargetCount; i++) {
-        WatchEntry& e = _watchTargets[i];
-        // Explicit SNOOZE removes old notices too; otherwise an alert
-        // minimized yesterday can reappear when a timed snooze expires.
-        if (IgnoreList::snoozed(e.mac) && !IgnoreList::alwaysAlert(e.mac)) {
-            e.pending = false;
-            e.unacknowledged = false;
-            continue;
-        }
-        if (!e.pending || e.unacknowledged) continue;
-        if (best < 0 || (int32_t)(e.lastSeenMs - newest) > 0) {
-            best = (int8_t)i;
-            newest = e.lastSeenMs;
-        }
-    }
-    if (best < 0) return false;
-    _watchTargets[(uint8_t)best].pending = false;
-    _watchTargets[(uint8_t)best].unacknowledged = true;
-    return activateWatchTarget((uint8_t)best);
-}
-
-uint8_t DetectionEngine::watchRssiCount() const {
-    const int8_t found = findWatchTarget(_watchMac, _watchKind);
-    return found >= 0 ? _watchTargets[(uint8_t)found].rssiCount : 0;
-}
-
-int8_t DetectionEngine::watchRssiAt(uint8_t idx) const {
-    const int8_t found = findWatchTarget(_watchMac, _watchKind);
-    return found >= 0 ? watchEntryRssiAt(_watchTargets[(uint8_t)found], idx) : 0;
-}
-
-int8_t DetectionEngine::findHuntTarget(const uint8_t* mac, WatchKind kind) const {
-    if (!mac || kind == WatchKind::NONE) return -1;
-    for (uint8_t i = 0; i < _huntTargetCount; i++) {
-        if (_huntTargets[i].kind == kind && memcmp(_huntTargets[i].mac, mac, 6) == 0)
-            return (int8_t)i;
-    }
-    return -1;
-}
-
-int8_t DetectionEngine::huntEntryRssiAt(const HuntEntry& e, uint8_t idx) const {
-    if (idx >= e.rssiCount) return 0;
-    const uint8_t start = (e.rssiCount < HUNT_RSSI_CAP) ? 0 : e.rssiHead;
-    return e.rssiHist[(uint8_t)((start + idx) % HUNT_RSSI_CAP)];
-}
-
-
-DetectionEngine::HuntToggle DetectionEngine::toggleHunt(const uint8_t* mac,
-                                                         const char* label,
-                                                         WatchKind kind) {
-    if (!mac) return HuntToggle::FULL;
-    portENTER_CRITICAL(&s_huntMutex);
-    const int8_t found = findHuntTarget(mac, kind);
-    if (found >= 0) {
-        const bool wasActive = (_huntKind == kind && memcmp(_huntMac, mac, 6) == 0);
-        for (uint8_t i = (uint8_t)found; i + 1 < _huntTargetCount; i++)
-            _huntTargets[i] = _huntTargets[i + 1];
-        if (_huntTargetCount) {
-            _huntTargetCount--;
-            memset(&_huntTargets[_huntTargetCount], 0, sizeof(_huntTargets[0]));
-        }
-        if (wasActive) {
-            _huntKind = WatchKind::NONE;
-            memset(_huntMac, 0, sizeof _huntMac);
-            _huntLabel[0] = 0;
-        }
-        portEXIT_CRITICAL(&s_huntMutex);
-        return HuntToggle::REMOVED;
-    }
-    if (_huntTargetCount >= HUNT_TARGET_CAP) {
-        portEXIT_CRITICAL(&s_huntMutex);
-        return HuntToggle::FULL;
-    }
-    HuntEntry& e = _huntTargets[_huntTargetCount++];
-    e = HuntEntry();
-    e.kind = kind;
-    memcpy(e.mac, mac, 6);
-    const char* fallback = (kind == WatchKind::BLE) ? "Unnamed device" : "(hidden)";
-    strncpy(e.label, (label && label[0]) ? label : fallback, sizeof(e.label) - 1);
-    e.label[sizeof(e.label) - 1] = 0;
-    portEXIT_CRITICAL(&s_huntMutex);
-    return HuntToggle::ADDED;
-}
-
-DetectionEngine::HuntToggle DetectionEngine::toggleHuntBle(const uint8_t* mac, const char* name) {
-    return toggleHunt(mac, name, WatchKind::BLE);
-}
-
-DetectionEngine::HuntToggle DetectionEngine::toggleHuntWifi(const uint8_t* bssid, const char* ssid) {
-    return toggleHunt(bssid, ssid, WatchKind::WIFI);
-}
-
-
-bool DetectionEngine::isHunted(const uint8_t* mac, bool ble) const {
-    portENTER_CRITICAL(&s_huntMutex);
-    const bool found = findHuntTarget(mac, ble ? WatchKind::BLE : WatchKind::WIFI) >= 0;
-    portEXIT_CRITICAL(&s_huntMutex);
-    return found;
-}
-
-
-bool DetectionEngine::huntTargetInfo(uint8_t idx, HuntTargetInfo& out) const {
-    HuntEntry local;
-    portENTER_CRITICAL(&s_huntMutex);
-    const bool valid = idx < _huntTargetCount;
-    if (valid) local = _huntTargets[idx];
-    portEXIT_CRITICAL(&s_huntMutex);
-    if (!valid) return false;
-    out = HuntTargetInfo();
-    out.kind = local.kind;
-    memcpy(out.mac, local.mac, 6);
-    strncpy(out.label, local.label, sizeof(out.label) - 1);
-    out.label[sizeof(out.label) - 1] = 0;
-    out.samples = local.rssiCount;
-    out.lastSeenMs = local.lastSeenMs;
-    out.seen = local.rssiCount > 0;
-    if (local.rssiCount) {
-        out.rssi = huntEntryRssiAt(local, (uint8_t)(local.rssiCount - 1));
-        out.previousRssi = (local.rssiCount >= 2)
-            ? huntEntryRssiAt(local, (uint8_t)(local.rssiCount - 2))
-            : out.rssi;
-        out.trend = classifyRssiTrend((int)huntEntryRssiAt(local, 0),
-                                     (int)out.rssi, local.rssiCount);
-    }
-    return true;
-}
-
-
-bool DetectionEngine::activateHuntTarget(uint8_t idx) {
-    portENTER_CRITICAL(&s_huntMutex);
-    if (idx >= _huntTargetCount) {
-        portEXIT_CRITICAL(&s_huntMutex);
-        return false;
-    }
-    const HuntEntry& e = _huntTargets[idx];
-    _huntKind = e.kind;
-    memcpy(_huntMac, e.mac, 6);
-    strncpy(_huntLabel, e.label, sizeof(_huntLabel) - 1);
-    _huntLabel[sizeof(_huntLabel) - 1] = 0;
-    portEXIT_CRITICAL(&s_huntMutex);
-    return true;
-}
-
-
-void DetectionEngine::deactivateHunt() {
-    portENTER_CRITICAL(&s_huntMutex);
-    _huntKind = WatchKind::NONE;
-    memset(_huntMac, 0, sizeof _huntMac);
-    _huntLabel[0] = 0;
-    portEXIT_CRITICAL(&s_huntMutex);
-}
-
-
-void DetectionEngine::clearHunt() {
-    portENTER_CRITICAL(&s_huntMutex);
-    if (_huntKind != WatchKind::NONE) {
-        const int8_t found = findHuntTarget(_huntMac, _huntKind);
-        if (found >= 0) {
-            for (uint8_t i = (uint8_t)found; i + 1 < _huntTargetCount; i++)
-                _huntTargets[i] = _huntTargets[i + 1];
-            _huntTargetCount--;
-            memset(&_huntTargets[_huntTargetCount], 0, sizeof(_huntTargets[0]));
-        }
-        _huntKind = WatchKind::NONE;
-        memset(_huntMac, 0, sizeof _huntMac);
-        _huntLabel[0] = 0;
-    }
-    portEXIT_CRITICAL(&s_huntMutex);
-}
-
-
-void DetectionEngine::clearHunts() {
-    portENTER_CRITICAL(&s_huntMutex);
-    memset(_huntTargets, 0, sizeof _huntTargets);
-    _huntTargetCount = 0;
-    _huntKind = WatchKind::NONE;
-    memset(_huntMac, 0, sizeof _huntMac);
-    _huntLabel[0] = 0;
-    portEXIT_CRITICAL(&s_huntMutex);
-}
-
-
-bool DetectionEngine::huntBle(const uint8_t* mac, const char* name) {
-    int8_t idx = findHuntTarget(mac, WatchKind::BLE);
-    if (idx < 0) {
-        if (toggleHunt(mac, name, WatchKind::BLE) != HuntToggle::ADDED) return false;
-        idx = findHuntTarget(mac, WatchKind::BLE);
-    } else if (name && name[0]) {
-        portENTER_CRITICAL(&s_huntMutex);
-        strncpy(_huntTargets[(uint8_t)idx].label, name,
-                sizeof(_huntTargets[(uint8_t)idx].label) - 1);
-        _huntTargets[(uint8_t)idx].label[sizeof(_huntTargets[(uint8_t)idx].label) - 1] = 0;
-        portEXIT_CRITICAL(&s_huntMutex);
-    }
-    return idx >= 0 && activateHuntTarget((uint8_t)idx);
-}
-
-
-bool DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
-    int8_t idx = findHuntTarget(bssid, WatchKind::WIFI);
-    if (idx < 0) {
-        if (toggleHunt(bssid, ssid, WatchKind::WIFI) != HuntToggle::ADDED) return false;
-        idx = findHuntTarget(bssid, WatchKind::WIFI);
-    } else if (ssid && ssid[0]) {
-        portENTER_CRITICAL(&s_huntMutex);
-        strncpy(_huntTargets[(uint8_t)idx].label, ssid,
-                sizeof(_huntTargets[(uint8_t)idx].label) - 1);
-        _huntTargets[(uint8_t)idx].label[sizeof(_huntTargets[(uint8_t)idx].label) - 1] = 0;
-        portEXIT_CRITICAL(&s_huntMutex);
-    }
-    return idx >= 0 && activateHuntTarget((uint8_t)idx);
-}
-
-void DetectionEngine::noteHuntRssi(HuntEntry& e, int8_t rssi) {
-    const uint32_t now = millis();
-    // A new packet after silence starts a new RSSI trend. Never use an old
-    // strong reading as the previous sample for HOT/CAUGHT on reacquisition.
-    if (HuntSignal::restartHistory(e.rssiCount, e.lastSeenMs, now,
-                                   e.kind == WatchKind::WIFI)) {
-        e.rssiHead = 0;
-        e.rssiCount = 0;
-        e.rssiLastMs = 0;
-    }
-    e.lastSeenMs = now;
-    if (e.rssiCount && now - e.rssiLastMs < WATCH_RSSI_SAMPLE_MS) return;
-    e.rssiLastMs = now;
-    e.rssiHist[e.rssiHead] = rssi;
-    e.rssiHead = (uint8_t)((e.rssiHead + 1) % HUNT_RSSI_CAP);
-    if (e.rssiCount < HUNT_RSSI_CAP) e.rssiCount++;
-}
-
+// ---- HUNT list (hunt_targets.h; the list itself is in detection_hunt.inl) --
 void DetectionEngine::checkHuntBle(const uint8_t* mac, int8_t rssi) {
     if (!mac) return;
-    portENTER_CRITICAL(&s_huntMutex);
-    for (uint8_t i = 0; i < _huntTargetCount; i++) {
-        HuntEntry& e = _huntTargets[i];
-        if (e.kind == WatchKind::BLE && memcmp(e.mac, mac, 6) == 0) {
-            noteHuntRssi(e, rssi);
-            break;
-        }
+    const uint32_t now = millis();
+    SQW_HUNT_LOCK();
+    const bool heard = _hunts.hear(mac, TargetKind::BLE, rssi, 0, now);
+    SQW_HUNT_UNLOCK();
+    // Every advert of the gauge's target, for the ID-change watch.
+    if (heard && _huntKind == WatchKind::BLE && memcmp(mac, _huntMac, 6) == 0) {
+        _huntSeenMs = now; _huntSeenRssi = rssi;
     }
-    portEXIT_CRITICAL(&s_huntMutex);
 }
 
 void DetectionEngine::checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel) {
     if (!mac) return;
-    portENTER_CRITICAL(&s_huntMutex);
-    for (uint8_t i = 0; i < _huntTargetCount; i++) {
-        HuntEntry& e = _huntTargets[i];
-        if (e.kind == WatchKind::WIFI && memcmp(e.mac, mac, 6) == 0) {
-            if (channel >= 1 && channel <= 13) e.channel = channel;
-            noteHuntRssi(e, rssi);
-            break;
-        }
-    }
-    portEXIT_CRITICAL(&s_huntMutex);
+    SQW_HUNT_LOCK();
+    _hunts.hear(mac, TargetKind::WIFI, rssi, channel, millis());
+    SQW_HUNT_UNLOCK();
 }
-
-bool DetectionEngine::huntSignalSnapshot(HuntSignalSnapshot& out) const {
-    out = HuntSignalSnapshot();
-    HuntEntry local;
-    portENTER_CRITICAL(&s_huntMutex);
-    const int8_t ix = findHuntTarget(_huntMac, _huntKind);
-    const bool valid = ix >= 0;
-    if (valid) local = _huntTargets[(uint8_t)ix];
-    portEXIT_CRITICAL(&s_huntMutex);
-    if (!valid) return false;
-    out.kind = local.kind;
-    out.channel = local.channel;
-    out.samples = local.rssiCount;
-    out.lastSeenMs = local.lastSeenMs;
-    for (uint8_t n = 0; n < out.samples && n < 8; ++n)
-        out.rssi[n] = huntEntryRssiAt(local, n);
-    return true;
-}
-
-uint8_t DetectionEngine::huntRssiCount() const {
-    HuntSignalSnapshot s;
-    return huntSignalSnapshot(s) ? s.samples : 0;
-}
-
-int8_t DetectionEngine::huntRssiAt(uint8_t idx) const {
-    HuntSignalSnapshot s;
-    return huntSignalSnapshot(s) && idx < s.samples ? s.rssi[idx] : 0;
-}
-
-bool DetectionEngine::huntSignalFresh(uint32_t now) const {
-    HuntSignalSnapshot s;
-    return huntSignalSnapshot(s) &&
-           HuntSignal::fresh(s.samples, s.lastSeenMs, now,
-                             s.kind == WatchKind::WIFI);
-}
-
 
 // Same vendor, ignoring the locally-administered bit. Multi-SSID and
 // mesh APs routinely derive per-radio BSSIDs by setting that bit on
@@ -3244,14 +2777,9 @@ bool DetectionEngine::noteApBeacon(const uint8_t* bssid, const char* ssid, bool 
     return false;
 }
 
-void DetectionEngine::processWiFiQ(uint32_t budgetUs, uint8_t maxItems) {
-    const uint32_t started = micros();
-    uint8_t processed = 0;
+void DetectionEngine::processWiFiQ() {
     while (_wifiQTail != _wifiQHead) {
-        if (processed >= maxItems || (processed && (uint32_t)(micros() - started) >= budgetUs)) {
-            _wifiBudgetHits++;
-            break;
-        }
+        LogLock lock;   // per frame, so the host task is never kept waiting long
         WiFiQEntry e;
         {
             // copy out under volatile guard
@@ -3260,17 +2788,15 @@ void DetectionEngine::processWiFiQ(uint32_t budgetUs, uint8_t maxItems) {
             _wifiQTail = (_wifiQTail + 1) % WIFI_Q_CAP;
             interrupts();
         }
-        processed++;
         // Checked for every dequeued frame, regardless of what (if
         // anything) it ends up matching below -- a watched AP's own
         // MAC shows up here as addr2 (probe/data) or addr3/BSSID
         // (beacon), same offsets postWiFi() was already called with.
         checkWatchWifi(e.mac, e.rssi);
         checkHuntWifi(e.mac, e.rssi, e.channel);
-#if SQW_TRAIL_ENABLED
-        if (e.ssid[0] && !e.pwnagotchi && !e.remoteId && e.channel>=1 && e.channel<=13)
-            Places::noteBssid(e.mac,e.rssi,e.ssid,millis());
-#endif
+        // Every beacon tells the places tracker what networks are about (its
+        // SSID names the network; a pwnagotchi's or a drone's is not one).
+        if (e.ssid[0] && !e.pwnagotchi && !e.drone) Places::noteBssid(e.mac, e.rssi, e.ssid, millis());
         // Every captured frame feeds the spectrum-waterfall's channel
         // activity level, whether or not it ends up matching anything
         // below — this is meant to reflect real ambient RF traffic,
@@ -3298,53 +2824,51 @@ void DetectionEngine::processWiFiQ(uint32_t budgetUs, uint8_t maxItems) {
         // are the same DetectionType and very different claims.
         Confidence conf = Confidence::HIGH_CONF;
         bool matchedBySsid = false;
-        bool flockFirmwareProbe = false;
-        EvidenceKind evidence = EvidenceKind::UNKNOWN;
         // Ahead of everything, including the evil-twin check: a pwnagotchi
         // told us what it is, in its own words, along with how many
         // handshakes it has taken. No inference beats that, and its
         // throwaway SSID must not be fed to the AP tracker as if it were a
         // network somebody might be impersonating.
         bool evilTwin = false;
-        if (e.remoteId) {
-            t = DetectionType::DRONE;
-            conf = confidenceFor(t);
-            evidence = EvidenceKind::WIFI_REMOTEID;
-        } else if (e.pwnagotchi) {
+        EvidenceKind evidence = EvidenceKind::UNKNOWN;
+        // MY ALERTS: the owner's own patterns. After the evil-twin check, so
+        // the AP tracker still hears every named network, and ahead of the
+        // signature tables: somebody who typed "veh*" wants to hear about
+        // veh912 even when its router's prefix is also in the camera list.
+        int8_t mine = -1;
+        if (e.pwnagotchi) {
             t = DetectionType::HACKER;
             conf = Confidence::HIGH_CONF;
             evidence = EvidenceKind::WIFI_PWNAGOTCHI;
+        } else if (e.drone) {
+            // The same claim the Bluetooth form makes, in the same bytes.
+            t = DetectionType::DRONE;
+            conf = confidenceFor(t);
+            evidence = EvidenceKind::WIFI_REMOTEID;
         } else if ((evilTwin = (e.ssid[0] && noteApBeacon(e.mac, e.ssid, e.encrypted)))) {
             t = DetectionType::EVILTWIN;
             evidence = EvidenceKind::WIFI_EVILTWIN;
+        } else if (e.ssid[0] && (mine = MyAlerts::match(e.ssid)) >= 0) {
+            t = DetectionType::MINE;
+            conf = Confidence::HIGH_CONF;   // the owner said so, by name
+            evidence = EvidenceKind::WIFI_SSID;
         } else {
             // Check OUI first (per DESIGN.md §6.2 precedence); fall back
             // to the SSID prefix (e.g. an Axon/Flock unit in pairing
             // mode, broadcasting from a WiFi module OUI we don't
             // otherwise know) if the OUI itself didn't match anything.
             t = lookupOui(e.mac, &conf);
-            if (t != DetectionType::UNKNOWN) {
-                evidence = EvidenceKind::WIFI_OUI;
-                // The community Flock prefixes are intentionally LOW by
-                // themselves. An empty-SSID probe is the independent behavior
-                // Flock-You observed in the field, so the combination earns
-                // MED -- still below Flock Safety's own MA-L block.
-                if (e.flockWildcardProbe && t == DetectionType::FLOCK &&
-                    conf == Confidence::LOW_CONF) {
-                    conf = Confidence::MED_CONF;
-                }
-            }
-            // QCA9377 default MACs with 00:03:7F were extracted directly
-            // from Flock camera firmware. Qualcomm uses that prefix elsewhere,
-            // so never classify it by OUI alone: require the wildcard-probe
-            // behavior in the same captured frame.
-            if (t == DetectionType::UNKNOWN && e.flockWildcardProbe &&
-                isFlockFirmwareWifiPrefix(e.mac)) {
-                t = DetectionType::FLOCK;
+            // Flock (fork extra): Qualcomm's default prefix from the camera's
+            // firmware is any Qualcomm radio on its own, so it counts only
+            // with the camera's wildcard probe; and that probe lifts one of
+            // the weak community prefixes from LOW to MED.
+            if (t == DetectionType::FLOCK && isFlockFirmwareWifiPrefix(e.mac)) {
+                if (e.wildcardProbe) conf = Confidence::MED_CONF;
+                else                 t = DetectionType::UNKNOWN;
+            } else if (t == DetectionType::FLOCK && e.wildcardProbe && conf == Confidence::LOW_CONF) {
                 conf = Confidence::MED_CONF;
-                evidence = EvidenceKind::WIFI_OUI;
-                flockFirmwareProbe = true;
             }
+            if (t != DetectionType::UNKNOWN) evidence = EvidenceKind::WIFI_OUI;
             if (t == DetectionType::UNKNOWN && e.ssid[0]) {
                 t = lookupSsid(e.ssid);
                 matchedBySsid = (t != DetectionType::UNKNOWN);
@@ -3364,60 +2888,56 @@ void DetectionEngine::processWiFiQ(uint32_t budgetUs, uint8_t maxItems) {
         // merge branch — a device that went stale and comes back needs
         // active flipped back on and the counter bumped again, or it
         // silently stops being counted after its first sighting.
-        const int16_t foundSlot = findLogSlot(e.mac, t);
-        if (foundSlot >= 0) {
-            const uint8_t slot = (uint8_t)foundSlot;
-            bool reactivating = !_log[slot].active;
-            Bingo::note(t);
-            Dex::note(t, e.rssi);
-            Regulars::note(e.mac, t);
-            _log[slot].hits++;
-            const uint32_t nowMs = millis();
-            const uint8_t beforeRepeats = _log[slot].repeats;
-            if (_log[slot].repeats < 255) _log[slot].repeats++;
-            detectionRssiSample(_log[slot], e.rssi, nowMs);
-#if SQW_TRAIL_ENABLED
-            TrailHistory::note(_log[slot].mac,(uint8_t)_log[slot].type,nowMs);
-#endif
-            _log[slot].lastSeen = nowMs;
-            _log[slot].channel = e.channel;
-            // A field-prefix sighting may arrive before the camera's
-            // characteristic wildcard probe. Preserve the row, but let that
-            // later independent behavior upgrade the confidence from LOW to
-            // MEDIUM instead of freezing the first weaker classification.
-            if (t == DetectionType::FLOCK && e.flockWildcardProbe &&
-                _log[slot].conf == Confidence::LOW_CONF &&
-                conf >= Confidence::MED_CONF) {
-                _log[slot].conf = Confidence::MED_CONF;
+        bool merged = false;
+        for (uint8_t i = 0; i < _logCount; i++) {
+            uint8_t slot = (_logHead + LOG_CAP - 1 - i) % LOG_CAP;
+            if (memcmp(_log[slot].mac, e.mac, 6) == 0 &&
+                _log[slot].type == t) {
+                bool reactivating = !_log[slot].active;
+                Bingo::note(t);
+                Dex::note(t, e.rssi);
+                Regulars::note(e.mac, t);
+                _log[slot].hits++;
+                {
+                    const uint8_t nowAt = (uint8_t)(millis() >> 11);
+                    if (_log[slot].prevAt != nowAt) {
+                        _log[slot].prevRssi = _log[slot].rssi;
+                        _log[slot].prevAt   = nowAt;
+                    }
+                }
+                _log[slot].rssi = e.rssi;
+                _log[slot].lastSeen = millis();
+                _log[slot].channel = e.channel;
+                noteRepeat(_log[slot], reactivating);
+                if (_log[slot].evidence == EvidenceKind::UNKNOWN) _log[slot].evidence = evidence;
+                // The wildcard probe can come after the first sighting: let it
+                // lift the row then too.
+                if (t == DetectionType::FLOCK && _log[slot].conf == Confidence::LOW_CONF && conf == Confidence::MED_CONF)
+                    _log[slot].conf = Confidence::MED_CONF;
+                Trail::noteSighting(_log[slot], e.rssi, millis());
+                if (reactivating) {
+                    _log[slot].active = true;
+                    _log[slot].restored = 0;
+                    _log[slot].firstSeen = millis();
+                    _typeCounts[(uint8_t)t]++;
+                    _latest = &_log[slot];
+                    _latestNew = false;            // came back; not new to the log
+                    _latestSeq = _latestSeq + 1;
+                    queueBlackBox(_log[slot], true);
+                }
+                merged = true;
+                break;
             }
-            if (_log[slot].evidence == EvidenceKind::UNKNOWN)
-                _log[slot].evidence = evidence;
-            const uint8_t need = Settings::alertMinRepeats(t);
-            if (!reactivating && beforeRepeats < need && _log[slot].repeats >= need) {
-                publishAlertOpportunity(&_log[slot], nowMs);
-            }
-            if (reactivating) {
-                _log[slot].active = true;
-                _log[slot].restored = 0;
-                _log[slot].firstSeen = nowMs;
-                _log[slot].repeats = 1;
-                detectionRssiInit(_log[slot], e.rssi, nowMs);
-                _typeCounts[(uint8_t)t]++;
-                publishAlertOpportunity(&_log[slot], nowMs);
-                queueBlackBox(_log[slot], true);
-            }
-            continue;
         }
+        if (merged) continue;
         Detection d;
         memset(&d, 0, sizeof(d));
         memcpy(d.mac, e.mac, 6);
-        const uint32_t nowMs = millis();
-        detectionRssiInit(d, e.rssi, nowMs);
+        d.rssi    = e.rssi;
         d.channel = e.channel;
         d.type    = t;
         d.conf    = (t == DetectionType::EVILTWIN) ? confidenceFor(t) : conf;
         d.evidence = evidence;
-        d.repeats = 1;
         // Vendor label: from the SSID-prefix table if that's what
         // matched, otherwise from the OUI table. An evil twin gets
         // neither -- what matters is which network is being
@@ -3425,69 +2945,92 @@ void DetectionEngine::processWiFiQ(uint32_t budgetUs, uint8_t maxItems) {
         if (t == DetectionType::EVILTWIN) {
             d.vendor = "EvilTwin";
             strncpy(d.name, e.ssid, sizeof(d.name) - 1);
-        } else if (e.remoteId) {
-            d.vendor = "DroneID";
-            if (e.ssid[0]) {
-                strncpy(d.name, e.ssid, sizeof(d.name) - 1);
-                d.name[sizeof(d.name) - 1] = 0;
-            }
         } else if (e.pwnagotchi) {
             d.vendor = "Pwnagotchi";
             strncpy(d.name, e.ssid, sizeof(d.name) - 1);
-        } else if (flockFirmwareProbe) {
-            d.vendor = "Flock-QCA";
+        } else if (e.drone) {
+            d.vendor = "DroneID";
+            strncpy(d.name, e.ssid, sizeof(d.name) - 1);   // its serial, when the pack had one
+        } else if (mine >= 0) {
+            // The owner's label (or their pattern) on the plate, and the
+            // network's own name under it: "CITY PD" over "veh912".
+            d.vendor = MyAlerts::tag((uint8_t)mine);
+            strncpy(d.name, e.ssid, sizeof(d.name) - 1);
         } else if (matchedBySsid) {
             const char* name = ssidVendorName(e.ssid);
             if (name) d.vendor = name;
-            // The SSID itself is the concrete evidence on this path. Keep it
-            // in the row's existing fixed name field so MORE INFO/LOG can say
-            // what actually matched without allocating or enlarging Detection.
-            strncpy(d.name, e.ssid, sizeof(d.name) - 1);
-            d.name[sizeof(d.name) - 1] = 0;
+        } else if (const OuiMamEntry* mam = lookupOuiMam(e.mac)) {
+            d.vendor = mam->name;
         } else {
-            const char* vendor = ouiVendorName(e.mac);
-            if (vendor) d.vendor = vendor;
+            for (uint16_t k = 0; k < kOuiCount; k++) {
+                if (e.mac[0] == kOuiTable[k].b[0] &&
+                    e.mac[1] == kOuiTable[k].b[1] &&
+                    e.mac[2] == kOuiTable[k].b[2]) {
+                    d.vendor = kOuiTable[k].name;
+                    break;
+                }
+            }
         }
-        d.firstSeen = d.lastSeen = nowMs;
+        d.firstSeen = d.lastSeen = millis();
         d.hits   = 1;
         d.active = true;
         pushLog(d);
     }
-    const uint32_t spent = micros() - started;
-    if (processed) {
-        _wifiDrainAvgUs = _wifiDrainAvgUs ? _wifiDrainAvgUs + ((int32_t)spent - (int32_t)_wifiDrainAvgUs) / 8 : spent;
-        if (spent > _wifiDrainMaxUs) _wifiDrainMaxUs = spent;
+}
+
+// ALERT RULES' MIN REPEATS: a row that has just come back starts at one
+// sighting; any other sighting counts, and the one that reaches the type's
+// minimum publishes the row as though it had just arrived, so the alert path
+// looks at it again. (Arrivals already publish; they are held by the gate
+// in main.cpp until the count is reached.)
+void DetectionEngine::noteRepeat(Detection& row, bool reactivating) {
+    if (reactivating) { row.repeats = 1; return; }
+    const uint8_t before = row.repeats;
+    if (row.repeats < 255) row.repeats++;
+    const uint8_t need = Settings::alertMinRepeats(row.type);
+    if (need > 1 && before < need && row.repeats >= need) {
+        _latest = &row;
+        _latestNew = false;
+        _latestRepeatMs = millis();
+        _latestSeq = _latestSeq + 1;
     }
 }
 
 void DetectionEngine::pushLog(const Detection& d) {
-    const uint8_t slot = _logHead;
-    if (_logCount == LOG_CAP) unindexLogSlot(slot);
-    _log[slot] = d;
-#if SQW_TRAIL_ENABLED
-    if (!d.restored) TrailHistory::note(d.mac,(uint8_t)d.type,millis());
-#endif
-    if (_log[slot].repeats == 0) _log[slot].repeats = 1;
-    if (_log[slot].rssiHistCount == 0)
-        detectionRssiInit(_log[slot], d.rssi, millis());
-    indexLogSlot(slot);
+    LogLock lock;
+    _log[_logHead] = d;
+    _log[_logHead].repeats = 1;
+    _log[_logHead].prevRssi = d.rssi;                 // no trend on a first sight
+    _log[_logHead].prevAt   = (uint8_t)(millis() >> 11);
+    Trail::noteSighting(_log[_logHead], d.rssi, millis());
+    if (d.owner) _log[_logHead].ownerMin = (uint16_t)(millis() / 60000u);
     _logHead = (_logHead + 1) % LOG_CAP;
     if (_logCount < LOG_CAP) _logCount++;
-    publishAlertOpportunity(&_log[slot], millis());
-    const uint8_t typeIx = (uint8_t)d.type;
-    if (typeIx < (uint8_t)DetectionType::COUNT) _typeCounts[typeIx]++;
-    // channel 0 is BLE in the live detector. Count only brand-new eligible
-    // tracker identities; pushLog is not reached by ordinary repeats or
-    // reactivations, which is exactly what the burst detector needs.
-    if (d.channel == 0 && SpamWatch::eligible(d.type) &&
-        typeIx < SpamWatch::TYPES && _newBleThisMinute[typeIx] != 0xFFFFu) {
-        _newBleThisMinute[typeIx]++;
-    }
+    _latest = &_log[(_logHead + LOG_CAP - 1) % LOG_CAP];
+    _latestNew = true;      // the one place a row the log never held is made
+    _latestSeq = _latestSeq + 1;
+    _typeCounts[(uint8_t)d.type]++;
+    if (d.channel == 0 && (uint8_t)d.type < SpamWatch::TYPES) _newBle[(uint8_t)d.type]++;
+#if SQW_WIFI_5G
+    // A new row from 5 GHz, on the console: the one catch no other board can
+    // make, and otherwise only visible as a channel number on the SD card.
+    // WiFi rows come from loop() (processWiFiQ), never the Bluetooth task.
+    if (d.channel > 14)
+        Serial.printf("[5g] new %s %02x:%02x:%02x:%02x:%02x:%02x on ch %u, %d dBm\n", detectionTypeName(d.type),
+                      d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5], (unsigned)d.channel, (int)d.rssi);
+#endif
+#if SQW_WIFI_HOSTED
+    // Every new row, on the console: this board's rows all come from loop()
+    // (the C6's frames are parsed there), never from a radio task, so the
+    // print costs nothing that matters. The bench matches shots to catches
+    // by these lines.
+    Serial.printf("[det] new %s %02x:%02x:%02x:%02x:%02x:%02x on ch %u, %d dBm\n", detectionTypeName(d.type),
+                  d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5], (unsigned)d.channel, (int)d.rssi);
+#endif
     _lifetimeTotal++;
-    if (typeIx < (uint8_t)DetectionType::COUNT) {
-        _lifetimeByType[typeIx]++;
-        // Repeat adverts update the existing row; only pushLog counts.
-        if (_bootByType[typeIx] != 0xffffffffu) ++_bootByType[typeIx];
+    if ((uint8_t)d.type < (uint8_t)DetectionType::COUNT) {
+        _lifetimeByType[(uint8_t)d.type]++;
+        if (_bootByType[(uint8_t)d.type] != 0xFFFF) _bootByType[(uint8_t)d.type]++;
     }
     // Counted here, on the Bluetooth host task, and written to flash from
     // loop() (see saveLifetime). A flash write stalls both cores for a
@@ -3499,6 +3042,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     Dex::note(d.type, d.rssi);
     const uint8_t next = (uint8_t)((_sdQHead + 1) % SD_Q_CAP);
     if (next != _sdQTail) { _sdQ[_sdQHead] = d; _sdQHead = next; }
+    else _sd.noteDropped();
     queueBlackBox(d, false);
 }
 
@@ -3537,8 +3081,17 @@ void DetectionEngine::drainBlackBox(uint32_t now) {
     // every four. The ring only holds eighteen hundred sightings, so nothing
     // real is lost by capping it -- and a crowded festival stops wearing the
     // flash out at a hundred times the rate an ordinary day does.
+#if defined(CROWPANEL7)
+    // Sparser still on the CrowPanel, for the reason in saveLifetime(): each
+    // record is a flash write and a visible step. Two in a burst, then one
+    // every thirty seconds; the queue holds the rest and the ring keeps the
+    // same eighteen hundred sightings either way.
+    static const uint8_t  BURST = 2;
+    static const uint32_t EVERY = 30000;
+#else
     static const uint8_t  BURST = 6;
     static const uint32_t EVERY = 3000;
+#endif
     static uint8_t  tokens = BURST;
     static uint32_t filled = 0;
     if (!filled) filled = now;
@@ -3546,104 +3099,19 @@ void DetectionEngine::drainBlackBox(uint32_t now) {
     if (now - filled > EVERY) filled = now;      // long gap: start the clock here
     if (!tokens) return;
     tokens--;
-    const int16_t foundSlot = findLogSlot(q.mac, q.type);
-    if (foundSlot >= 0) {
-        BlackBox::noteDetection(_log[(uint8_t)foundSlot], q.again);
-        return;
+    for (uint8_t i = 0; i < _logCount; i++) {
+        const Detection& d = _log[(_logHead + LOG_CAP - 1 - i) % LOG_CAP];
+        if (d.type == q.type && memcmp(d.mac, q.mac, 6) == 0) {
+            BlackBox::noteDetection(d, q.again);
+            return;
+        }
     }
-    // Gone from the 64-row live log already. Nothing left to say about it.
+    // Gone from the log already -- two hundred newer devices in a second and
+    // a half. Nothing left to say about it.
 }
 
 // LOG on the console. Here rather than in clock.cpp because the ring is the
 // engine's, and g_engine is the only handle on the live one.
-#if defined(FREENOVE35_N)
-// Native HWCDC uses a 2048-byte TX ring and zero timeout. Snapshot complete
-// lines from the real ring on the loop task, then send only when space exists.
-// No internal-heap fallback, no radio callback, no flush, no waiting for host.
-namespace {
-constexpr size_t LOG_LINE_BYTES = 96;
-constexpr uint8_t LOG_LINES = 66; // 64 live rows plus the two protocol lines
-char (*s_logLines)[LOG_LINE_BYTES] = nullptr;
-uint8_t s_logLine = 0, s_logCount = 0;
-size_t s_logOffset = 0;
-uint32_t s_logProgress = 0;
-bool s_logAgain = false;
-void resetLogTx() {
-    if (s_logLines) heap_caps_free(s_logLines);
-    s_logLines = nullptr;
-    s_logLine = s_logCount = 0;
-    s_logOffset = 0;
-    s_logAgain = false;
-}
-}
-void logDump() {
-    if (s_logLines) { s_logAgain = true; return; }
-    s_logLines = static_cast<char (*)[LOG_LINE_BYTES]>(
-        heap_caps_malloc(LOG_LINES * LOG_LINE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!s_logLines) { Serial.println("[log] insufficient PSRAM"); return; }
-    s_logLine = 0;
-    s_logOffset = 0;
-    s_logProgress = millis();
-    if (!g_engine) {
-        snprintf(s_logLines[0], LOG_LINE_BYTES, "[log] no engine\r\n");
-        s_logCount = 1;
-        return;
-    }
-    const uint8_t n = g_engine->logCount();
-    snprintf(s_logLines[0], LOG_LINE_BYTES, "[log] %u rows, newest first\n", (unsigned)n);
-    snprintf(s_logLines[1], LOG_LINE_BYTES, "row,type,mac,rssi,hits,state,when\r\n");
-    s_logCount = 2;
-    for (uint8_t i = 0; i < n && s_logCount < LOG_LINES; ++i) {
-        const Detection* d = g_engine->logAt(i);
-        if (!d) break;
-        char when[16];
-        if (d->restored) Clock::formatEpochStamp(d->firstSeen, when, sizeof when);
-        else             Clock::formatStamp(d->firstSeen, when, sizeof when);
-        const int len = snprintf(s_logLines[s_logCount], LOG_LINE_BYTES,
-                      "%u,%s,%02x:%02x:%02x:%02x:%02x:%02x,%d,%u,%s,%s\n",
-                      (unsigned)i, detectionTypeName(d->type),
-                      d->mac[0], d->mac[1], d->mac[2], d->mac[3], d->mac[4], d->mac[5],
-                      (int)d->rssi, (unsigned)d->hits,
-                      d->restored ? "KEPT" : (d->active ? "here" : "gone"), when);
-        if (len < 0 || len >= (int)LOG_LINE_BYTES) {
-            resetLogTx();
-            Serial.println("[log] row formatting failed");
-            return;
-        }
-        ++s_logCount;
-    }
-    // Advertise the actual snapshot count, not a changing live ring count.
-    snprintf(s_logLines[0], LOG_LINE_BYTES, "[log] %u rows, newest first\n", (unsigned)(s_logCount - 2));
-}
-void logDumpTick(bool locked) {
-    if (!s_logLines) return;
-    if (locked || (uint32_t)(millis() - s_logProgress) >= 10000u) {
-        resetLogTx();
-        return;
-    }
-    // Drain up to 16 rows per loop to reduce observation-window latency.
-    // Bounded work per loop. Never start a line unless the complete remaining
-    // bytes fit; a rare short write advances only by the reported byte count.
-    for (uint8_t budget = 0; budget < 16 && s_logLine < s_logCount; ++budget) {
-        const char* line = s_logLines[s_logLine];
-        const size_t remaining = strlen(line) - s_logOffset;
-        const int room = Serial.availableForWrite();
-        if (room < (int)remaining) break;
-        const size_t sent = Serial.write(reinterpret_cast<const uint8_t*>(line + s_logOffset), remaining);
-        if (!sent) break;
-        s_logOffset += sent;
-        s_logProgress = millis();
-        if (s_logOffset < strlen(line)) break;
-        s_logOffset = 0;
-        ++s_logLine;
-    }
-    if (s_logLine == s_logCount) {
-        const bool again = s_logAgain;
-        resetLogTx();
-        if (again) logDump();
-    }
-}
-#else
 void logDump() {
     if (!g_engine) { Serial.println("[log] no engine"); return; }
     const uint8_t n = g_engine->logCount();
@@ -3664,43 +3132,51 @@ void logDump() {
 }
 
 
-#endif
-
-// The lifetime tally, to flash: at most once every five seconds while it
-// has changed. Five seconds of counting is what a power cut can lose.
+// The lifetime tally, to flash: at most once a minute while it has changed,
+// and straight away when an update or a switch is about to restart the board.
+// A minute of counting is what a power cut can lose.
 void DetectionEngine::saveLifetime(uint32_t now) {
-    if (!_lifetimeDirty || now - _lifetimeSavedMs < 5000) return;
+    // Once a minute on every board, not every five seconds as it used to be
+    // everywhere but the CrowPanel. In a busy room the five-second save
+    // filled an NVS page every couple of minutes, and each page erase stalls
+    // both cores with the flash cache off. On the CrowPanel the same stall
+    // steps the picture sideways (the RGB panel's DMA reads its framebuffer
+    // through that cache; measured 2026-09-23), which is where the minute
+    // came from.
+    static const uint32_t LIFETIME_EVERY_MS = 60000;
+    if (!_lifetimeDirty) return;
+    if (now - _lifetimeSavedMs < LIFETIME_EVERY_MS && !OtaCore::restartPending()) return;
     _lifetimeDirty   = false;
     _lifetimeSavedMs = now;
     _prefs.putUInt("total", _lifetimeTotal);
     saveLifetimeByType();
 }
 
+static_assert((uint8_t)DetectionType::COUNT <= SpamWatch::TYPES, "SpamWatch is sized for 32 types");
+
 void DetectionEngine::expireStale() {
+    LogLock lock;
     uint32_t now = millis();
     for (uint8_t i = 0; i < _logCount; i++) {
         uint8_t slot = (_logHead + LOG_CAP - 1 - i) % LOG_CAP;
         // Signed: lastSeen is written from the radio tasks and can land a
         // moment after `now` was read.
-        if (_log[slot].active && (int32_t)(now - _log[slot].lastSeen) > (int32_t)STALE_MS) {
-            Detection& gone = _log[slot];
-            gone.active = false;
-
-            // One short BLE visit from an eligible tracker identity is weak
-            // evidence; enough different identities in a short span becomes
-            // a flood. hits, not repeats, is the distinct-visit counter in
-            // this fork, so a real address that disappears and later returns
-            // stops contributing as a throw-away identity.
-            if (gone.channel == 0 &&
-                _spam.noteVanish(gone.type,
-                                 (uint32_t)(gone.lastSeen - gone.firstSeen),
-                                 gone.hits, now)) {
-                Serial.printf("[spam] %s flood: short-lived tracker identities piling up\n",
-                              detectionTypeName(gone.type));
+        // A LoRaWAN operator's devices speak minutes apart, not seconds: on
+        // the Bluetooth clock its row would leave the counters between every
+        // two frames.
+        const uint32_t limit = _log[slot].type == DetectionType::LORAWAN ? LORA_STALE_MS : STALE_MS;
+        if (_log[slot].active && (int32_t)(now - _log[slot].lastSeen) > (int32_t)limit) {
+            _log[slot].active = false;
+            // A Bluetooth address heard for a burst and never again is what a
+            // fake tag looks like; enough of one type and the type goes quiet.
+            {
+                const Detection& g = _log[slot];
+                if (g.channel == 0 && _spam.noteVanish((uint8_t)g.type, g.lastSeen - g.firstSeen, g.hits, now))
+                    Serial.printf("[spam] %s flood: short-lived addresses piling up; one alert, then quiet\n",
+                                  detectionTypeName(g.type));
             }
-
-            if (_typeCounts[(uint8_t)gone.type] > 0) {
-                _typeCounts[(uint8_t)gone.type]--;
+            if (_typeCounts[(uint8_t)_log[slot].type] > 0) {
+                _typeCounts[(uint8_t)_log[slot].type]--;
             }
         }
     }
@@ -3711,27 +3187,6 @@ const Detection* DetectionEngine::logAt(uint8_t idx) const {
     uint8_t slot = (_logHead + LOG_CAP - 1 - idx) % LOG_CAP;
     return &_log[slot];
 }
-
-const Detection* DetectionEngine::findDetection(const uint8_t* mac, DetectionType type) const {
-    if (!mac) return nullptr;
-    const int16_t slot = findLogSlot(mac, type);
-    return slot >= 0 ? &_log[(uint8_t)slot] : nullptr;
-}
-
-bool DetectionEngine::alertCooldownReady(const uint8_t* mac, DetectionType type,
-                                             uint16_t cooldownSec, uint32_t now) const {
-    if (!cooldownSec) return true;
-    const int16_t slot = findLogSlot(mac, type);
-    if (slot < 0) return true;
-    const uint32_t last = _log[(uint8_t)slot].lastAlertMs;
-    return !last || (uint32_t)(now - last) >= (uint32_t)cooldownSec * 1000u;
-}
-
-void DetectionEngine::noteAlertRaised(const uint8_t* mac, DetectionType type, uint32_t now) {
-    const int16_t slot = findLogSlot(mac, type);
-    if (slot >= 0) _log[(uint8_t)slot].lastAlertMs = now;
-}
-
 
 // Module-level helpers used by main / UI
 static char g_macBuf[20];

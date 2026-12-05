@@ -1,2 +1,2 @@
-FREENOVE35-R16.0-LOG-DRAIN
-Increase bounded LOG drain from 4 to 16 lines per loop, retain zero timeout and actual snapshot records, preserve R15.0.1 classification guard and upstream device information updates. Full CI and LAB requested. Physical observation-window validation pending.
+V151-TRIAL-17
+Freenove 2.8" (FNK0104) now the 40 MHz build only: at 80 MHz its screen tore and touch went astray. Otherwise as TRIAL-16.

@@ -126,9 +126,9 @@ void noteBssid(const uint8_t* bssid, int8_t rssi, const char* ssid, uint32_t now
 
 static uint16_t metres(int32_t la1_7, int32_t lo1_7, int32_t la2_7, int32_t lo2_7) {
     const double R = 6371000.0, k = 3.14159265358979 / 180.0 / 1e7;
-    const double la1 = la1_7 * k, la2 = la2_7 * k, dl = ((double)lo2_7 - (double)lo1_7) * k, dp = la2 - la1;
+    const double la1 = la1_7 * k, la2 = la2_7 * k, dl = (lo2_7 - lo1_7) * k, dp = la2 - la1;
     const double h = sin(dp / 2) * sin(dp / 2) + cos(la1) * cos(la2) * sin(dl / 2) * sin(dl / 2);
-    double m = 2.0 * R * asin(sqrt(h < 0.0 ? 0.0 : h > 1.0 ? 1.0 : h));
+    double m = 2.0 * R * asin(sqrt(h));
     if (m > 65000.0) m = 65000.0;
     return (uint16_t)m;
 }
@@ -166,7 +166,6 @@ void tick(uint32_t nowMs) {
 }
 
 uint8_t current() { const Place* p = cur(); return p ? p->id : 0; }
-bool exists(uint8_t id) { return id && find(id); }
 uint32_t startMs(uint8_t id) { const Place* p = find(id); return p ? p->startMs : 0; }
 bool isHome(uint8_t id) { const Place* p = find(id); return p && p->home; }
 bool hasPos(uint8_t id) { const Place* p = find(id); return p && p->hasPos; }

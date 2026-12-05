@@ -8,11 +8,46 @@
 // The 2.8" CYD's LED, and the RL Phantom's: same Sunton family, same three
 // pins, and nothing else on the Phantom's build uses 4, 16 or 17. The AWOK
 // and the 3.5" are unverified and get nothing -- see the header for why that
-// is a rule and not a shortcut.
-#if defined(FREENOVE_S3)
-#define STATUS_LIGHT_HW 2
-#elif defined(ESP32) && !defined(CYD35) && !defined(AWOK) && !defined(TWATCH_S3) && !defined(FREENOVE35_N)
+// is a rule and not a shortcut. Nor does the watch, which has no light.
+//
+// The Freenove S3 2.8" has one, but not three pins: a WS2812 on GPIO42, from
+// its schematic (and its 16 and 17 are the touch controller's SDA and
+// interrupt -- PWM on them would be dead touch). STATUS_LIGHT_HW 2 is that
+// kind: the same rules and levels, handed to the core's neopixelWrite().
+//
+// The CrowPanel 7 gets nothing either: its 4, 16 and 17 are the card slot's
+// data line, the touch clock and a panel data line (crowpanel7_board.h).
+//
+// The NM-CYD-C5 has one too, and like the Freenove S3 it is a single WS2812 --
+// on GPIO27, from RockBase's pins_arduino.h (PIN_RGB_LED 27, WS2812, GRB).
+// It has to be excluded from the three-pin branch explicitly: the C5 defines
+// ESP32 like every other board in the family, so without this it would fall
+// into HW 1 and drive 5 kHz PWM onto 4, 16 and 17 -- pins that on this board
+// are the GPS UART's RX, and two of the exposed I2C/IR lines. The same class
+// of mistake as the backlight pins in main.cpp, and silent in the same way:
+// the light would simply never come on, which reads as "this board has no
+// status LED" rather than as a bug.
+//
+// The Waveshare ESP32-C5-Touch-LCD-2.8 has no LED at all, and its GPIO27 is
+// the codec's I2S data in: it gets nothing.
+#if defined(ESP32) && !defined(CYD35) && !defined(AWOK) && !defined(SQW_S3) && !defined(CROWPANEL7) && !defined(NM_CYD_C5) && !defined(TAB5)
 #define STATUS_LIGHT_HW 1
+#elif defined(WAVESHARE_C5)
+#define STATUS_LIGHT_HW 0
+#elif defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MEOWKIT) || (defined(NM_CYD_C5) && !defined(MARAUDER_V8) && !defined(WS_C5_35))
+#define STATUS_LIGHT_HW 2
+// Not the Waveshare C5 3.5": its GPIO27 is the I2C SDA line (touch, expander,
+// codec, RTC, PMU, IMU all sit on it), NOT a WS2812. A neopixel write there
+// would fight every I2C device, so this board has no status light (HW 0).
+// Not the Marauder V8: Marauder's own build leaves its WS2812 off
+// (HAS_NEOPIXEL_LED commented out) and 27 is a strapping pin on the C5, so it
+// is not driven on a guess.
+#elif defined(MARAUDER_V8)
+// STATUS_LIGHT_HW 3: one single-colour LED, lit high -- the V8's activity LED
+// on GPIO28 (Marauder: ACT_LED_PIN 28, LOW at boot, HIGH while it scans).
+// The colour rules still decide when and how strongly; the LED shows the
+// strongest of the three channels.
+#define STATUS_LIGHT_HW 3
 #else
 #define STATUS_LIGHT_HW 0
 #endif
@@ -20,15 +55,28 @@
 namespace StatusLight {
 
 #if defined(FREENOVE32)
-// Freenove schematic: common-anode RGB LED on 22/16/17. GPIO4 is the
-// audio-amplifier enable and must not be modulated as the red channel.
+// The Freenove 3.2": its schematic puts the RGB LED on 22, 16 and 17 (common
+// anode, lit low, like the Sunton's) and GPIO4 on the audio amplifier's
+// enable. Red on 4 would have switched the amp with every breath of the light.
+// Pins from PR #7 (DevOpsDAdams), checked against Freenove's schematic.
 static const int     PIN_R = 22, PIN_G = 16, PIN_B = 17;
 #else
 static const int     PIN_R = 4, PIN_G = 16, PIN_B = 17;
 #endif
 static const uint8_t CH_R  = 3, CH_G  = 4,  CH_B  = 5;
+#if STATUS_LIGHT_HW == 3
+static const uint8_t PIN_ACT = 28;
+#endif
 #if STATUS_LIGHT_HW == 2
+#if defined(NM_CYD_C5)
+static const uint8_t PIN_WS2812 = 27;
+#elif defined(FREENOVE_S3_35)
+static const uint8_t PIN_WS2812 = 40;   // the 3.5", per Freenove's LED sketch
+#elif defined(MEOWKIT)
+static const uint8_t PIN_WS2812 = 38;   // the MeowKit's one WS2812
+#else
 static const uint8_t PIN_WS2812 = 42;
+#endif
 #endif
 
 static const uint32_t TICK_MS        = 20;
@@ -39,9 +87,11 @@ static const uint32_t BREATHE_MS     = 6000;
 static const uint32_t MSG_PERIOD_MS  = 3000;
 static const uint32_t VISIT_MS       = 300;
 
-// Seven BRIGHTNESS steps, as a duty cap out of 4095. The bottom two
-// are intentionally very dim for dark rooms; old levels map to new 3..7 so
-// existing saved brightness does not visibly jump after migration.
+// The seven BRIGHTNESS steps, as a duty cap out of 4095. Perceptual, not
+// linear: the LED is far brighter than a status light needs to be, and 4 of
+// 7 is a bedside glow, not a flashlight. The bottom two were added for a
+// dark bedroom, where even the old lowest step lit the ceiling; at 1 a solid
+// idle is 4 counts in 4095, and a breathe there steps rather than glides.
 //
 // Twelve-bit PWM, not eight. At eight bits a purple at brightness 2 came out
 // as (0, 0, 1): the red and green rounded to nothing and only the blue was
@@ -97,7 +147,13 @@ static uint16_t s_outR = PWM_MAX, s_outG = PWM_MAX, s_outB = PWM_MAX;   // last 
 bool available() { return STATUS_LIGHT_HW != 0; }
 
 #if STATUS_LIGHT_HW == 2
+// Last 8-bit colour sent; 0xFFFF forces the first write through.
 static uint16_t s_pixR = 0xFFFF, s_pixG = 0xFFFF, s_pixB = 0xFFFF;
+// 12-bit duty to the WS2812's 8 bits, rounded -- but never to 0 from a lit
+// channel. At the default cap the idle breathe spans 1..8 on blue and 0..4
+// on red: rounding the small channels away turned purple into blue at the
+// bottom of every breath, and the steps read as a slow flicker (seen on the
+// first board). A lit channel keeps at least one count, so the hue holds.
 static inline uint8_t to8(uint16_t v) {
     const uint32_t q = ((uint32_t)v * 255 + PWM_MAX / 2) / PWM_MAX;
     return (uint8_t)(v && !q ? 1 : q);
@@ -106,10 +162,15 @@ static inline uint8_t to8(uint16_t v) {
 
 static void write(uint16_t r, uint16_t g, uint16_t b) {
 #if STATUS_LIGHT_HW == 2
+    // One pixel over RMT (initialised on the first call). Same rule as the
+    // PWM path: only when the colour actually changes.
     const uint8_t pr = to8(r), pg = to8(g), pb = to8(b);
     if (pr == s_pixR && pg == s_pixG && pb == s_pixB) return;
     neopixelWrite(PIN_WS2812, pr, pg, pb);
     s_pixR = pr; s_pixG = pg; s_pixB = pb;
+#elif STATUS_LIGHT_HW == 3
+    const uint16_t v = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    if (v != s_outR) { ledcWrite(PIN_ACT, v); s_outR = v; }
 #elif STATUS_LIGHT_HW
     // Common anode: full duty is off. Only touch the peripheral when a value
     // actually changes, which during a steady alert is never.
@@ -124,6 +185,10 @@ static void write(uint16_t r, uint16_t g, uint16_t b) {
 
 void begin() {
 #if STATUS_LIGHT_HW == 2
+    write(0, 0, 0);
+#elif STATUS_LIGHT_HW == 3
+    ledcAttach(PIN_ACT, 5000, PWM_BITS);
+    s_outR = 0xFFFF;   // force the first write through
     write(0, 0, 0);
 #elif STATUS_LIGHT_HW
     ledcSetup(CH_R, 5000, PWM_BITS); ledcAttachPin(PIN_R, CH_R);
@@ -295,7 +360,14 @@ void tick(uint32_t now, const Context& cIn) {
     // the small channels of a dim colour survive.
     uint8_t bi = Settings::lightBrightness();
     if (bi < 1) bi = 1; else if (bi > 7) bi = 7;
+#if STATUS_LIGHT_HW == 2
+    // Twice the PWM LED's caps: eight bits leave the low ones only a handful
+    // of steps to breathe through. Still a glow at the default (about 16 of
+    // 255 at the peak), and the top rung stays at full.
+    uint32_t cap = CAP[bi - 1] * 2; if (cap > PWM_MAX) cap = PWM_MAX;
+#else
     const uint32_t cap = CAP[bi - 1];
+#endif
     auto chan = [&](uint8_t c) -> uint16_t {
         uint32_t v = (uint32_t)c * w.level / 255;      // 0..255
         v = (v * v) / 255;                              // gamma

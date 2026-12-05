@@ -14,16 +14,11 @@
 //         Liteon, Murata, Realtek, Telink), or a block that is not in the
 //         IEEE registry at all.
 //
-// LOW rows are retained only when there is a current source for the specific
-// prefix. A generic module vendor is weak evidence even when the product
-// really uses that module; stale guesses are removed rather than inherited
-// forever. Saying that distinction out loud is the difference between a
-// detector and a rumour.
+// The LOW rows are not mistakes and are not being deleted: Flock really
+// does build on ESP32, so the prefix really is evidence. It is just
+// evidence shared with every dev board on earth, and saying so is the
+// difference between a detector and a rumour.
 struct OuiEntry   { uint8_t  b[3];     const char* name; DetectionType type; Confidence conf; };
-// IEEE MA-M allocations are 28 bits. They cannot be safely represented as
-// ordinary 24-bit OUIs because up to sixteen unrelated registrants share the
-// same first three bytes. nibble is the HIGH nibble of MAC byte 3.
-struct OuiMamEntry { uint8_t b[3]; uint8_t nibble; const char* name; DetectionType type; Confidence conf; };
 struct UuidEntry  { uint16_t uuid;     const char* name; DetectionType type; };
 struct NameEntry  { const char* name;  DetectionType type; };
 struct SsidEntry  { const char* prefix; const char* name; DetectionType type; };
@@ -31,8 +26,11 @@ struct MfgIdEntry { uint16_t mfgId;    const char* name; DetectionType type; };
 
 extern const OuiEntry    kOuiTable[];
 extern const uint16_t    kOuiCount;
+// A 28-bit (MA-M) prefix: three bytes and the high nibble of the fourth.
+struct OuiMamEntry { uint8_t b[3]; uint8_t nibble; const char* name; DetectionType type; Confidence conf; };
 extern const OuiMamEntry kOuiMamTable[];
 extern const uint16_t    kOuiMamCount;
+const OuiMamEntry* lookupOuiMam(const uint8_t* mac);
 extern const UuidEntry   kUuidTable[];
 extern const uint16_t    kUuidCount;
 extern const NameEntry   kBtClassicNames[];
@@ -42,23 +40,49 @@ extern const uint16_t    kSsidCount;
 extern const MfgIdEntry  kMfgIdTable[];
 extern const uint16_t    kMfgIdCount;
 
+// OUIs that USED to classify as AXON and were retired: the Cradlepoint and
+// Sierra Wireless AirLink fleet routers (v1.51.1, issue #167; see the note in
+// signatures.cpp). They are not in any lookup table any more, but sightings
+// saved to the black box before the change still say AXON. BlackBox reads
+// those back as UNKNOWN (see forEachDetection). Packed as 0xAABBCC.
+inline bool retiredFleetOui(const uint8_t* mac) {
+    static const uint32_t kRetired[] = {
+        0x003044, 0x00E01C,                                  // Cradlepoint
+        0x00A0D5, 0x28A331, 0x50139D, 0x64CE6E, 0x84DB2F, 0xCC934A,  // AirLink
+    };
+    const uint32_t oui = ((uint32_t)mac[0] << 16) | ((uint32_t)mac[1] << 8) | mac[2];
+    for (uint32_t r : kRetired) if (r == oui) return true;
+    return false;
+}
+
 // First-match-wins lookups. Precedence per DESIGN.md §6.2.
 // Yields the matched entry's own confidence through `conf` when given one.
 // Callers that do not care keep the old one-argument form.
 DetectionType lookupOui(const uint8_t* mac, Confidence* conf = nullptr);
-const char* ouiVendorName(const uint8_t* mac);
 DetectionType lookupUuid(uint16_t uuid16);
 DetectionType lookupBtName(const char* name);
-// True only for the exact 10-digit serial form used by Penguin/Flock packs.
+// Exactly ten digits and nothing else: a Penguin battery pack's serial.
 bool isBareSerialName(const char* name);
-DetectionType lookupSsid(const char* ssid);   // case-insensitive prefix
+// "FS-" plus a hex serial: a Flock accessory's BLE name.
+bool isFlockFsName(const char* name);
+// Axon's body-cam tag, "BWCDEVICE", in either byte order, anywhere in a raw
+// advertisement.
+bool isAxonBwcPayload(const uint8_t* payload, uint8_t len);
+// Google Find Hub (FMDN): a service-data structure for 0xFEAA whose frame
+// type is 0x40 or 0x41. Eddystone's own frames (0x00-0x30) are not.
+bool isFmdnPayload(const uint8_t* payload, uint8_t len);
+// The first 16-bit UUID carried as SERVICE DATA (AD 0x16) that is in
+// kUuidTable, or 0. Trackers mostly announce themselves this way rather
+// than in the UUID list.
+uint16_t serviceDataUuid(const uint8_t* payload, uint8_t len);
+DetectionType lookupSsid(const char* ssid);
 
-// Flock firmware/behavior corroboration helpers. 00:03:7F is Qualcomm's
-// generic QCA9377 default prefix found in the Flock firmware dump, so it is
-// intentionally NOT part of lookupOui(); it only means something when paired
-// with the wildcard-probe behavior below.
+// Flock corroboration (fork extra). 00:03:7F is Qualcomm Atheros's default
+// prefix, found in Flock camera firmware: true only for that prefix. And
+// whether a frame is a probe request for any network (an empty SSID
+// element), which Flock cameras send over and over.
 bool isFlockFirmwareWifiPrefix(const uint8_t* mac);
-bool isWifiWildcardProbe(const uint8_t* frame, uint32_t len);
+bool isWifiWildcardProbe(const uint8_t* frame, uint32_t len);   // case-insensitive prefix
 
 // Friendly vendor label for whichever kSsidPrefixes entry matched
 // (e.g. "Axon-Body2"), or nullptr if none did. Same matching rule as
@@ -82,17 +106,25 @@ const char* mfgIdName(uint16_t mfgId);
 // that costs; the short version is that this deliberately trades some
 // precision for actually catching a tag that has just been powered on.
 bool isAirTagPayload(const uint8_t* payload, uint8_t len);
-// True only for the narrower Apple separated Find My 0x12/0x19 subtype.
-// Generic proximity-pairing candidates must be graded LOW, not MED.
-bool isSeparatedFindMyPayload(const uint8_t* payload, uint8_t len);
+// A HomePod's "Hey Siri" block: Apple's Continuity type 0x08, seven bytes,
+// whose device class is 0x0007. `mfg` starts at the company ID (4C 00).
 bool isHomePodSiri(const uint8_t* mfg, uint8_t len);
-uint8_t airTagFrame(const uint8_t* payload, uint8_t len, uint8_t* status);
+// The Find My status byte (0 if the advert has none); see signatures.cpp.
 uint8_t airTagStatusByte(const uint8_t* payload, uint8_t len);
-bool isP2pCamSsid(const char* ssid);
-bool isAxonBwcPayload(const uint8_t* payload, uint8_t len);
-bool isFlockFsName(const char* name);
+// Which Find My frame the advert carries: 0x02 (the short "nearby" frame a
+// tag sends while its owner's phone is close), 0x19 (the full "separated"
+// frame with the public key, sent once apart), 0x07 (Proximity Pairing: a
+// tag not set up with a phone yet), or 0 for none. The byte that follows
+// the frame type goes to *status when asked.
+uint8_t airTagFrame(const uint8_t* payload, uint8_t len, uint8_t* status);
+// The Find Hub frame type: 0x40 while the tag is in its normal mode, 0x41
+// once its owner's phone has put it in unwanted-tracking-protection mode
+// (apart from the owner). 0 when the advert has no Find Hub frame.
 uint8_t fmdnFrameType(const uint8_t* payload, uint8_t len);
-bool isFmdnPayload(const uint8_t* payload, uint8_t len);
+// A cheap P2P camera's setup hotspot, named after its own UID:
+// "ABCD-123456-ABCDE" (3-4 capitals, 6 digits, 5 capitals). The LookCam,
+// HDWifiCamPro, JXLCAM and TinyCam Pro families all do this.
+bool isP2pCamSsid(const char* ssid);
 
 // iBeacon check, run against the PARSED manufacturer-data field (company
 // ID included, i.e. what NimBLE's getManufacturerData() returns).

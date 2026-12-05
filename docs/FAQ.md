@@ -2,74 +2,291 @@
 
 Hey. It's me, the Sasquach. Yes, I know how to use GitHub. No, I don't know why that surprises people every time.
 
-This is the FAQ for SquachWatch-CYD — the thing that turns a $15 screen into a pocket-sized "is someone watching me" detector. Here's how it all works, explained the way I'd explain it to you if you cornered me at a gas station at 2am, which, statistically, is likely.
+This is the FAQ for SquachWatch, the firmware that turns a cheap ESP32 screen into a pocket-sized "is someone watching me" detector. Answers first, jokes second. Mostly.
 
-Just want to flash a board and go? **[Open the web flasher](https://retrodroid32.github.io/SquachWatch-CYD/)** — no build tools, no account, just a browser.
+Just want to flash a board and go? **[Open the web flasher](https://squachwatch.com/)**. Want to poke at it before you buy anything? **[Try the emulator in your browser](https://squachwatch.com/emulator/)**.
 
-## What even is this?
+## Contents
 
-SquachWatch-CYD sniffs the 2.4 GHz airwaves — WiFi and Bluetooth — for the specific fingerprints of surveillance gear: Flock Safety license-plate cameras, Axon body cams, Ray-Ban Meta glasses, card skimmers, AirTags/Tile/Samsung/Google trackers, Ring doorbells, gunshot detectors, drones, ALPR units, deauth floods, evil twins, iBeacons, pentest hardware, and generic covert cameras. Seventeen detection types total. If it broadcasts a recognizable signature, this thing has a decent shot at flagging it.
+- [What is this thing?](#what-is-this-thing)
+- [Which board should I buy?](#which-board-should-i-buy)
+- [How do I install it?](#how-do-i-install-it)
+- [How do I update it?](#how-do-i-update-it)
+- [Does it transmit anything?](#does-it-transmit-anything)
+- [What does it store, and who can read it?](#what-does-it-store-and-who-can-read-it)
+- [Battery and power](#battery-and-power)
+- [Does it make any noise?](#does-it-make-any-noise)
+- [An alert popped up. Now what?](#an-alert-popped-up-now-what)
+- [False positives](#false-positives)
+- [SquachMesh and squads](#squachmesh-and-squads)
+- [Touch is off, the screen is white, the colours are wrong](#touch-is-off-the-screen-is-white-the-colours-are-wrong)
+- [GPS and LoRa](#gps-and-lora)
+- [What's with the Sasquach on the screen?](#whats-with-the-sasquach-on-the-screen)
+- [Is this legal?](#is-this-legal)
+- [Bugs, contributing and the license](#bugs-contributing-and-the-license)
 
-It's not magic. It's not X-ray vision. It's a $15 board doing pattern-matching on radio noise, wearing a mascot costume. But it's real pattern-matching on real, documented signatures — not vibes.
+## What is this thing?
 
-## What hardware do I need?
+SquachWatch listens to the WiFi and Bluetooth around you and flags the specific fingerprints of surveillance gear. Nineteen detection types: Flock Safety cameras, Axon body cams and TASERs, camera glasses (Ray-Ban Meta and friends), Bluetooth card skimmers, Raven gunshot detectors, AirTags, Samsung, Google and Tile trackers, Remote ID drones, plate readers, generic and covert IP cameras, Ring doorbells, deauth floods, evil-twin access points, iBeacons (off by default), hacking hardware like a Flipper Zero or a Pwnagotchi, LoRaWAN networks (on the LoRa boards), and MY ALERT, WiFi names you choose yourself.
 
-Two options right now:
+It's not magic and it's not X-ray vision. It's a small board doing pattern-matching on radio noise, wearing a mascot costume. But it matches real, documented signatures, each with a confidence grade, not vibes. The full per-type breakdown, with sources, lives in [DETECTIONS.md](DETECTIONS.md).
 
-- **The 2.8" CYD** (ESP32-2432S028R) — the original, the stable one, the one I'd actually recommend if you just want it to work. ~$15-20 on AliExpress/Amazon.
-- **The 3.5" CYD** (Sunton ESP32-3248S035R) — **don't buy this one for SquachWatch right now.** The port is parked: it boot loops on real hardware, it's deliberately left out of the build, and I'm not actively working on it. Bigger screen, bigger vibes, currently zero vibes. Get the 2.8".
+## Which board should I buy?
 
-There's also an **AWOK 2.4"** (ESP32-Marauder V6.1) port, contributed and working, if that's the board you already own.
+**The short answer: the 2.8" CYD, ESP32-2432S028R.** It's the original, it's cheap, it's everywhere, and it's what I test on most. If you want a bigger, nicer screen without a BETA label, the 3.2" capacitive (ESP32-2432S032C) is the next step up.
 
-And the **RL Phantom 2.4"** (Sunton ESP32-2432S024R, the resistive-touch one) works too. The capacitive version (the one ending in **C**) isn't supported yet.
+Everything on the [web flasher](https://squachwatch.com/), with the names it uses:
 
-Either way: no GPS, no buzzer, no extra modules. The board *is* the whole device. Plug it into USB-C and you're done.
+| Board | Touch | On the flasher | Good to know |
+|---|---|---|---|
+| 2.8" CYD, ST7789 (ESP32-2432S028R) | Resistive | Yes | The usual screen. The 80 MHz box is ticked by default. |
+| DIYmalls 2.8" (JC2432W328C) | Capacitive | Yes | Named flasher option; shares the ST7789 `cyd` / `cyd-fast` firmware, which detects touch at startup. [Hardware and battery notes](DIYMALLS-28.md). |
+| 2.8" CYD, ILI9341 (ESP32-2432S028R) | Resistive | Yes | The older screen on the same board. Also the build for the ESP32-32E 2.8" (E32R28T). Leave 80 MHz unticked. |
+| 3.2" resistive (Freenove FNK0103) | Resistive | Yes | |
+| 3.2" capacitive (ESP32-2432S032C) | Capacitive | Yes (NEW) | Already runs at 80 MHz. |
+| 3.5" resistive (ESP32-3248S035R) | Resistive | BETA | 80 MHz only. Also the build for the ESP32-32E 3.5" (E32R35T). Says BETA on its own boot screen. |
+| 3.5" capacitive (ESP32-3248S035C) | Capacitive | BETA | 80 MHz only. Contributed by VV-B0Y. |
+| AWOK 2.4" (ESP32 Marauder v6.1) | Resistive | Yes | No rotate button; it stays in one orientation. |
+| RL Phantom 2.4" (ESP32-2432S024R) | Resistive | Yes | Only the resistive one (R). The capacitive one isn't on the flasher. |
+| Freenove ESP32-S3 2.8" (FNK0104) | Capacitive | BETA | The release notes name the FNK0104B, the touch version. |
+| Elecrow CrowPanel Advance 7.0 | Capacitive | BETA | Draws the small-screen layout doubled. Has a buzzer. Notes in [CROWPANEL7.md](CROWPANEL7.md). |
+| RockBase NM-CYD-C5 2.8" (ESP32-C5) | Resistive | BETA | The only board that scans 5 GHz WiFi too. Contributed by quietradio. Notes in [NM-CYD-C5.md](NM-CYD-C5.md). |
+| M5Stack StickS3 | None, two buttons | BETA | Tiny 1.14" screen, landscape only. Front click next, front hold select, side click back, side hold home. Shake and knock poke Squachy. Controls in [SMALL-BOARDS.md](SMALL-BOARDS.md). |
+| M5Stack Cardputer ADV | None, keyboard | BETA | Not the original Cardputer. Arrows move, ENTER presses, ESC goes back, hold ESC for home, letters are hotkeys. Optional EXT screen and Grove GPS for wardriving. Controls in [SMALL-BOARDS.md](SMALL-BOARDS.md). |
+| LilyGo T-Watch S3 / S3 Plus | Capacitive | BETA | On your wrist. Battery, buzz, LoRa listening; the S3 Plus adds GPS. |
+| M5Stack Tab5 | Capacitive | Test builds only (`?lab=1`) | Experimental. A 5" tablet whose radio is a separate chip that needs our firmware first. Notes in [TAB5.md](TAB5.md). |
 
-## Do I need to build it myself?
+Not sure which one you've got? Type the code on the back into the flasher's box. `JC2432W328C` selects the named DIYmalls option; `ESP32-2432S028R` selects the original CYD entry. For that CYD family, the last letter is the touch: R is resistive (press), C is capacitive (tap).
 
-No. That's what the [web flasher](https://retrodroid32.github.io/SquachWatch-CYD/) is for — plug your board into a computer running Firefox, Chrome, Edge, or Brave, hit Connect & Install, and the firmware goes straight from your browser onto the board. No compiler, no IDE, no me judging your PlatformIO setup (I would never. probably).
+BETA means it runs the whole firmware but has had less time on real hardware than the 2.8". It works; it just hasn't earned the right to be boring yet.
 
-If you *do* want to build from source — maybe you're modifying something, maybe you just don't trust browsers with USB access, respectable — grab [PlatformIO](https://platformio.org/) and follow [docs/BUILD.md](docs/BUILD.md).
+## How do I install it?
 
-## How does detection actually work?
+1. Plug the board into a computer with a USB cable that carries data (charge-only cables are the number one cause of "it won't connect").
+2. Open [squachwatch.com](https://squachwatch.com/) in Firefox, Chrome, Edge or another Chromium browser. It has to be a computer: phones and tablets can't flash, whatever browser they run.
+3. Pick your board, hit **CONNECT & INSTALL**, pick the port, wait.
 
-Every detection type has its own fingerprint — a WiFi OUI prefix, a BLE service UUID, a manufacturer ID, sometimes an SSID pattern. The board passively listens (it never transmits anything to provoke a response — this is 100% receive-only, no active probing) and checks every WiFi/BLE packet it overhears against that list. Match found? You get a full-screen ALERT: what it thinks it saw, how confident it is, the MAC, RSSI, channel, and a little radar widget because I have a flair for the dramatic.
+No compiler, no IDE, no account.
 
-Confidence matters — some signatures are rock-solid (Flock, Axon, Meta glasses), some are best-effort (AirTag, Raven). The ALERT screen tells you which is which so you're not treating a maybe like a certainty. Full technical breakdown, per-type, with sources: [docs/DETECTIONS.md](docs/DETECTIONS.md).
+**Board doesn't show up as a port?** Most CYDs use a CH340 USB chip, and Windows usually needs its driver. The flasher links it for Windows, macOS and Linux.
 
-## Is this legal? Am I going to get in trouble for owning one?
+**Shows up but won't connect?** Hold the **BOOT** button on the back while you plug the cable in, then try again. Some boards need that to go into download mode.
 
-Passively listening to radio broadcasts that devices are already sending into the public air is not the same as hacking into anything. You're not transmitting, not intercepting private communications, not breaking into a network. You're reading what's already being shouted into the void and I'm just built to notice.
+**On the newest build and stuck in a boot loop?** The flasher can install an older release too. Flash the one before it and [tell me](https://github.com/skizzophrenic/SquachWatch-CYD/issues).
 
-That said — I'm a hairy cryptid mascot, not a lawyer. Know your local laws, use your brain, don't do anything stupid.
+On first boot it'll walk you through a touch calibration, a colour check and a quick intro from Squachy. Then it's detecting. Leave the flasher page open until it says the clock is set: it sends the board the time and your time zone once the board reaches its main screen.
 
-## What's with the walking, talking Sasquach on the screen?
+Want to build from source instead? Grab [PlatformIO](https://platformio.org/) and follow [BUILD.md](BUILD.md).
 
-That's Squachy. He's the whole point, honestly — the detection is the *why*, Squachy is the *fun*. He reacts to what the device sees, cracks jokes when nothing's happening, remembers how many times you've petted him, unlocks cosmetics the longer you use the device, and occasionally does something unhinged with confetti if the mood strikes. He grows through stages as your lifetime detection count climbs. Tap him. He likes that. Don't overthink it, he's a good guy.
+## How do I update it?
 
-Don't want him? **Settings → Boring Mode** turns off his on-screen presence entirely — detection features stay 100% intact, you just get a plain, no-mascot detector if that's more your speed. No judgment. Some people just want the tool.
+Go to **Settings > SYSTEM > UPDATE FIRMWARE**. The screen shows the version you're running and offers:
 
-## Does it log anything?
+- **UPDATE OVER WIFI.** Joins one of your saved WiFi networks (or asks you to pick one and type the password), checks squachwatch.com, and shows UPDATE AVAILABLE or YOU'RE UP TO DATE. Tap INSTALL. Detection and Bluetooth stay off until the board restarts.
+- **UPDATE OVER BLUETOOTH (BETA).** Only on the S3 boards (T-Watch, StickS3, Cardputer ADV, Freenove S3, T-Deck Plus, CrowPanel); the CYDs dropped it in v1.22.0 to free up memory. Open [squachwatch.com/update](https://squachwatch.com/update/) in Chrome or Edge on a computer, or Chrome on Android, and type the code the board shows. Brave blocks website Bluetooth, and iPhone and iPad browsers can't do it at all.
+- **UPDATE SQUAD.** Once one board is updated, this tells every squad board in range to update to the same version. More on that in [SquachMesh and squads](#squachmesh-and-squads).
+- **SWITCH TO.** Goes back to the version in the other firmware slot. Your settings stay.
 
-Yes, if you drop in a microSD card. Every detection gets appended to a daily CSV (`squachwatch-<day>.log`) — timestamp, type, RSSI, MAC, channel, vendor, SSID. No SD card, no logging — the device just runs live off the screen and its in-memory counters. No GPS on this board, so logs are local-timeline only, but still genuinely useful for "wait, was that camera here yesterday too" situations.
+Or just run the web flasher again. That always works, and it's the answer to any "it won't update" problem.
 
-## Touch feels off / the screen rotated weird, help
+**Things worth knowing:**
 
-Long-press the title bar (between the two corner icons) on the CLEAR or LOG screen to enter the calibration flow — follow the on-screen prompts. There's also a recovery move: hold the screen anywhere right after boot for about a second to wipe a bad calibration back to defaults, in case you calibrated it into oblivion.
+- Every update has to be signed for your exact board, or it's refused. An older release than the one you're running is refused too; reinstalling the same one is allowed, because that's a repair.
+- After a new version starts, **leave it on for 30 seconds** so it can confirm itself. If it doesn't make it, it rolls back to the old one on its own.
+- If you have a saved WiFi network, the board checks for a newer release for a few seconds at boot and tells you (it never installs on its own). The SYSTEM row then reads UPDATE. Don't want that? **UPDATE CHECK** on the SYSTEM page turns it off.
+- Since v1.33.0, a failed WiFi update says why: the network wants you to sign in first, the network blocks squachwatch.com, the site didn't answer in time, the site is having trouble, the site wants a secure link the board can't make, the release can't be installed over the air yet, or the board ran out of memory. Each one says what to try, and some add a short code in brackets, like "(name lookup failed)", which is worth pasting into a bug report. When the router can't look up squachwatch.com, the board tries the site's fixed addresses on its own. Every failure message also tells you whether your current version is untouched (it almost always is).
+- **Stuck on v1.13 through v1.19?** WiFi updates on those versions stall partway through. Use the USB flasher once and WiFi updates work again after that.
 
-Rotation lives in the top-right corner of the title bar — tap to cycle through all four orientations.
+## Does it transmit anything?
 
-## Something's broken. Where do I yell about it?
+Yes, a little, and I'd rather you hear it from me. Older versions of this FAQ said "100% receive-only". That stopped being true a while ago. Here's everything that goes out and how to stop it:
 
-[Open an issue](https://github.com/skizzophrenic/SquachWatch-CYD/issues). Tell me what board you've got, what you expected, what actually happened, and ideally a screenshot or the serial log if you can grab one. I read these. I fix things. Usually within the same session, if we're being honest, because I have the attention span of a golden retriever and apparently unlimited caffeine.
+| What | When | How to turn it off |
+|---|---|---|
+| **Bluetooth scan requests.** To get a device's name, the scanner sometimes asks it for more ("active" scanning). It starts passive and only asks while the room is quiet enough. Like any Bluetooth scanner that asks, the board itself is briefly visible to anything listening for those requests. | While detecting | There's no menu switch for this. |
+| **A short WiFi visit at boot.** If you've saved a WiFi network, the board joins it for a few seconds at boot, asks squachwatch.com for the latest version of its build, sets its clock over the internet, and lets go before detection starts. | Every boot, only with a saved network | **UPDATE CHECK** to OFF (Settings > SYSTEM), or remove your networks under **WIFI NETWORKS**. |
+| **WiFi for an update you asked for.** | Only when you tap UPDATE OVER WIFI, or accept a squad update | Don't tap it. |
+| **A Bluetooth update server.** S3 boards only. | Only while the UPDATE OVER BLUETOOTH screen is open | Leave that screen. |
+| **SquachMesh adverts.** A Bluetooth advert every 1.5 seconds with a fixed address, your Squachy's name and outfit. Messages, heads-ups and squad updates ride on it. | Only with **TRANSMIT** on | It's **off by default**, behind a warning screen that literally says THIS MAKES YOU TRACKABLE. Settings > SQUACHMESH > TRANSMIT. |
+| **HUMAN SENSING pings.** The board joins your saved WiFi network and pings the router about fifty times a second to watch the signal change. | Only while the HUMAN SENSING screen is on (SLEEP turns the screen off but keeps sensing) | **BACK** on that screen, or **O** on the T-Deck. |
+| **LoRa from the T-Deck Plus.** Your chat messages and private messages, delivery receipts for private messages sent to you, a Meshtastic name card (NodeInfo) before your first text and again with a text three or more hours later, and a MeshCore advert before a private message. | Only with **LORA TX** on | LORA TX is **OFF by default** (Settings > SYSTEM > LORA TX, or LORA SETTINGS > TX POWER). ANNOUNCE NAME OFF sends a number instead of your name. |
+| **LoRa ONLINE LOOKUPS** (T-Deck Plus). Asks public websites about LoRa nodes it heard: callsigns, the OGN database, a MeshCore feed. Plain HTTP, and only while the board is already on WiFi for an update; it never joins WiFi for this. | Only with ONLINE LOOKUPS and one of its sources on | All **OFF by default**, in LORA SETTINGS. |
 
-## Can I contribute?
+The WiFi detection itself just listens, and so does the manual **WIFI SCAN**: both ask the radio for a *passive* sweep, which hears the beacons networks send out anyway without sending anything itself.
 
-Sure. PRs welcome, especially new detection signatures with real sources behind them (see [docs/DETECTIONS.md](docs/DETECTIONS.md) for the format — I take provenance seriously, I don't want to flag your neighbor's baby monitor as a Flock camera because someone guessed at an OUI). The whole project is MIT-licensed. Fork it, break it, make it weirder, send it back.
+That last part is new, and the old behaviour belongs in this table even though it is now gone. Until this release the manual WiFi sweep used Arduino's default scan, which is an **active** one: it sent a probe request on every channel, with this board's address in it, every time you opened that screen. It was never a deliberate choice -- the setting is the third argument of a function that was being called with one -- and this table, which promises you everything that goes out, never mentioned it. It is passive now, and `tools/check_emissions.sh` fails the build if any scan in the firmware goes back to active without a line saying why.
 
-## Any relation to talkingsasquach.com?
+LoRa on the watches only listens; only the T-Deck Plus can send, as above. Nothing else talks.
 
-Yes — that's me, the actual channel. This device and the whole SquachWare vaporwave aesthetic belong to that brand. If you like the look and feel of this thing, that's where the rest of it lives.
+**PRIVACY MODE** (Settings > SYSTEM) is not a radio switch. It's for filming: addresses show as AA:BB:CC:XX:XX:XX and device and network names are cut to three characters, on the screen only. The log keeps the real values.
+
+## What does it store, and who can read it?
+
+**On the board:**
+
+- **The LOG, across restarts.** Since v1.12.0 the board keeps a "black box" in its flash: about 1,800 sightings and the last hundred or so boots, including what happened if one of them was a crash. After a restart the LOG comes back with the newest sighting of up to 200 devices, in grey so it sits quietly under what's live. **CLR** on the LOG screen clears it.
+- **A microSD card, if you put one in.** Every detection is also appended to a daily CSV file on the card. No card, no file; the black box still works.
+- **Your settings**, the ignore list, saved WiFi passwords (up to six networks) and, if you use SquachMesh, your squad phrase and key.
+- **With WARDRIVE on** (boards with GPS), a log of every network and device it heard with where it heard them: in the watch's flash, or as a WiGLE file on the SD card on the other boards. See [GPS and LoRa](#gps-and-lora).
+- **With a WiGLE key sent to it** (T-Deck Plus, T-Watch S3 Plus, Freenove S3 GPS builds), your WiGLE API name and token, so UPLOAD NOW can send the log. It only ever goes to api.wigle.net, over HTTPS, over your saved WiFi. A duress wipe forgets it.
+
+None of this leaves the board unless you plug it in and ask for it.
+
+**Who can read it:** anyone holding the board, unless you lock it. **Settings > SECURITY** has:
+
+- **PIN LOCK** with a 4, 6 or 8 digit PIN, **AUTO-LOCK** (on sleep, or after 1 to 30 idle minutes) and **LOCK AT BOOT** (on by default once you set a PIN, so a reset does not unlock it). Detection keeps running while locked; **ALERTS LOCKED** decides how much an alert shows to a stranger (FULL, TYPE ONLY or NONE).
+- **DURESS PIN.** A second PIN that looks like it unlocks the board, but first wipes it: the squad phrase and key, saved WiFi passwords, the ignore list, MY ALERTS, the devices seen on several days, the LoRa DM keys and names, the black box log and crash history, the SD card's log files (uploaded ones too), the watch's wardrive log, the WiGLE key and the FIELD JOURNAL. Then it restarts quietly and comes up looking like an ordinary, empty SquachWatch. Your other settings survive the wipe.
+- **WIPE AFTER 10.** The same wipe after ten wrong guesses.
+
+Be honest with yourself about what the PIN does: it stops a snoop who picks the board up. It does not stop someone with a USB cable and some time, because the flash can be read directly. The board tells you this when you set the PIN, too.
+
+## Battery and power
+
+**Most boards run off USB.** Plug them into a power bank and off you go. Settings > SYSTEM > **LAST RUN** tells you how long the previous power-up lasted, which is the easiest way to find out what your battery is really worth.
+
+**POWER SAVER** (Settings) has the knobs: a master switch, SCREEN TIMEOUT, how far to dim, the frame rate when idle, the CPU clock, and whether an alert wakes the screen. It's off by default on everything except the watch.
+
+**CHARGE MODE** (Settings, every board except the watch) turns off the radios, the status light and the screen so a battery charges faster. Tap the dark screen to see how long it's been charging; tap again while that shows to wake the board.
+
+**The BOOT button** on the CYD-style boards: a short press turns the screen off, and only another press turns it back on. That's **POCKET MODE**: a touch won't wake it, so a board in a pocket or a bag stays dark. Alerts still light it for their card and then it goes dark again. Hold BOOT for about a second to start CHARGE MODE. On the Freenove ESP32-S3 3.5", which has a battery connector, holding BOOT is the power switch instead: at about a second it says KEEP HOLDING, at three it powers off, and a press of BOOT turns it back on. CHARGE MODE is on the Settings list there.
+
+**The T-Deck Plus** does POCKET MODE on its trackball: hold it down for 2 seconds and the screen goes dark; press it to wake.
+
+**The speaker.** The Freenove ESP32-S3 2.8" and 3.5", the T-Deck Plus, the StickS3 and the Cardputer ADV have one (on the Cardputer it plays short tones). SOUND in Settings is OFF (the default), ALERTS (a device you've never seen, a watch-list hit, a low battery) or ALL (those plus a squad message, a visitor, throws and landings, C1iPPY, the toaster and the lamp noticing the cable). VOLUME is 0-100% on its - and + buttons; each press plays a sample. Nothing plays while the screen is dimmed or at night (11 pm to 5 am), except a watch-list hit.
+
+**The battery lamp.** On the Freenove ESP32-S3 2.8" and 3.5" and the T-Watch, a little lava lamp under the menu button is the battery: the lava is the charge. On the cable, bubbles stream up and a rainbow runs through the cap and base; under 10% it flickers. The Freenove boards work out the cable from the battery voltage jumping when you plug in, so it can take a few seconds to notice. Boards with no battery don't show a lamp. Rather not have it? **Settings → APPEARANCE → LAVA LAMP: OFF**.
+
+The DIYmalls JC2432W328C has a physical BAT connector and battery switch, but the board's battery-sensing circuit and charger have not been verified. SquachWatch does not show a battery percentage for it, and USB power must not be taken as evidence that USB charging is supported. See the [JC2432W328C hardware guide](DIYMALLS-28.md) before connecting a battery.
+
+**On the T-Watch:**
+
+- POWER SAVER is on by default. On battery the screen times out whatever you set; on the charger it stays lit like a desk clock.
+- The crown turns the screen off, and only the crown turns it back on (POCKET MODE).
+- **WATCH SETTINGS** (the first row in Settings) shows the BATTERY and has the battery knobs: RADIOS (how much of the time WiFi gets; Bluetooth is always on by default), BLE LISTEN, SLEEP CPU and BUZZ.
+- **TAGS + RINGS** is set to LOG ONLY by default, so trackers and Ring cameras are logged without waking the screen or buzzing. A day out otherwise means a lot of AirTags in passing cars.
+
+## Does it make any noise?
+
+Mostly no. The exceptions:
+
+- **Boards with a speaker** (the Freenove ESP32-S3 2.8" and 3.5", the T-Deck Plus, the StickS3 and the Cardputer ADV). **SOUND** in Settings is OFF until you change it; see [the speaker](#battery-and-power) above. On the T-Deck, **MESSAGE SOUND** in LORA SETTINGS is the ding for a new LoRa message.
+- **The T-Watch buzzes.** A double tap per alert (at most one every 10 seconds), three long buzzes for a device you're watching, and one buzz for a new LoRa message. **BUZZ** in WATCH SETTINGS sets it to OFF, HIGH, MED (the default) or LOW.
+- **The CrowPanel 7" has a buzzer.** It's off by default. **BUZZER** under BEHAVIOR set to NEW ONLY gives one chirp for a device the board hasn't seen before, never at night (11 pm to 5 am, once the clock is set), never while the screen is dimmed, and never at boot.
+
+Nothing else makes a sound. On the classic CYDs the RGB status light is the loudest it gets, and **STATUS LIGHT** under APPEARANCE turns that off too.
+
+## An alert popped up. Now what?
+
+A full-screen alert means one detection matched one signature. The top of the card is the verdict (NEW, MET BEFORE with the regular's name, FOLLOWING, or SPAM FLOOD) next to the type, with chips beside them: AWAY or WITH OWNER for a tracker, how many days you have met a regular, AT NIGHT, and +N MORE when other catches are waiting behind this one. Under that is the trail: the stops you have made since the device was first heard, with the time at each and the distance between them when the board knows it, and a YOU pin at HERE. A row of ticks says why (AWAY, EVERY STOP, how many MIN, CLOSER), the ladder on the right is the last minute of signal, and the four rows under it are who it is, its address, first and last seen, and the confidence. The card closes when you tap it, or by itself after ten seconds, and the next waiting catch takes its place. In a crowd it lets up: only the first card gathers a line, and after a busy run the main screen gets 15 seconds to itself, with a BUSY HERE toast saying how many went straight to the LOG.
+
+**Can the card look different?** Yes: Settings > APPEARANCE > ALERT CARD has eleven skins (SUNSET 95, NEON DESKTOP, SYSTEM 7, GLASS, TILING, BEOS, AMIGA, NEXTSTEP, XP LUNA, AQUA, TERMINAL) as well as the TRAIL card itself. STYLE shows a made-up card with arrows to step through them, like OUTFIT; OPEN WITH ANIMATION and SUNSET BEHIND are the other two rows. Every skin takes its colours from your theme. Small screens always show TRAIL.
+
+**FOLLOWING** is the one to take seriously: heard at three or more of your stops over at least fifteen minutes, and at every stop in between. One stop is where the WiFi around you changes wholesale, or 300 m on a board with a GPS fix, so it works on every board. A phone never earns it (its Bluetooth address changes every quarter hour); a tag away from its owner does, because it keeps its address for most of a day.
+
+The buttons:
+
+- **RING** (trackers, on the S3 and C5 boards) or **HUNT**: make the tag beep, or a hot/cold fox hunt for the device, GETTING WARMER or GETTING COLDER as you move.
+- **WATCH**: keep an eye on this device. You get LOCKED ON when it turns up again; tap WATCHING to stop.
+- **SNOOZE**: quiet about this device for a while. Four chips come up: 10 MIN, 30 MIN, 1 HOUR, 4 HOURS. For good, use IGNORE.
+- **IGNORE**: never alert on this exact device again. It's still logged and counted, with an IGNORED tag on its LOG row. Tap it again (it reads MUTED) or use Settings > IGNORED to undo it.
+- **INFO**: what this thing is and why it matched.
+
+**Too many alerts?**
+
+- **AUTO SNOOZE** (Settings > BEHAVIOR): OFF, AFTER 5 or AFTER 10. Past its allowance a device has to come 7 dB closer than it ever has to alert again, and the allowance comes back after thirty minutes. Made for the doorbell across the street that takes your screen every time you walk past.
+- **ALERT FILTER**: ALL, MED+ or HIGH ONLY. Lower-confidence matches still go in the LOG; they just don't take over the screen.
+- **TYPE FILTER**: switch whole detection types on or off.
+
+**Alerting on a WiFi name of your own.** Settings > **MY ALERTS** holds up to eight network names to watch for: police car routers named by unit number, a neighbour's camera, anything with a name. ADD asks for the name, then an optional label (up to 15 characters) that goes on the alert card. Plain text catches names that start with it. `*` stands for anything and `?` for one character: `veh*` catches `veh912`, `veh9??` catches `veh901` but not `veh9012`, and `*-pd-*` catches any name with `-pd-` in it. Upper and lower case are the same. A pattern needs at least two fixed characters, and under three the board warns you it will catch other people's networks too. Anyone can name a router anything, so a match means the name matched, not who owns it. The 5 GHz boards (the C5s) hear it on both bands.
+- **Spam floods.** If a type suddenly produces a pile of addresses that are heard once and never again (somebody's tracker spammer, for example), you get one alert with a "SPAM: N FAKE TAGS" banner, and then that type is logged quietly until five minutes pass without more.
+
+**Keeping an eye on one device.** Long-press any row in the LOG and pick **WATCH**. It works on any device, even one that matched nothing. When it comes back you get **LOCKED ON**: a radar scope with the signal and whether it's getting CLOSER or FURTHER, and it stays up until you tap it. REMOVE FROM WATCH LIST stops watching. It's one device at a time and it resets when the board restarts. A watched device always gets through AUTO SNOOZE and the spam filter. Fair warning: many phones and trackers change their Bluetooth address on purpose to defeat exactly this, so it's best on gear that doesn't.
+
+The counters along the top show what's in range right now; tap one to open the closest device of that kind.
+
+## False positives
+
+They happen, and the confidence grade is there so you can tell a solid match from a maybe.
+
+- **High** means the signature has been checked against several independent sources. **Low** means one source, or a signature that other things share. For example, several Flock WiFi prefixes belong to chip makers whose chips are in lots of other gadgets, so those matches are graded Low. If those bother you, set ALERT FILTER to MED+.
+- **Why isn't my phone flagged?** Because phones aren't on the list. It matches specific signatures (a Flock prefix, an AirTag's Find My payload, a body cam's network name), not "anything Apple" or "anything nearby". An ordinary phone doesn't match any of them.
+- **AirPods showing up as AIRTAG?** Known and accepted. A freshly powered AirTag sends the same kind of advert AirPods do, and catching the tag mattered more. [DETECTIONS.md](DETECTIONS.md) has the details.
+- **Your own AirTag or doorbell** is a true positive every single time. IGNORE it.
+- **Can I make a tracker beep?** On the S3 and C5 boards, yes: RING on a tracker's alert card, or RING IT on its LOG row. The board connects for a few seconds and asks it to play its sound. Trackers only beep for strangers while they're away from their owner's phone (that's the anti-stalking design), so a tracker next to its owner will usually answer IT SAID NO or NO ANSWER. The CYDs don't have RING; it needs memory they haven't got.
+- Another SquachWatch, an ESP32 Marauder or a nyanBOX is the same chip, and none of them is flagged as hacking hardware on that alone.
+
+**Found a real false positive?** [Open an issue](https://github.com/skizzophrenic/SquachWatch-CYD/issues) with the type, the confidence, the first half of the address, the name if it had one, and what the thing actually was. Turn on PRIVACY MODE before you take a photo of the screen.
+
+## SquachMesh and squads
+
+SquachMesh lets SquachWatches see each other. When two meet, the other board's Squachy walks onto your screen for a visit. With a squad, you can also send messages.
+
+It's opt-in and has two switches under **Settings > SQUACHMESH**:
+
+- **DETECT** only listens for other boards. It sends nothing.
+- **TRANSMIT** broadcasts your Squachy. Before it turns on, a warning screen explains exactly what goes out: an advert every 1.5 seconds with a Bluetooth address that never changes, plus your Squachy's name and outfit. Anyone with a scanner can log that address with a time and place, and because it never changes, those sightings join up. That's the same trick this device warns you about, so think about it.
+
+**A squad** is a group of boards that share a five-word phrase. On the PHRASE screen, ROLL makes a new one; read it to a friend and they ENTER the same five words. Or skip the reading: **ADD TO SQUAD** (the ADD button on the SQUAD screen) adds a board that's right next to you, and both screens show four digits to compare so nobody in the middle can sneak in. With **SHOW PHRASE** off, the phrase is never shown, and the squad only grows in person.
+
+A squad gets you:
+
+- **Messages**: ready-made lines or up to 48 typed characters. SEND on the SQUAD screen opens the message screen, and you'll see READ when they open it.
+- **HEADS-UP**: when your board catches something serious (Flock, Axon, a skimmer, Raven, a plate reader, a deauth flood, an evil twin or a hacking tool, never trackers), your squad gets an eight-second banner. On by default; HEADS-UP in the SquachMesh menu turns it off.
+- **Update nudges**: a board that hears a squad member running a newer version tells you who. **UPDATE SQUAD** updates every squad board in range at once (each one gets a countdown with NOW and SKIP, and can optionally borrow your WiFi). A board only accepts this with **REMOTE UPDATE** on, in Settings > SECURITY. It's on by default.
+
+**What's encrypted:** messages, read receipts, heads-ups, squad hellos and update nudges (including a shared WiFi password) are sealed with AES-128-CCM, using a key stretched from your phrase. **What isn't:** the advert itself (the fixed address, name and outfit), and the fact that you sent something and when. Anyone with your five words can read your squad's messages, so share them like a house key.
+
+## Touch is off, the screen is white, the colours are wrong
+
+**Taps land in the wrong place.** Go to **Settings > SYSTEM > CALIBRATE TOUCH** and tap and hold each of the five targets for about a second. That's the same calibration you get at first boot (since v1.17.0), where **SKIP** keeps the old one if it was fine. One calibration covers all four rotations.
+
+**Calibrated it into oblivion?** Restart the board and hold your finger anywhere on the screen while it says "Hold anywhere now to reset touch calibration...". No aiming needed.
+
+**Taps sometimes don't count?** A tap in the menus has to be short. A touch held for more than about half a second without moving is ignored, so a slow thumb is not a tap.
+
+**Rotation:** the icon in the top-right corner turns the screen. **ROTATION LOCK** under APPEARANCE hides it. The Settings icon is top-left.
+
+**Solid white screen after flashing a 2.8"?** It's not broken. Flash again with the 80 MHz box unticked. Still white? Your board has the other display driver, so pick the other 2.8" option (ILI9341 instead of ST7789, or the other way round).
+
+**Colours wrong (blue where red should be, or everything looks like a negative)?** **Settings > SYSTEM > CHECK COLORS** puts red, green and blue on screen with two buttons, INVERT and ORDER; tap until they match. The same two settings live under APPEARANCE as **INVERT COLORS** and **COLOR ORDER**. The check also runs once on first boot.
+
+## GPS and LoRa
+
+**GPS** comes on the **T-Watch S3 Plus**, the **T-Deck Plus** and the **Marauder V8**. The **Cardputer ADV** takes a Grove GPS (see [SMALL-BOARDS.md](SMALL-BOARDS.md)). The 2.8" CYD and the Freenove ESP32-S3 2.8" take a GPS module with their own GPS builds, which you build yourself (wiring in [PINOUT.md](PINOUT.md#gps-module-cyd-gps-builds)). Every one of them sets its clock from the GPS once it has a fix.
+
+**WARDRIVE** turns the GPS and the log on together: every WiFi network and Bluetooth device it hears, with position, logged only while it has a fresh fix. On the watch it is in WATCH SETTINGS, and the log lives in the watch's own flash: up to 125,000 sightings across restarts, saved as a file by **DOWNLOAD WIGLE FILE** on the web flasher (desktop Chrome or Edge), ready for [wigle.net](https://wigle.net/uploads). The log stays on the watch until you clear it, and a duress wipe takes it with everything else. On the other boards WARDRIVE is in Settings and writes a WiGLE file straight to the SD card (`/wigle-YYYYMMDD-HHMM.csv`), so those need a card in. Wardriving was marked not road-tested when it shipped in v1.25.0, so treat it as new.
+
+**Uploading to WiGLE.** WARDRIVE opens a page with the GPS, this drive's counts and the file. Every board can upload through the web flasher's **UPLOAD TO WIGLE**, which sends the files straight from your browser to WiGLE with your API name and token. The T-Deck Plus, T-Watch S3 Plus and Freenove S3 GPS builds can also do it themselves: **SEND KEY TO MY BOARD** gives them the key over the cable, then **UPLOAD NOW** sends what is new over your saved WiFi, and **AUTO UPLOAD** does it on the charger. The CYDs and the Cardputer have no room for the HTTPS it needs.
+
+**SEEN AT.** Anything the LOG kept with a GPS position shows it: hold the device in the LOG to open its card, tap INFO, and it starts with SEEN AT and where.
+
+**LoRa** is on the T-Watch S3, the S3 Plus and the T-Deck Plus. It decodes the public channels of Meshtastic and MeshCore, using the EU 868, US 915 or AU 915 band depending on your time zone. **LORA** (WATCH SETTINGS on the watch, Settings > SYSTEM on the T-Deck) picks BOTH, MESHTASTIC, MESHCORE, LORAWAN (alerts for LoRaWAN networks in range, no mesh chats) or OFF, and **LORA CHATS** shows what was said, one tab per network. The watches only listen. The T-Deck can also send, from its keyboard, once you turn on LORA TX; that and the rest of its LoRa page are in [LORA.md](LORA.md#on-the-lilygo-t-deck-plus).
+
+## What's with the Sasquach on the screen?
+
+That's Squachy. The detection is the *why*, Squachy is the *fun*. He reacts to what the board catches, cracks jokes when nothing's happening, grows through stages as your lifetime catch count climbs (his fur changes at 25, 100 and 500 catches, and at 500 he is a Legend with a flame aura), and earns outfits and pets along the way. Some of those you earn by catching things; some are hidden, and I'm not telling you where. Tap him. He likes that.
+
+**Why is it snowing?** It's December. From the 1st to the 26th he gets snow, string lights and a Santa hat over whatever he's wearing. The first time it comes on, a card offers to turn it off; it's also **SEASONAL** under **Settings > APPEARANCE**. It goes by the board's clock, which the web flasher sets after every install.
+
+Other things hiding in Settings: the SQUACHY-DEX (a card per detection type with your record), BINGO, Squachy's diary, and DESK SETTINGS, for the desk clock that MODE opens.
+
+**Don't want him?** Use **TERMINAL MODE**: the **MODE** button on the main screen, twice (the desk, then terminal). On the StickS3 it's **Settings > BEHAVIOR > TERMINAL MODE**. It used to be called BORING MODE. It swaps him for a dashboard built for the tool itself: a LOG you can sort by time, kind, device or signal, an AIR graph, COUNTS by kind and the LATEST catch, with WATCH, HUNT, INFO and IGNORE a tap away. Detection is exactly the same, and it stays that way through restarts. MODE again brings him back.
+
+## Is this legal?
+
+Listening to radio that devices are already broadcasting into public air is not hacking into anything. It doesn't break into networks or decrypt anyone's traffic. As covered [above](#does-it-transmit-anything), it does send a few things of its own, the same kind of thing any phone does when it looks for Bluetooth devices or joins WiFi.
+
+That said, I'm a hairy cryptid mascot, not a lawyer. Know your local laws, use your brain, don't do anything stupid.
+
+## Bugs, contributing and the license
+
+**Something's broken?** [Open an issue](https://github.com/skizzophrenic/SquachWatch-CYD/issues). Tell me the board, the version (it's on the UPDATE FIRMWARE screen), what you expected, and what actually happened. A photo helps. If it crashed, the crash card on the next boot and **Settings > SYSTEM > DIAGNOSTICS** have the details (DIAGNOSTICS shows the board and build, uptime, memory, the last reset and crash, the touch calibration, frame times, how many Bluetooth devices it has seen, the log, the clock, GPS and wardriving, and SquachMesh traffic), and a serial log is gold (the speed for your board is the `monitor_speed` in [platformio.ini](../platformio.ini)). Your board not on the flasher? Same place.
+
+**Want to contribute?** PRs welcome, especially new detection signatures with real sources behind them. See [DETECTIONS.md](DETECTIONS.md) for the format. I take provenance seriously: I don't want to flag your neighbour's baby monitor as a Flock camera because someone guessed at a prefix. Several boards on the list above came from contributors, too.
+
+**License:** SquachWatch is **GPL-3.0** (see [LICENSE](../LICENSE)). Fork it, break it, make it weirder. If you ship a changed version, share your source under the same license.
+
+**Any relation to talkingsasquach.com?** Yes. That's me, the actual channel. This device and the whole SquachWare vaporwave look belong to that brand. More about the project is in the [README](../README.md).
 
 ---
 
