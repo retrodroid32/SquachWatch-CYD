@@ -1,2 +1,2 @@
-V151-TRIAL-17
-Freenove 2.8" (FNK0104) now the 40 MHz build only: at 80 MHz its screen tore and touch went astray. Otherwise as TRIAL-16.
+V151-TRIAL-18
+Freenove 2.8" (FNK0104): RGB colour order by default (red and blue were swapped). After flashing, set SETTINGS > COLOR ORDER back to NORMAL. Otherwise as TRIAL-17.
