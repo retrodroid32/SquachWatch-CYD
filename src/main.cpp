@@ -8600,6 +8600,27 @@ static void cydGpsLogTick(uint32_t now) {
 }
 #endif
 
+// Everything or nothing over the console, for the WiGLE export: writes only
+// what the USB buffer has room for and waits for the host (the watch's
+// usbWriteAll, for these boards); a host that stops reading for two seconds
+// ends it.
+static bool cydUsbWriteAll(const char* p, size_t n) {
+    uint32_t waitFrom = millis();
+    while (n) {
+        const int room = Serial.availableForWrite();
+        if (room <= 0) {
+            if (millis() - waitFrom > 2000) return false;
+            delay(1);
+            continue;
+        }
+        const size_t k = (size_t)room < n ? (size_t)room : n;
+        const size_t w = Serial.write((const uint8_t*)p, k);
+        p += w; n -= w;
+        if (w) waitFrom = millis();
+    }
+    return true;
+}
+
 static void cydGpsTick(uint32_t now) {
     const uint8_t cmd = g_consoleGps;
     if (cmd) g_consoleGps = 0;
@@ -8655,9 +8676,24 @@ static void cydGpsTick(uint32_t now) {
         Serial.println("[wardrive] ON: rows go to the SD card once the GPS has a real fix");
     }
     else if (cmd == 6) { Wardrive::setEnabled(false); Serial.println("[wardrive] off"); }
-    else if (cmd >= 7 && cmd <= 9) {
+    else if (cmd == 7 || cmd == 8) {
+        // DOWNLOAD WIGLE FILE on the flasher page: the card's files as one
+        // WiGLE file between the same marker lines as the watch's export.
+        // The uploaded ones in /wigle-sent come too, so a T-Deck that has
+        // already sent its files to WiGLE still hands them over. No bench
+        // rows ever reach the card, so none are left out.
+        uint32_t rows = 0; uint8_t files = 0;
+        cydUsbWriteAll("=== WIGLE BEGIN ===\n", 20);
+        const bool ok = Wardrive::sdExport(true, cydUsbWriteAll, rows, files);
+        char end[96];
+        const int n = snprintf(end, sizeof end, "=== WIGLE END %lu rows (0 bench rows left out)%s ===\n",
+                               (unsigned long)rows, ok ? "" : " INCOMPLETE");
+        cydUsbWriteAll(end, (size_t)n);
+        Serial.printf("[wardrive] sent %lu rows from %u file%s on the card\n", (unsigned long)rows, files, files == 1 ? "" : "s");
+    }
+    else if (cmd == 9) {
         const char* fn = Wardrive::sdFileName();
-        Serial.printf("[wardrive] the WiGLE file is on the SD card: %s\n", *fn ? fn : "none yet");
+        Serial.printf("[wardrive] the WiGLE files are on the SD card (now: %s)\n", *fn ? fn : "none yet");
     }
     else if (cmd == 10) { Gnss::echo(now + 4000); Serial.println("[gps] raw lines for 4 s:"); }
     else if (cmd) Serial.println("[gps] not on this board");

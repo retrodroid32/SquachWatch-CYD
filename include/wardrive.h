@@ -135,6 +135,10 @@ bool     sdOpen(const char* path, uint32_t& size);
 int      sdRead(uint8_t* buf, size_t n);   // -1 on a read error, 0 at the end
 void     sdClose();
 bool     sdMarkSent(const char* path);
+// Every session file on the card (and the uploaded ones too with withSent) as
+// one WiGLE file through out(), for the flasher's DOWNLOAD WIGLE FILE. False if
+// out() gave up part-way.
+bool     sdExport(bool withSent, bool (*out)(const char*, size_t), uint32_t& rows, uint8_t& files);
 #endif
 
 }  // namespace Wardrive
