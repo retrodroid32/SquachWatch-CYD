@@ -109,10 +109,10 @@ jobs:
         env:
           SQW_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
+          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3-40mhz freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
             pio run -e "$e"
           done
-          python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus
+          python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3-40mhz freenove-s3-35 freenove-s3-35-40 tdeck-plus
       - name: Live site plus this lab build
         env:
           GH_TOKEN: ${{ github.token }}

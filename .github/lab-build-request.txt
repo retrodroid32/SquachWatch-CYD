@@ -1,2 +1,2 @@
-V151-TRIAL-16
-DOWNLOAD WIGLE FILE works on the T-Deck Plus and 3.2" CYD (every wigle-*.csv on the SD card as one file). SET TIME & ZONE tries twice and says what it heard.
+V151-TRIAL-17
+Freenove 2.8" (FNK0104) now the 40 MHz build only: at 80 MHz its screen tore and touch went astray. Otherwise as TRIAL-16.
