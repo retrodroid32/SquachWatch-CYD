@@ -507,6 +507,27 @@ bool sdMarkSent(const char* path) {
     return ok;
 }
 
+// Every session file in one folder, the one being written included, for the
+// download (sdExport). Names are full paths.
+static uint8_t listSession(const char* folder, char (*names)[44], uint8_t cap) {
+    uint8_t n = 0;
+    FramePush::busLock();
+    File dir = WD_CARD.open(folder);
+    if (dir) {
+        for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+            const char* base = baseOf(f.name());
+            if (!f.isDirectory() && isSessionFile(base) && n < cap) {
+                snprintf(names[n], 44, "%s/%s", strcmp(folder, "/") == 0 ? "" : folder, base);
+                n++;
+            }
+            f.close();
+        }
+        dir.close();
+    }
+    FramePush::busUnlock();
+    return n;
+}
+
 static uint16_t countWaiting() {
     uint16_t n = 0;
     FramePush::busLock();
@@ -569,6 +590,21 @@ bool sdMarkSent(const char* path) {
     s_waitingAt = 0;
     return rename(from, to) == 0;
 }
+static uint8_t listSession(const char* folder, char (*names)[44], uint8_t cap) {
+    const char* d = simDir();
+    if (!d) return 0;
+    char full[512]; snprintf(full, sizeof full, "%s%s", d, folder);
+    DIR* dir = opendir(full);
+    if (!dir) return 0;
+    uint8_t n = 0;
+    for (dirent* e = readdir(dir); e && n < cap; e = readdir(dir)) {
+        if (!isSessionFile(e->d_name)) continue;
+        snprintf(names[n], 44, "%s/%s", strcmp(folder, "/") == 0 ? "" : folder, e->d_name);
+        n++;
+    }
+    closedir(dir);
+    return n;
+}
 static uint16_t countWaiting() {
     char names[64][32]; uint32_t sizes[64];
     return sdWaitingFiles(names, sizes, 64);
@@ -576,6 +612,59 @@ static uint16_t countWaiting() {
 #endif
 
 uint16_t sdWaitingCount() { return s_waiting; }
+
+// The card's wardrive files as one WiGLE file, for DOWNLOAD WIGLE FILE on the
+// flasher page: the first file's two header lines, then the rows of every
+// file, oldest first. The session still being written is flushed and
+// included. Called from the loop only, like the rest.
+bool sdExport(bool withSent, bool (*out)(const char*, size_t), uint32_t& rows, uint8_t& files) {
+    rows = 0; files = 0;
+    flush();
+    static const uint8_t CAP = 32;
+    char names[CAP][44];
+    uint8_t n = listSession("/", names, CAP);
+    if (withSent) n = (uint8_t)(n + listSession("/wigle-sent", names + n, (uint8_t)(CAP - n)));
+    // Oldest first: by the file's own name, wherever it sits.
+    for (uint8_t i = 1; i < n; i++)
+        for (uint8_t j = i; j > 0 && strcmp(baseOf(names[j - 1]), baseOf(names[j])) > 0; j--) {
+            char t[44]; memcpy(t, names[j], 44); memcpy(names[j], names[j - 1], 44); memcpy(names[j - 1], t, 44);
+        }
+    bool header = false;
+    uint8_t buf[512];
+    char line[ROW_MAX + 8];
+    for (uint8_t i = 0; i < n; i++) {
+        uint32_t size = 0;
+        if (!sdOpen(names[i], size)) continue;
+        files++;
+        uint8_t lineNo = 0;
+        size_t len = 0;
+        bool ok = true;
+        for (;;) {
+            const int got = sdRead(buf, sizeof buf);
+            if (got <= 0) break;
+            for (int k = 0; k < got && ok; k++) {
+                const char c = (char)buf[k];
+                if (len < sizeof line - 1) line[len++] = c;
+                if (c != '\n') continue;
+                // Lines 0 and 1 are the header: kept from the first file only.
+                const bool head = lineNo < 2;
+                if (lineNo < 255) lineNo++;
+                if (head ? !header : len > 1) {
+                    if (line[len - 1] != '\n') line[len - 1] = '\n';
+                    ok = out(line, len);
+                    if (!head) rows++;
+                }
+                if (head && lineNo == 2) header = true;
+                len = 0;
+            }
+            if (!ok) break;
+            delay(0);
+        }
+        sdClose();
+        if (!ok) return false;
+    }
+    return true;
+}
 
 }  // namespace Wardrive
 #endif

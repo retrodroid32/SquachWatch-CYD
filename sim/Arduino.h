@@ -202,7 +202,7 @@ struct SerialShim {
     int  available() { return 0; }   // no PC-side serial input
     int  read() { return -1; }
 #endif
-    size_t write(const uint8_t*, size_t n) { return n; }
+    size_t write(const uint8_t* p, size_t n) { fwrite(p, 1, n, stderr); return n; }   // to the serial log, like print
     int  availableForWrite() { return 256; }
 };
 inline SerialShim Serial;
