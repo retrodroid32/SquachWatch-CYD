@@ -1,2 +1,2 @@
-V151-TRIAL-15
-New flasher page in the squachwatch.com style, listing only this fork's working boards. Firmware same as TRIAL-14 (upstream v1.51.2 SCAN).
+V151-TRIAL-16
+DOWNLOAD WIGLE FILE works on the T-Deck Plus and 3.2" CYD (every wigle-*.csv on the SD card as one file). SET TIME & ZONE tries twice and says what it heard.
