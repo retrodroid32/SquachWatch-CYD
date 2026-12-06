@@ -142,30 +142,32 @@ static void buildCategoryBb(const DetectionEngine& eng, const uint32_t* ringKeys
     }
     uint32_t* seen = (uint32_t*)malloc(s_catBbCap * sizeof(uint32_t));
     if (!seen) return;
-    const uint16_t boot = BlackBox::bootNumber();
-    static BlackBox::DetRecord chunk[8];
-    bool older = false;
-    for (uint16_t from = 0; from < s_catBbKept && !older && s_catBbN < s_catBbCap; ) {
-        const uint16_t got = BlackBox::readDetections(from, 8, chunk);
-        if (!got) break;
-        for (uint16_t k = 0; k < got && s_catBbN < s_catBbCap; k++) {
-            const BlackBox::DetRecord& r = chunk[k];
-            if (r.boot != boot) { older = true; break; }   // the rest are earlier boots
-            if (r.type >= (uint8_t)DetectionType::COUNT) continue;
-            const DetectionType ty = (DetectionType)r.type;
-            if (!uiClearColumnHolds(s_cat, ty)) continue;
-            const uint32_t at = uiLogClearedAt(ty);
-            if (at && (uint64_t)r.upSec * 1000u <= at) continue;   // before the column's CLR
-            const uint32_t key = LogIndex::key(r.mac, r.type);
-            bool dup = false;
-            for (uint8_t q = 0; q < ringN && !dup; q++) dup = ringKeys[q] == key;
-            for (uint16_t q = 0; q < s_catBbN && !dup; q++) dup = seen[q] == key;
-            if (dup) continue;
-            seen[s_catBbN] = key;
-            s_catBb[s_catBbN++] = (uint16_t)(from + k);
-        }
-        from = (uint16_t)(from + got);
-    }
+    // One walk over the black box. It used to be read eight records at a
+    // time with readDetections(), which walks from the start on every call:
+    // with a few thousand records this boot that was hundreds of walks, a
+    // pill took seconds to open and, rebuilt every 1.5 s while detections
+    // came in, BACK and CLR went deaf (2026-12-06).
+    struct W {
+        const uint32_t* ringKeys; uint8_t ringN;
+        uint32_t* seen; uint16_t boot, idx;
+    } w = { ringKeys, ringN, seen, BlackBox::bootNumber(), 0 };
+    BlackBox::forEachDetection([](const BlackBox::DetRecord& r, void* c) {
+        W& w = *(W*)c;
+        const uint16_t at = w.idx++;
+        if (r.boot != w.boot) return false;                // the rest are earlier boots
+        if (s_catBbN >= s_catBbCap) return false;
+        if (r.type >= (uint8_t)DetectionType::COUNT) return true;
+        const DetectionType ty = (DetectionType)r.type;
+        if (!uiClearColumnHolds(s_cat, ty)) return true;
+        const uint32_t clr = uiLogClearedAt(ty);
+        if (clr && (uint64_t)r.upSec * 1000u <= clr) return true;   // before the column's CLR
+        const uint32_t key = LogIndex::key(r.mac, r.type);
+        for (uint8_t q = 0; q < w.ringN; q++) if (w.ringKeys[q] == key) return true;
+        for (uint16_t q = 0; q < s_catBbN; q++) if (w.seen[q] == key) return true;
+        w.seen[s_catBbN] = key;
+        s_catBb[s_catBbN++] = at;
+        return true;
+    }, &w);
     free(seen);
     (void)eng;
 }
