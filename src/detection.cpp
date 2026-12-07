@@ -754,6 +754,14 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
                         det.evidence = EvidenceKind::BLE_UUID;
                         break;
                     }
+                    // HeyCyan camera glasses' service (from MaxIntel Scout
+                    // by Ned Walsch, maxintel.org).
+                    static const NimBLEUUID kHeyCyan("7905fff0-b5ce-4e99-a40f-4b1e122d00d0");
+                    if (u.equals(kHeyCyan)) {
+                        det.type = DetectionType::META;
+                        label    = "HeyCyan";
+                        break;
+                    }
                 }
             }
         }

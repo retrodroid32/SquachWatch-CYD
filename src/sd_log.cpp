@@ -5,6 +5,7 @@
 #include "frame_push.h"   // busLock(): the card shares the panel's bus
 #include "sd_row.h"
 #include "clock.h"
+#include "alley_bg.h"
 #if defined(CYD_GPS)
 #include "gnss.h"
 #endif
@@ -223,7 +224,44 @@ void SdLog::unlock() {
     if (_mutex) xSemaphoreGive((SemaphoreHandle_t)_mutex);
 }
 
+// HUMAN SENSING on a board with no PSRAM (upstream v1.52.0): the mount holds
+// the FAT driver's buffers, which sensing needs. release() unmounts for the
+// visit and the monitor leaves the card alone until resume() mounts it again.
+// Rows seen meanwhile are dropped, as with a pulled card.
+void SdLog::release() {
+    if (!_ready || !lockTry(1000)) return;
+    AlleyBg::cardGone();
+    _packMounted = false;
+    discardPending();
+    FramePush::busLock();
+    SdCardBackend::end();
+    FramePush::busUnlock();
+    _ready = false;
+    _released = true;
+    _retainedDetached = false;
+    _statusDetail = "SD PAUSED FOR SENSING";
+    unlock();
+    Serial.printf("[sd] card let go for HUMAN SENSING: largest block now %lu\n",
+                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+}
+
+bool SdLog::resume() {
+    if (!_released) return _ready;
+    if (!lockTry(1000)) return false;
+    _released = false;
+    FramePush::busLock();
+    const bool ok = mount();
+    FramePush::busUnlock();
+    unlock();
+    if (!ok) Serial.printf("[sd] the card did not mount again after HUMAN SENSING: %s\n", _statusDetail);
+    return ok;
+}
+
 void SdLog::wipe() {
+    // A wipe while the card is let go (the duress PIN during HUMAN SENSING)
+    // mounts it first: the history it must erase is still on the card.
+    if (!_ready && _released && !resume())
+        Serial.println("[sd] WIPE: the card would not mount again; its log files are NOT erased");
     if (!_ready || !lockTry(1000)) return;
     discardPending();
     FramePush::busLock();
@@ -252,6 +290,13 @@ void SdLog::wipe() {
 }
 void SdLog::tick() {
     if (!_slot) return;
+    // ALLEY CAT's art pack (upstream v1.52.0) follows the mount. Looked at
+    // here, on the loop, not in mount(): that runs on the monitor's small
+    // stack, and the pack's reader is the loop's.
+    if (_ready != _packMounted) {
+        _packMounted = _ready;
+        if (_ready) AlleyBg::cardMounted(); else AlleyBg::cardGone();
+    }
     static uint32_t reportAt=0, retryAt=0;
     const uint32_t now=millis();
     if (!_task && !LOOP_SD && now-retryAt>=10000u) { retryAt=now; startMonitor(); }
@@ -318,7 +363,7 @@ void SdLog::monitorEntry(void* ctx) {
             self->_lastIo = now;
             if (!ok) self->disable("SD REMOVED");
         }
-        if (!self->_ready) {
+        if (!self->_ready && !self->_released) {
             const bool asked=woken || self->_rescan;
             self->_rescan=false;
             bool again=false;
