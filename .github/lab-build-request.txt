@@ -1,2 +1,2 @@
-V151-TRIAL-17
-Freenove 2.8" (FNK0104) now the 40 MHz build only: at 80 MHz its screen tore and touch went astray. Otherwise as TRIAL-16.
+V151-TRIAL-18
+Freenove 2.8" RGB colour order (set COLOR ORDER back to NORMAL); device pills open fast and BACK/CLR respond; DIAGNOSTICS WARDRIVE line split; flasher says why WIGLE/SET TIME got no answer.

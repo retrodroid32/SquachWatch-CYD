@@ -2185,7 +2185,18 @@
           // Opening the port can restart the watch. If nothing answers, wait
           // for its main screen and ask again.
           if (text.indexOf('[frame]') >= 0 && Date.now() - sentAt > 4000 && asked < 3) { text = ''; await ask(); }
-          if (Date.now() - t0 > 60000) throw new Error('the board did not answer. It needs a GPS build (T-Deck Plus or the 3.2" CYD here) with this firmware, and an SD card in it');
+          if (text.indexOf('[security] locked') >= 0) throw new Error('the board is locked. Unlock it on its screen and try again');
+          if (/waiting for download|DOWNLOAD\(USB/.test(text)) throw new Error('opening the port put the board into its download mode. Press its reset button (or power it off and on) and try again');
+          if (Date.now() - t0 > 30000) {
+            // Say what did come back: a silent port is a different problem
+            // from a console that talks but never answers WIGLE.
+            var heard = text.replace(/[^\x20-\x7e\n]/g, '').split('\n').filter(function (l) { return l.trim(); });
+            throw new Error('the board did not answer WIGLE. ' +
+              (!text.length ? 'Nothing at all came back on this port: is it the right port, and is the board on its main screen?'
+               : heard.length ? 'Last thing it said: "' + heard[heard.length - 1].slice(0, 120) + '"'
+               : 'What came back was unreadable, as if the speed is wrong.') +
+              ' It needs a GPS build (T-Deck Plus or the 3.2" CYD here) with an SD card in it');
+          }
           if (!started) wigleResult.textContent = 'Asking the board for its wardrive files...';
         }
         if (text.length > 40000000) throw new Error('far more came back than a wardrive log holds');

@@ -54,4 +54,7 @@
 #define SPI_READ_FREQUENCY    20000000
 
 #define TFT_INVERSION_ON
-#define TFT_RGB_ORDER TFT_BGR
+// RGB, not Freenove's BGR: on this fork's FNK0104 red and blue came out
+// swapped with BGR, and COLOR ORDER: SWAPPED put them right (2026-12-05).
+// COLOR ORDER in Settings still flips it for a panel that wants BGR.
+#define TFT_RGB_ORDER TFT_RGB
