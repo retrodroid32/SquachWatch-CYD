@@ -334,7 +334,10 @@ enum class AppState : uint8_t {
                            // cooldown and wake. See ui_alertrules.h.
     WATCH_LIST       = 45, // WATCH TARGETS (fork extra): every watched device. See ui_watchalert.h.
     HUNT_LIST        = 46, // HUNT TARGETS (fork extra): every HUNT target, ranked. See ui_hunt.h.
-    SD_FILES         = 47  // SD FILES (fork extra): browse, preview, delete, wipe all. See ui_sd_browser.h.
+    SD_FILES         = 47, // SD FILES (fork extra): browse, preview, delete, wipe all. See ui_sd_browser.h.
+#if defined(WIO_TRACKER_L2_PRO)
+    LORA_TEXT        = 48, // touch editor for the handheld radio pages (upstream's 44: the fork's 44-47 were taken)
+#endif
 };
 
 enum class ButtonId : uint8_t {

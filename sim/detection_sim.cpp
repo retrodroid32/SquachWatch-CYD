@@ -44,6 +44,8 @@ void SdLog::browseUnlock() {}
 void SdLog::browseFault() {}
 bool SdLog::rescan() { return false; }
 bool SdLog::wipeAllFiles() { return false; }
+void SdLog::release() {}
+bool SdLog::resume() { return _ready; }
 
 // ---- DetectionEngine -------------------------------------------------
 #if SQUACH_MESH

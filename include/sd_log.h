@@ -54,6 +54,13 @@ public:
     uint32_t mountAttempts() const { return _mountAttempts; }
     bool remounting() const { return _remounting; }
 
+    // HUMAN SENSING on a board with no PSRAM (upstream v1.52.0): the mount
+    // holds the FAT driver's buffers, which sensing needs. release()
+    // unmounts for the visit; resume() mounts again after, only if release()
+    // was what unmounted it. Rows seen meanwhile are not logged.
+    void release();
+    bool resume();
+
 private:
     static constexpr size_t BUF_FLUSH_AT = 384;
     SdPending::Queue _pending;
@@ -67,6 +74,8 @@ private:
     void serviceWritesLocked();
 
     volatile bool _ready = false;
+    volatile bool _released = false;  // unmounted by release(), not by a missing card
+    bool     _packMounted = false;    // what ALLEY CAT's pack last saw (tick())
     volatile bool _browsing = false;
     volatile bool _rescan = false;
     volatile bool _remounting = false;
