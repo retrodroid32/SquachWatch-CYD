@@ -1,2 +1,2 @@
-V151-TRIAL-18
-Freenove 2.8" RGB colour order (set COLOR ORDER back to NORMAL); device pills open fast and BACK/CLR respond; DIAGNOSTICS WARDRIVE line split; flasher says why WIGLE/SET TIME got no answer.
+V151-TRIAL-19
+Upstream v1.52.0 merged (ALLEY CAT, art packs, LORA CUSTOM, SAVE CHATS, sensing changes). ALLEY CAT on every board here incl. T-Deck and both Freenoves; ADD ART PACKS on the flasher. Plus TRIAL-18.
