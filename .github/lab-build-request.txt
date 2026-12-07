@@ -1,2 +1,2 @@
 V151-TRIAL-18
-Freenove 2.8" (FNK0104): RGB colour order by default (red and blue were swapped). After flashing, set SETTINGS > COLOR ORDER back to NORMAL. Otherwise as TRIAL-17.
+Freenove 2.8" RGB colour order (set COLOR ORDER back to NORMAL); device pills open fast and BACK/CLR respond; DIAGNOSTICS WARDRIVE line split; flasher says why WIGLE/SET TIME got no answer.
