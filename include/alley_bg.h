@@ -29,6 +29,11 @@ class TFT_eSPI;
 #elif defined(CYD) && !defined(CYD35) && !defined(NM_CYD_C5) && !defined(WS_C5_35) && \
       !defined(WAVESHARE_C5) && !defined(CROWPANEL7) && !defined(AWOK)
   #define SQW_ART_PACK 1
+#elif defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(TDECK_PLUS)
+  // Fork: the S3 boards on this fork's flasher too. They have PSRAM, so the
+  // pack is read into it once (alley_bg.cpp, s_held), and the 3.5" gets her
+  // alley widened to its 480 (AlleyScene::fitWidth).
+  #define SQW_ART_PACK 1
 #endif
 #ifndef SQW_ART_PACK
   #define SQW_ART_PACK 0

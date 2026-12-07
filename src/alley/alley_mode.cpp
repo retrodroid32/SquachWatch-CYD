@@ -22,6 +22,7 @@ namespace {
 struct Runtime {
     AlleyCat cat;
     int  floor = 188, startX = 0, startY = 0;
+    int  screenW = 320, screenH = 240;   // the last frame's, for the touch tests
     bool clear = true, gestureMoved = false, wasDown = false;
     bool ignoreHeld = false, chromeGesture = false;
     int  environmentCapture = -1;
@@ -120,8 +121,11 @@ bool enabled() { return s_rt != nullptr; }
 
 bool backdrop(TFT_eSPI& t, uint32_t now, int ceiling, int floor, bool advance) {
     if (!wanted()) { leave(); return false; }
+    AlleyScene::fitWidth(t.width());   // her layout in this screen's pixels, before she is placed
     if (!enter(now)) return false;
     s_rt->floor = floor;
+    s_rt->screenW = t.width();
+    s_rt->screenH = t.height();
     if (!AlleyBg::drawScene(t, 0, t.height(), floor)) { AlleyBg::endFrame(); return false; }
     drawEffects(t, now, floor);
     if (advance) s_rt->cat.drawBehind(t, now, ceiling + 32, floor, true);
@@ -154,7 +158,7 @@ bool captures(bool down, int x, int y, uint32_t now, bool blockNew) {
         r.startY = y;
         r.gestureMoved = false;
         r.environmentCapture = -1;
-        const int w = 320, h = 240;
+        const int w = r.screenW, h = r.screenH;
         r.chromeGesture = blockNew || Theme::settingsButtonHit(x, y) || Theme::rotateButtonHit(x, y, w) ||
                           Theme::lockButtonHit(x, y, w) ||
                           Theme::hitTestButtonBar(x, y, w, h) != ButtonId::NONE;

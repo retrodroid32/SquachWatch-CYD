@@ -12,13 +12,15 @@ enum Role { CrateRole = 0, DumpsterRole = 1, VentRole = 2, DoorRole = 3, HatchRo
             DoorwayRole = 9, CustomRole = 10 };
 enum InteractionAction { NoAction = 0, EnterShop = 1, ExitShop = 2, ApproachAnchor = 3 };
 using Anchor = AlleyLayout::Anchor;
-inline const auto& anchors = AlleyLayout::AlleyAnchors;
-inline const auto& storeAnchors = AlleyLayout::StoreAnchors;
+// Copies, not references: fitWidth() below widens them for a screen wider
+// than her 320 (this fork: the Freenove 3.5" at 480).
+inline auto anchors = AlleyLayout::AlleyAnchors;
+inline auto storeAnchors = AlleyLayout::StoreAnchors;
 inline unsigned alleyAnchorCount = AlleyLayout::AlleyAnchorCount;
 inline unsigned storeAnchorCount = AlleyLayout::StoreAnchorCount;
-inline const auto& effects = AlleyLayout::Effects;
+inline auto effects = AlleyLayout::Effects;
 inline unsigned effectCount = AlleyLayout::EffectCount;
-inline const auto& interactions = AlleyLayout::Interactions;
+inline auto interactions = AlleyLayout::Interactions;
 inline unsigned interactionCount = AlleyLayout::InteractionCount;
 inline int depthMinimumPercent = AlleyLayout::DepthMinimumPercent, depthRangePercent = AlleyLayout::DepthRangePercent;
 inline int shopDepthMinimumPercent = AlleyLayout::ShopDepthMinimumPercent, shopDepthRangePercent = AlleyLayout::ShopDepthRangePercent;
@@ -145,6 +147,50 @@ inline int clampGroundX(int x, int feet, int floor, int bodyWidth, bool inStore 
     return low <= high ? std::clamp(x, low, high) : (left + right) / 2;
 }
 inline int shelfItemX(int i) { return shelfX[i]; }
+// Her layout is drawn for a 320-wide screen: every x in it (anchors, tap
+// boxes, the ground's corners, the effects, where she and her box start) and
+// her sizes are put in screen pixels for a screen `w` wide, from her
+// originals each time the width changes. Heights need nothing: they already
+// go through alleyY() against the floor. (Fork: ALLEY CAT on every board.)
+inline int fittedWidth = 320;
+inline void fitWidth(int w) {
+    if (w <= 0 || w == fittedWidth) return;
+    fittedWidth = w;
+    auto sx = [w](int v) { return v * w / 320; };
+    auto fitAnchors = [&](auto& dst, const auto& src) {
+        for (unsigned i = 0; i < dst.size(); ++i) {
+            dst[i] = src[i];
+            dst[i].x = sx(src[i].x);
+            dst[i].halfWidth = std::max(1, sx(src[i].halfWidth));
+            dst[i].tap[0] = sx(src[i].tap[0]);
+            dst[i].tap[2] = sx(src[i].tap[2]);
+        }
+    };
+    fitAnchors(anchors, AlleyLayout::AlleyAnchors);
+    fitAnchors(storeAnchors, AlleyLayout::StoreAnchors);
+    for (unsigned i = 0; i < effects.size(); ++i) {
+        effects[i] = AlleyLayout::Effects[i];
+        effects[i].x = sx(AlleyLayout::Effects[i].x);
+        effects[i].values[0] = sx(AlleyLayout::Effects[i].values[0]);   // a width, or the puff count (type 3)
+        if (effects[i].type == 3) effects[i].values[0] = AlleyLayout::Effects[i].values[0];
+    }
+    for (unsigned i = 0; i < interactions.size(); ++i) {
+        interactions[i] = AlleyLayout::Interactions[i];
+        interactions[i].rect[0] = sx(AlleyLayout::Interactions[i].rect[0]);
+        interactions[i].rect[2] = sx(AlleyLayout::Interactions[i].rect[2]);
+    }
+    for (int i = 0; i < 8; i += 2) {
+        groundArea[i] = sx(AlleyLayout::GroundArea[i]);
+        shopGroundArea[i] = sx(AlleyLayout::ShopGroundArea[i]);
+    }
+    for (int i = 0; i < 8; ++i) shelfX[i] = sx(AlleyLayout::ShelfX[i]);
+    alleyCatSpawn.x = sx(AlleyLayout::CatStartX);
+    shopCatSpawn.x  = sx(AlleyLayout::ShopCatStartX);
+    boxSpawn.x      = sx(AlleyLayout::BoxStartX);
+    shopBoxSpawn.x  = sx(AlleyLayout::ShopBoxStartX);
+    catBaseSize = sx(AlleyLayout::CatBaseSize);
+    boxBaseSize = sx(AlleyLayout::BoxBaseSize);
+}
 inline int shelfItemY(int i) { return shelfY[i]; }
 void drawEffects(TFT_eSPI& t, uint32_t now, int floor, bool inStore);
 void draw(TFT_eSPI& t, uint32_t now, int bottom);

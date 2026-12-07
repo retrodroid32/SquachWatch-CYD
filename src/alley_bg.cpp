@@ -47,15 +47,27 @@ uint8_t  s_key = 0xE3;
 // the heap (see SdLog::logEvent), and a big read goes straight from the
 // card into the destination this way. The file is opened and closed every
 // frame, so the pack never holds one of the card's two file slots.
+//
+// Fork: a board with PSRAM (the S3s) reads the whole pack into it once, when
+// the card is mounted, and draws from there: no card reads per frame at all,
+// which matters where the card shares the panel's bus (the T-Deck) and keeps
+// her off the SD log's one file slot.
 char s_path[32] = {0};
 int  s_fd = -1;
+uint8_t* s_held = nullptr;
+uint32_t s_heldLen = 0;
 bool srcOpen() {
-    if (s_fd >= 0) return true;
+    if (s_held || s_fd >= 0) return true;
     s_fd = ::open(s_path, O_RDONLY);
     return s_fd >= 0;
 }
 void srcClose() { if (s_fd >= 0) { ::close(s_fd); s_fd = -1; } }
 bool srcRead(uint32_t off, void* dst, size_t n) {
+    if (s_held) {
+        if ((uint64_t)off + n > s_heldLen) return false;
+        memcpy(dst, s_held + off, n);
+        return true;
+    }
     if (s_fd < 0 || ::lseek(s_fd, (off_t)off, SEEK_SET) != (off_t)off) return false;
     uint8_t* p = (uint8_t*)dst;
     while (n) {
@@ -66,6 +78,7 @@ bool srcRead(uint32_t off, void* dst, size_t n) {
     return true;
 }
 uint32_t srcSize() {
+    if (s_held) return s_heldLen;
     const off_t end = s_fd >= 0 ? ::lseek(s_fd, 0, SEEK_END) : -1;
     return end > 0 ? (uint32_t)end : 0;
 }
@@ -158,27 +171,31 @@ const uint8_t* dimLut() {
 struct Dst {
     TFT_eSPI* t = nullptr;
     uint8_t*  fb = nullptr;
-    int w = 0;
+    int w = 0, h = 0;
     inline void put(int x, int y, uint8_t v) {
         if (fb) fb[(size_t)y * w + x] = v;
         else    t->drawPixel(x, y, c565(v));
     }
 };
 
-// Where to draw: the 320x240 screen this pack was made for.
+// Where to draw: the 320x240 screen this pack was made for, or (fork) any
+// landscape screen at least that big, her picture widened to fit (the
+// Freenove 3.5" at 480x320).
 bool target(TFT_eSPI& t, Dst& d) {
-    if (!s_ready || t.width() != BG_W || t.height() != 240) return false;
+    if (!s_ready || t.width() < BG_W || t.height() < 240 || t.width() < t.height()) return false;
     d.t = &t;
     d.w = t.width();
+    d.h = t.height();
 #if defined(ARDUINO_ARCH_ESP32)
     // Bytes straight into the buffer only when this IS the 8-bit screen
     // buffer; anything else (the panel itself, after a failed allocation)
     // is not drawn at all. Pixel by pixel to the panel would be far too slow.
     FastSprite* s = g_frameSprite;
     if (!s || (TFT_eSPI*)s != &t || !frameBufferOk || s->getColorDepth() != 8 || !s->buf() ||
-        s->bufW() != BG_W || s->bufH() != 240) return false;
+        s->bufW() != t.width() || s->bufH() != t.height()) return false;
     d.fb = s->buf();
     d.w  = s->bufW();
+    d.h  = s->bufH();
 #endif
     return true;
 }
@@ -243,9 +260,15 @@ bool wordsRead(uint32_t off, void* dst, size_t n) {
 #else
     const bool wasOpen = true;
 #endif
-    if (!srcOpen()) return false;
-    const bool ok = srcRead(s_txOff + off, dst, n);
+#if defined(ARDUINO_ARCH_ESP32)
+    FramePush::busLock();
+#endif
+    bool ok = srcOpen();
+    if (ok) ok = srcRead(s_txOff + off, dst, n);
     if (!wasOpen) srcClose();
+#if defined(ARDUINO_ARCH_ESP32)
+    FramePush::busUnlock();
+#endif
     return ok;
 }
 // Group g's entry: its line count and the index of its first line.
@@ -286,9 +309,16 @@ bool paint(TFT_eSPI& t, uint8_t f, int feetX, int feetY, int size, bool mirror,
     left = top = right = bottom = 0;
     Dst d;
     if (f >= MIN_FRAMES || size <= 0 || !target(t, d)) return false;
-    if (!srcOpen()) { failed(false); return false; }
     uint8_t b[4];
-    if (!frameBox(f, b)) { failed(false); return false; }
+#if defined(ARDUINO_ARCH_ESP32)
+    FramePush::busLock();
+#endif
+    const bool boxOk = srcOpen() && frameBox(f, b);
+#if defined(ARDUINO_ARCH_ESP32)
+    srcClose();
+    FramePush::busUnlock();
+#endif
+    if (!boxOk) { failed(false); return false; }
     if (b[2] <= b[0]) return true;                     // an empty frame: nothing to show
     auto sc = [size](int v) { return v * size / FR; };
     // Mirrored, column i lands where column 47-i would.
@@ -303,7 +333,7 @@ bool paint(TFT_eSPI& t, uint8_t f, int feetX, int feetY, int size, bool mirror,
 #endif
     uint8_t rows[12 * FR];
     const uint32_t base = s_frOff + (uint32_t)f * FR_BYTES;
-    bool ok = true;
+    bool ok = srcOpen();
     for (int r0 = b[1] / 12 * 12; r0 < b[3] && ok; r0 += 12) {
         if (tp + sc(r0) >= yBottom) break;
         if (tp + sc(r0 + 12) <= yTop) continue;
@@ -328,6 +358,7 @@ bool paint(TFT_eSPI& t, uint8_t f, int feetX, int feetY, int size, bool mirror,
         }
     }
 #if defined(ARDUINO_ARCH_ESP32)
+    srcClose();   // fork: as in drawScene()
     FramePush::busUnlock();
 #endif
     failed(ok);
@@ -347,14 +378,14 @@ bool drawScene(TFT_eSPI& t, int yTop, int yBottom, int floor) {
         int r = y * BG_H / floor;
         return r >= BG_H ? BG_H - 1 : r;
     };
-    if (yBottom > 240) yBottom = 240;
+    if (yBottom > d.h) yBottom = d.h;
     const uint8_t* lut = dimLut();
 #if defined(ARDUINO_ARCH_ESP32)
     FramePush::busLock();
 #endif
     bool ok = srcOpen();
 #if defined(ARDUINO_ARCH_ESP32)
-    if (ok && yTop == 0) {
+    if (ok && yTop == 0 && d.w == BG_W) {
         // The whole picture in one read into the top of the buffer, then
         // spread over the band in place: downward from the bottom when the
         // floor is lower than 192 (a source row is never above where it
@@ -385,13 +416,24 @@ bool drawScene(TFT_eSPI& t, int yTop, int yBottom, int floor) {
     } else
 #endif
     if (ok) {
+        // A row at a time: the emulator, a band that does not start at the
+        // top, and (fork) a screen wider than 320, each screen column taking
+        // the art column under it. A row already read is not read again.
         uint8_t line[BG_W];
+        int last = -1;
         for (int y = yTop; y < yBottom && ok; y++) {
-            ok = srcRead(s_bgOff + (uint32_t)artRow(y) * BG_W, line, BG_W);
-            for (int x = 0; ok && x < BG_W; x++) d.put(x, y, lut ? lut[line[x]] : line[x]);
+            const int r = artRow(y);
+            if (r != last) { ok = srcRead(s_bgOff + (uint32_t)r * BG_W, line, BG_W); last = r; }
+            if (!ok) break;
+            if (d.fb && d.w == BG_W && !lut) { memcpy(d.fb + (size_t)y * d.w, line, BG_W); continue; }
+            for (int x = 0; x < d.w; x++) {
+                const uint8_t v = line[d.w == BG_W ? x : x * BG_W / d.w];
+                d.put(x, y, lut ? lut[v] : v);
+            }
         }
     }
 #if defined(ARDUINO_ARCH_ESP32)
+    srcClose();   // fork: not held past the bus lock -- the SD log shares the card's file slot
     FramePush::busUnlock();
 #endif
     failed(ok);
@@ -408,12 +450,23 @@ void cardMounted() {
 #if defined(ARDUINO_ARCH_ESP32)
     static const char* const PATHS[] = { "/sd/packs/ALLEYCAT.PAK", "/sd/ALLEYCAT.PAK" };
     s_ready = false;
+    srcClose();
+    free(s_held);          // fork: last mount's copy; this one is read afresh
+    s_held = nullptr;
+    s_heldLen = 0;
     s_boxKnown = 0;
     FramePush::busLock();
     for (const char* p : PATHS) {
         strncpy(s_path, p, sizeof s_path - 1);
         if (!srcOpen()) continue;
         const char* why = validate();
+        if (!why && psramFound()) {
+            // Fork: the whole pack into PSRAM, read once (see s_held).
+            const uint32_t n = srcSize();
+            uint8_t* buf = (uint8_t*)ps_malloc(n);
+            if (buf && srcRead(0, buf, n)) { free(s_held); s_held = buf; s_heldLen = n; }
+            else free(buf);
+        }
         srcClose();
         if (!why) { s_ready = true; break; }
         Serial.printf("[pack] %s is on the card but cannot be used: %s\n", p + 3, why);
@@ -427,6 +480,9 @@ void cardMounted() {
 void cardGone() {
 #if defined(ARDUINO_ARCH_ESP32)
     srcClose();
+    free(s_held);
+    s_held = nullptr;
+    s_heldLen = 0;
 #endif
     s_ready = false;
     Settings::setArtPackReady(false);
