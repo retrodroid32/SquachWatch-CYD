@@ -97,6 +97,7 @@ struct DiagnosticsInfo {
     uint32_t    loopFree;
     uint32_t    loopLargest;
     const char* resetReason;
+    const char* sdDetail = nullptr;   // the SD log's state (fork): MOUNTED, SD DEFERRED - LOW RAM, ...
     const char* boardName;
     // Which app slot is running, and the version in the other one (nullptr
     // when there is nothing there this board could switch to).
