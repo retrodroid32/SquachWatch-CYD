@@ -389,8 +389,20 @@ void SdLog::monitorEntry(void* ctx) {
             bool again=false;
 #if SQW_SD_RETAIN_CLASSIC
             if (!asked && !self->_everMounted) {
+                // Under the bus lock (fork, 2026-12-10): the panel shares this
+                // SPI peripheral, and the frame push can be mid-flight on the
+                // other core; a probe racing it reads garbage as "no card".
+                FramePush::busLock();
                 SdCardBackend::prepareDedicatedBus(false);
-                const bool present=SdCardBackend::probeDedicated()==0x01;
+                const uint8_t reply=SdCardBackend::probeDedicated();
+                FramePush::busUnlock();
+                const bool present=reply==0x01;
+                static uint32_t saidAt=0;
+                if (!saidAt || now-saidAt>60000u) {
+                    saidAt=now|1;
+                    Serial.printf("[sd] looking for a card: CMD0 answered 0x%02X (0x01 = card there), state: %s\n",
+                                  reply, self->_statusDetail);
+                }
                 if (!present) coldPresenceLatched=false;
                 else if ((!coldPresenceLatched || !strcmp(self->_statusDetail,"SD DEFERRED - LOW RAM"))
                          && now-lastTry>=10000u) {
