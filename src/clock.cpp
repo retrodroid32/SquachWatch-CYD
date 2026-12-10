@@ -606,6 +606,12 @@ static void consoleRxReport() {
     const uint32_t now = millis();
     if (now - at < 15000u) return;
     at = now;
+    // Quiet unless something came in or is waiting: the T-Deck's log showed
+    // the bytes arriving (TRIAL-21), so this is only for a board that stops.
+    static uint32_t lastGot = 0;
+    const bool waiting = usb_serial_jtag_ll_rxfifo_data_available();
+    if (s_consoleBytes == lastGot && !waiting) return;
+    lastGot = s_consoleBytes;
     Serial.printf("[console] rx got=%lu avail=%d fifo=%d ena=0x%lx raw=0x%lx st=0x%lx\n",
                   (unsigned long)s_consoleBytes, Serial.available(),
                   (int)usb_serial_jtag_ll_rxfifo_data_available(),

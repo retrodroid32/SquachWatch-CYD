@@ -61,6 +61,11 @@ public:
     void release();
     bool resume();
 
+    // An art pack being written (fork): the log keeps its rows queued and
+    // the monitor leaves the card alone meanwhile, because the classic CYD's
+    // card has one file slot and the pack's file holds it between blocks.
+    static void holdForPack(bool on);
+
 private:
     static constexpr size_t BUF_FLUSH_AT = 384;
     SdPending::Queue _pending;
@@ -75,6 +80,7 @@ private:
 
     volatile bool _ready = false;
     volatile bool _released = false;  // unmounted by release(), not by a missing card
+    static volatile bool s_packHold;
     bool     _packMounted = false;    // what ALLEY CAT's pack last saw (tick())
     volatile bool _browsing = false;
     volatile bool _rescan = false;

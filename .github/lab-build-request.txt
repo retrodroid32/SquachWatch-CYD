@@ -1,2 +1,2 @@
-V151-TRIAL-21
-2.8" CYD: SD options show again and the card mounts with less free RAM (DIAGNOSTICS SD line). S3 console: [console] rx report every 15 s. Otherwise as TRIAL-20.
+V151-TRIAL-22
+2.8" CYD: SD card mounts with less free RAM (26K/12K), SD log holds off while ADD ART PACKS writes. ALLEY and PET console commands on the S3 boards. Otherwise as TRIAL-21.
