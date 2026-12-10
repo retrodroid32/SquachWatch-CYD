@@ -48,15 +48,10 @@ bool mount(uint8_t files) {
     return SD.begin(CS, SPI, 4000000, "/sd", files);
 #else
     SPI.begin(18,19,23,CS);
-    // 20 MHz first, as upstream v1.52.0 mounts it, for ALLEY CAT: her picture
-    // is read off the card every frame here (no PSRAM), 139 ms at 4 MHz and
-    // 38 ms at 20 (upstream's soak board). A card that will not start that
-    // fast gets the 4 MHz this fork has always used, and the log says so.
-    if (SD.begin(CS, SPI, 20000000, "/sd", files)) return true;
-    SD.end();
-    const bool slow = SD.begin(CS, SPI, 4000000, "/sd", files);
-    if (slow) Serial.println("[sd] the card would not run at 20 MHz; mounted at 4");
-    return slow;
+    // 4 MHz, as this fork has always mounted it. TRIAL-19 tried upstream
+    // v1.52.0's 20 MHz (for ALLEY CAT's per-frame read) and the 2.8" CYD lost
+    // its card altogether (2026-12-10).
+    return SD.begin(CS, SPI, 4000000, "/sd", files);
 #endif
 }
 void end() { SQW_CARD.end(); }
