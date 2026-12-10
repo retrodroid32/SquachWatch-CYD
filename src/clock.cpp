@@ -578,6 +578,7 @@ void tick(uint32_t now) {
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT && defined(CONFIG_IDF_TARGET_ESP32S3)
 #define SQW_USB_RX_RESCUE 1
 #include <hal/usb_serial_jtag_ll.h>
+#include <soc/usb_serial_jtag_struct.h>
 static uint8_t s_rescued[64];
 static uint8_t s_rescuedLen = 0, s_rescuedAt = 0;
 static bool    s_rxWasWaiting = false;
@@ -595,7 +596,29 @@ static void rescueUsbRx() {
     }
     s_rxWasWaiting = waiting;
 }
+static uint32_t s_consoleBytes = 0;
+// Every 15 seconds while the cable is in: what the USB port's receive side
+// looks like, for the boards that would not answer (TRIAL-20). got = bytes
+// this console took; fifo = bytes waiting in the hardware; ena/raw = the
+// receive interrupt enabled / pending.
+static void consoleRxReport() {
+    static uint32_t at = 0;
+    const uint32_t now = millis();
+    if (now - at < 15000u) return;
+    at = now;
+    Serial.printf("[console] rx got=%lu avail=%d fifo=%d ena=0x%lx raw=0x%lx st=0x%lx\n",
+                  (unsigned long)s_consoleBytes, Serial.available(),
+                  (int)usb_serial_jtag_ll_rxfifo_data_available(),
+                  (unsigned long)USB_SERIAL_JTAG.int_ena.val, (unsigned long)USB_SERIAL_JTAG.int_raw.val,
+                  (unsigned long)USB_SERIAL_JTAG.int_st.val);
+}
+static int consoleByteRaw();
 static int consoleByte() {
+    const int c = consoleByteRaw();
+    if (c >= 0) s_consoleBytes++;
+    return c;
+}
+static int consoleByteRaw() {
     if (Serial.available() > 0) return Serial.read();
     if (s_rescuedAt < s_rescuedLen) return s_rescued[s_rescuedAt++];
     return -1;
@@ -617,6 +640,7 @@ void pollSerial() {
 
 #if SQW_USB_RX_RESCUE
     rescueUsbRx();
+    consoleRxReport();
 #endif
     for (;;) {
         const int c = consoleByte();
