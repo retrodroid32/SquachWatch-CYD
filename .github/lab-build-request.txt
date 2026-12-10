@@ -1,2 +1,2 @@
-V151-TRIAL-20
-S3 boards (T-Deck, Freenoves) hear the cable again (stuck USB receive taken from the loop); classic CYD SD card back to 4 MHz; ADD ART PACKS shows the card error. Otherwise as TRIAL-19.
+V151-TRIAL-21
+2.8" CYD: SD options show again and the card mounts with less free RAM (DIAGNOSTICS SD line). S3 console: [console] rx report every 15 s. Otherwise as TRIAL-20.
