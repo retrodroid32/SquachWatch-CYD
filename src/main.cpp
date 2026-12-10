@@ -13978,6 +13978,7 @@ void loop() {
             }
 #endif
             info.resetReason = resetReasonName();
+            info.sdDetail = Theme::sdStatus() == Theme::SdStatus::NO_SLOT ? nullptr : engine.sd().statusDetail();
             info.loopFree    = s_loopHeapFree;
             info.loopLargest = s_loopHeapLargest;
             info.otaSlot  = OtaCore::runningSlot();

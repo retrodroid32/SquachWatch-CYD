@@ -120,6 +120,9 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
     }
     y = drawLine(t, y, Theme::CYAN, "HEAP:", "%lu free / %lu largest",
                  (unsigned long)info.freeHeap, (unsigned long)info.largestBlock);
+    // The card (fork): why it is not mounted, when it is not.
+    if (info.sdDetail)
+        y = drawLine(t, y, strcmp(info.sdDetail, "MOUNTED") == 0 ? Theme::GREEN : Theme::AMBER, "SD:", "%s", info.sdDetail);
 #if defined(CYD_GPS)
     if (info.gpsShown) {
         if (info.gpsGood == 0)

@@ -52,6 +52,10 @@ bool SdLog::begin() {
     if (_ready) return true;
     if (!HAS_SLOT) return false;
     _slot=true;
+    // There is a slot: SD FILES, the SD icon and DIAGNOSTICS' SD line show
+    // from here on, mounted or not. Left at NO_SLOT, a card that waited for
+    // RAM hid every SD option on the 2.8" CYD (2026-12-10).
+    Theme::setSdStatus(Theme::SdStatus::ABSENT);
     // Classic CYDs and SDMMC builds mount only after mesh/radios reserve RAM.
 #if SQW_SD_RETAIN_CLASSIC || SQW_SDMMC_BACKEND
     _statusDetail="SD DEFERRED UNTIL RADIOS READY";
@@ -69,8 +73,20 @@ bool SdLog::mount() {
     const size_t largest=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
     ++_mountAttempts;
 #if SQW_SD_RETAIN_CLASSIC
-    if (freeHeap<45000u || largest<28000u) {
-        _statusDetail="SD DEFERRED - LOW RAM"; return false;
+    // R16 asked 45000/28000 here: the mount takes about 16 KB, and at boot it
+    // starved the mesh crypto self-test. The mount now comes after that test
+    // (startMonitor() follows MeshTalk::begin()), and on v1.52.0 the 2.8"
+    // CYD never had 45 KB free once its radios were up, so the card was
+    // never mounted at all. 34000/18000 leaves about 18 KB after it.
+    if (freeHeap<34000u || largest<18000u) {
+        _statusDetail="SD DEFERRED - LOW RAM";
+        static uint32_t saidAt = 0;
+        if (!saidAt || millis() - saidAt > 60000u) {
+            saidAt = millis() | 1;
+            Serial.printf("[sd] not mounting: %lu free, %lu largest (needs 34000/18000)\n",
+                          (unsigned long)freeHeap, (unsigned long)largest);
+        }
+        return false;
     }
 #elif SQW_SDMMC_BACKEND
     if (freeHeap<20000u || largest<8192u) {
