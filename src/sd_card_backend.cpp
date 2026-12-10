@@ -48,9 +48,8 @@ bool mount(uint8_t files) {
     return SD.begin(CS, SPI, 4000000, "/sd", files);
 #else
     SPI.begin(18,19,23,CS);
-    // 4 MHz, as this fork has always mounted it. TRIAL-19 tried upstream
-    // v1.52.0's 20 MHz (for ALLEY CAT's per-frame read) and the 2.8" CYD lost
-    // its card altogether (2026-12-10).
+    // 4 MHz, as this fork has always mounted and validated it (upstream
+    // v1.52.0 mounts at 20 MHz for ALLEY CAT's per-frame read; not taken).
     return SD.begin(CS, SPI, 4000000, "/sd", files);
 #endif
 }

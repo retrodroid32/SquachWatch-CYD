@@ -77,13 +77,14 @@ bool SdLog::mount() {
     // starved the mesh crypto self-test. The mount now comes after that test
     // (startMonitor() follows MeshTalk::begin()), and on v1.52.0 the 2.8"
     // CYD never had 45 KB free once its radios were up, so the card was
-    // never mounted at all. 34000/18000 leaves about 18 KB after it.
-    if (freeHeap<34000u || largest<18000u) {
+    // never mounted at all. Upstream mounts here with no floor; this keeps
+    // a small one (the mount's own ~16 KB, in blocks of a few KB, plus room).
+    if (freeHeap<26000u || largest<12000u) {
         _statusDetail="SD DEFERRED - LOW RAM";
         static uint32_t saidAt = 0;
         if (!saidAt || millis() - saidAt > 60000u) {
             saidAt = millis() | 1;
-            Serial.printf("[sd] not mounting: %lu free, %lu largest (needs 34000/18000)\n",
+            Serial.printf("[sd] not mounting: %lu free, %lu largest (needs 26000/12000)\n",
                           (unsigned long)freeHeap, (unsigned long)largest);
         }
         return false;
@@ -209,8 +210,11 @@ bool SdLog::flushLocked() {
     __atomic_fetch_add(&_written,(uint32_t)batch.rows,__ATOMIC_RELAXED);
     return true;
 }
+volatile bool SdLog::s_packHold = false;
+void SdLog::holdForPack(bool on) { s_packHold = on; }
+
 void SdLog::serviceWritesLocked() {
-    if (!_ready || _browsing) return;
+    if (!_ready || _browsing || s_packHold) return;
     const size_t n=pendingBytes();
     const uint32_t elapsed=millis()-_lastFlush;
     if (n && (elapsed>=1000u || (n>=BUF_FLUSH_AT && elapsed>=50u))) {
@@ -366,7 +370,7 @@ void SdLog::monitorEntry(void* ctx) {
         const uint32_t now = millis();
         if (!woken && !self->_rescan && now-lastHealth<2500u) { self->unlock(); continue; }
         lastHealth=now;
-        if (self->_ready && !self->_browsing && !self->pendingBytes() && now - self->_lastIo > 2000) {
+        if (self->_ready && !self->_browsing && !s_packHold && !self->pendingBytes() && now - self->_lastIo > 2000) {
             FramePush::busLock();
 #if SQW_SDMMC_BACKEND
             File root = CARD.open("/");

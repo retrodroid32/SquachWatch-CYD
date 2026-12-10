@@ -3,6 +3,7 @@
 #include <string.h>
 #include "art_packs.h"
 #include "alley_bg.h"
+#include "sd_log.h"
 
 #if SQW_ART_PACK && defined(ARDUINO_ARCH_ESP32)
 
@@ -42,8 +43,11 @@ bool goodName(const char* n) {
 
 // Every pack the board knows about lets go of its file, and looks again
 // afterwards. ALLEY CAT is the only one so far.
-void packsLetGo()   { AlleyBg::cardGone(); }
-void packsLookAgain() { AlleyBg::cardMounted(); }
+// Fork: the SD log holds off while a pack is written (SdLog::holdForPack):
+// on the classic CYD the card has one file slot, and the pack's file keeps
+// it between blocks.
+void packsLetGo()   { AlleyBg::cardGone(); SdLog::holdForPack(true); }
+void packsLookAgain() { SdLog::holdForPack(false); AlleyBg::cardMounted(); }
 
 void pathOf(char* out, size_t cap, const char* name, const char* ext) {
     snprintf(out, cap, "%s/%s.%s", DIR_PATH, name, ext);
@@ -199,11 +203,13 @@ int newFile(const char* name) {
     if (!goodName(name)) return -1;
     char tmp[40];
     pathOf(tmp, sizeof tmp, name, "NEW");
+    SdLog::holdForPack(true);   // fork: see packsLetGo()
     FramePush::busLock();
     ::mkdir(DIR_PATH, 0777);
     ::unlink(tmp);
     const int fd = ::open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     FramePush::busUnlock();
+    if (fd < 0) SdLog::holdForPack(false);
     return fd;
 }
 
@@ -218,6 +224,7 @@ bool finish(int fd, const char* name, bool ok) {
     FramePush::busLock();
     ::close(fd);
     FramePush::busUnlock();
+    SdLog::holdForPack(false);
     if (ok) {
         strncpy(s_swapName, name, sizeof s_swapName - 1);
         s_swapName[sizeof s_swapName - 1] = 0;
