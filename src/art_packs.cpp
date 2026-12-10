@@ -1,4 +1,6 @@
 // Art packs onto the SD card over the cable -- see include/art_packs.h.
+#include <errno.h>
+#include <string.h>
 #include "art_packs.h"
 #include "alley_bg.h"
 
@@ -102,12 +104,18 @@ bool put(const char* name, uint32_t size, uint32_t want) {
     // out and the stock pet stands in until the new file is checked.
     packsLetGo();
     FramePush::busLock();
-    ::mkdir(DIR_PATH, 0777);
+    const int mk = ::mkdir(DIR_PATH, 0777);
+    const int mkErr = mk == 0 ? 0 : errno;
     ::unlink(tmp);
     const int fd = ::open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    const int openErr = fd < 0 ? errno : 0;
     FramePush::busUnlock();
     if (fd < 0) {
-        Serial.println("[pack] put failed: cannot write to the card (is one in?)");
+        // Fork: why, too. ENOENT with the folder not made is a card that is
+        // not mounted; EMFILE/ENFILE is the classic CYD's one file slot taken;
+        // EIO is the card itself.
+        Serial.printf("[pack] put failed: cannot write to the card (is one in?) [open errno %d %s, mkdir errno %d]\n",
+                      openErr, strerror(openErr), mkErr);
         packsLookAgain();
         return false;
     }

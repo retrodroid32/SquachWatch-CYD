@@ -1,2 +1,2 @@
-V151-TRIAL-19
-Upstream v1.52.0 merged (ALLEY CAT, art packs, LORA CUSTOM, SAVE CHATS, sensing changes). ALLEY CAT on every board here incl. T-Deck and both Freenoves; ADD ART PACKS on the flasher. Plus TRIAL-18.
+V151-TRIAL-20
+S3 boards (T-Deck, Freenoves) hear the cable again (stuck USB receive taken from the loop); classic CYD SD card back to 4 MHz; ADD ART PACKS shows the card error. Otherwise as TRIAL-19.

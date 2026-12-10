@@ -562,6 +562,48 @@ void tick(uint32_t now) {
     s_prefs.putUInt("last", nowEpoch());
 }
 
+// Fork: the native-USB console on the S3s could go deaf for good. The core
+// here (arduino-esp32 2.0.14) clears the USB port's receive interrupt in
+// HWCDC::begin(), so bytes that arrived before it (a host already talking
+// while the board boots) leave the flag cleared with data still in the
+// FIFO, the interrupt never fires again, and Serial.available() stays 0
+// until a restart (arduino-esp32 #9316, fixed upstream in #9327). The T-Deck
+// and Freenoves answered nothing from the flasher page or a console. If
+// the FIFO still holds bytes the interrupt has not taken over two polls in
+// a row, the loop takes them itself; draining the FIFO lets the next
+// packet raise the interrupt again.
+#if defined(ESP32)
+#include <sdkconfig.h>
+#endif
+#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT && defined(CONFIG_IDF_TARGET_ESP32S3)
+#define SQW_USB_RX_RESCUE 1
+#include <hal/usb_serial_jtag_ll.h>
+static uint8_t s_rescued[64];
+static uint8_t s_rescuedLen = 0, s_rescuedAt = 0;
+static bool    s_rxWasWaiting = false;
+static void rescueUsbRx() {
+    if (s_rescuedAt < s_rescuedLen || Serial.available() > 0) { s_rxWasWaiting = false; return; }
+    const bool waiting = usb_serial_jtag_ll_rxfifo_data_available();
+    if (waiting && s_rxWasWaiting) {
+        s_rescuedLen = (uint8_t)usb_serial_jtag_ll_read_rxfifo(s_rescued, sizeof s_rescued);
+        s_rescuedAt = 0;
+        usb_serial_jtag_ll_clr_intsts_mask(USB_SERIAL_JTAG_INTR_SERIAL_OUT_RECV_PKT);
+        static bool said = false;
+        if (s_rescuedLen && !said) { said = true; Serial.println("[console] USB receive was stuck; reading it from the loop"); }
+        s_rxWasWaiting = false;
+        return;
+    }
+    s_rxWasWaiting = waiting;
+}
+static int consoleByte() {
+    if (Serial.available() > 0) return Serial.read();
+    if (s_rescuedAt < s_rescuedLen) return s_rescued[s_rescuedAt++];
+    return -1;
+}
+#else
+static int consoleByte() { return Serial.available() > 0 ? Serial.read() : -1; }
+#endif
+
 void pollSerial() {
     // A line buffer rather than a parser. Anything that is not the one
     // command is answered and dropped -- this is a debug port, and silence
@@ -573,11 +615,17 @@ void pollSerial() {
 #endif
     static uint8_t len = 0;
 
-    while (Serial.available() > 0) {
-        const int c = Serial.read();
+#if SQW_USB_RX_RESCUE
+    rescueUsbRx();
+#endif
+    for (;;) {
+        const int c = consoleByte();
         if (c < 0) break;
-        if (c == '\r') continue;
-        if (c != '\n') {
+        // Fork: CR ends a line too. Some consoles (ESP Web Tools' among
+        // them) send Enter as a bare CR, and with only LF counted the line
+        // was never finished: the board looked deaf. CR LF makes an empty
+        // line after it, which is skipped below.
+        if (c != '\n' && c != '\r') {
             if (len < sizeof(line) - 1) line[len++] = (char)c;
             continue;   // keep reading; an over-long line is truncated, not split
         }
