@@ -144,6 +144,10 @@ jobs:
           done
       - name: Flash room per board
         run: python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus
+      - name: RAM per symbol, 2.8" CYD (largest 60)
+        run: |
+          NM=$(ls ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-nm)
+          $NM -S --size-sort -t d -C .pio/build/cyd/firmware.elf | awk '$3 ~ /^[bBdD]$/' | tail -60
       - name: Package merged images
         if: always()
         run: |
