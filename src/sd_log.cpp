@@ -59,6 +59,12 @@ static const bool HAS_SLOT = false;
 static const bool HAS_SLOT = true;
 #endif
 
+#if SQW_SD_RETAIN_CLASSIC
+// One sector buffer for the boot mount and the loop's remounts (the repair
+// reads through it): RAM is what keeps the 2.8" CYD's card from mounting.
+static uint8_t s_loopSector[512];
+#endif
+
 bool SdLog::begin() {
     if (_ready) return true;
     if (!HAS_SLOT) return false;
@@ -77,8 +83,7 @@ bool SdLog::begin() {
     // its mesh crypto self-test short of RAM; on v1.52.0's base the wait
     // never ended instead, the RAM only shrinking once everything was up.
     if (!_mutex) _mutex=(void*)xSemaphoreCreateMutex();
-    static uint8_t sector[512];
-    const bool ok=remount(sector);
+    const bool ok=remount(s_loopSector);
     Serial.printf("[sd] at boot: %s, heap now %lu free, %lu largest\n", _statusDetail,
                   (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
                   (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
@@ -102,7 +107,11 @@ bool SdLog::mount() {
     // CYD never had 45 KB free once its radios were up, so the card was
     // never mounted at all. Upstream mounts here with no floor; this keeps
     // a small one (the mount's own ~16 KB, in blocks of a few KB, plus room).
-    if (freeHeap<26000u || largest<12000u) {
+    // 18000/11000 now (2026-12-11): the 2.8" CYD read 19K free / 17K
+    // largest at the mount and stayed off. The mount is about 9.5 KB here,
+    // one block for the FAT context and its one file's buffer (4 KB sectors)
+    // and a little for the card's driver, so this leaves ~8 KB.
+    if (freeHeap<18000u || largest<11000u) {
         // The numbers in the status itself (fork, 2026-12-11): the 2.8"
         // CYD's console runs at 2 Mbaud, which the flasher's console cannot
         // read, so DIAGNOSTICS' SD line is where they can be seen.
@@ -113,7 +122,7 @@ bool SdLog::mount() {
         static uint32_t saidAt = 0;
         if (!saidAt || millis() - saidAt > 60000u) {
             saidAt = millis() | 1;
-            Serial.printf("[sd] not mounting: %lu free, %lu largest (needs 26000/12000)\n",
+            Serial.printf("[sd] not mounting: %lu free, %lu largest (needs 18000/11000)\n",
                           (unsigned long)freeHeap, (unsigned long)largest);
         }
         return false;
@@ -359,14 +368,13 @@ void SdLog::tick() {
         // status (DIAGNOSTICS' SD line); a tick() that only remounted after
         // a probe of its own answered left a 2.8" CYD on SD DEFERRED - LOW
         // RAM for good with 31 KB free (2026-12-11).
-        static uint8_t sector[512];
         static uint32_t lookAt=0;
         const bool noCard=!strcmp(_statusDetail,"NO CARD RESPONSE");
         if (!_ready && !_released && !_rescan && now-lookAt>=(noCard?30000u:10000u)) {
             lookAt=now;
             _rescan=true;
         }
-        if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(sector); }
+        if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(s_loopSector); }
 #else
         if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(nullptr); }
 #endif
