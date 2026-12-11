@@ -32,7 +32,11 @@ static const uint8_t SD_MAX_FILES = 2;
 #endif
 // Upstream asynchronous panel buses already have FramePush arbitration.
 // Other shared SPI boards must serialize mount/write with the loop.
-#if defined(AWOK) || defined(CYD35) || defined(CARDPUTER_ADV)
+// The classic CYDs too (fork, 2026-12-11): with v1.52.0's frame and radios
+// up, a 2.8" CYD never had the ~24 KB the monitor task wanted, so its card
+// waited for good (SD WORKER DEFERRED - LOW RAM). The loop does the work
+// and no task's stack is spent on it.
+#if defined(AWOK) || defined(CYD35) || defined(CARDPUTER_ADV) || SQW_SD_RETAIN_CLASSIC
 static const bool LOOP_SD = true;
 #else
 static const bool LOOP_SD = false;
@@ -56,10 +60,22 @@ bool SdLog::begin() {
     // from here on, mounted or not. Left at NO_SLOT, a card that waited for
     // RAM hid every SD option on the 2.8" CYD (2026-12-10).
     Theme::setSdStatus(Theme::SdStatus::ABSENT);
-    // Classic CYDs and SDMMC builds mount only after mesh/radios reserve RAM.
-#if SQW_SD_RETAIN_CLASSIC || SQW_SDMMC_BACKEND
+    // SDMMC builds mount only after mesh/radios reserve RAM.
+#if SQW_SDMMC_BACKEND
     _statusDetail="SD DEFERRED UNTIL RADIOS READY";
     return false;
+#elif SQW_SD_RETAIN_CLASSIC
+    // The classic CYDs mount here, at boot, as upstream does (fork,
+    // 2026-12-11). R16 waited for the radios because the mount at boot left
+    // its mesh crypto self-test short of RAM; on v1.52.0's base the wait
+    // never ended instead, the RAM only shrinking once everything was up.
+    if (!_mutex) _mutex=(void*)xSemaphoreCreateMutex();
+    static uint8_t sector[512];
+    const bool ok=remount(sector);
+    Serial.printf("[sd] at boot: %s, heap now %lu free, %lu largest\n", _statusDetail,
+                  (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+    return ok;
 #else
     if (!_mutex) _mutex=(void*)xSemaphoreCreateMutex();
     const bool ok=mount();
@@ -321,7 +337,23 @@ void SdLog::tick() {
     const uint32_t now=millis();
     if (!_task && !LOOP_SD && now-retryAt>=10000u) { retryAt=now; startMonitor(); }
     if (!_task && lockTry(0)) {
+#if SQW_SD_RETAIN_CLASSIC
+        // No monitor here: RESCAN, and a card put in later (looked for every
+        // ten seconds while there is none), are remounted from the loop.
+        static uint8_t sector[512];
+        static uint32_t lookAt=0;
+        if (!_ready && !_released && !_rescan && now-lookAt>=10000u) {
+            lookAt=now;
+            FramePush::busLock();
+            SdCardBackend::prepareDedicatedBus(false);
+            const uint8_t reply=SdCardBackend::probeDedicated();
+            FramePush::busUnlock();
+            if (reply==0x01) _rescan=true;
+        }
+        if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(sector); }
+#else
         if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(nullptr); }
+#endif
         serviceWritesLocked(); unlock();
     }
     if (now-reportAt>=60000u) {
@@ -389,8 +421,20 @@ void SdLog::monitorEntry(void* ctx) {
             bool again=false;
 #if SQW_SD_RETAIN_CLASSIC
             if (!asked && !self->_everMounted) {
+                // Under the bus lock (fork, 2026-12-10): the panel shares this
+                // SPI peripheral, and the frame push can be mid-flight on the
+                // other core; a probe racing it reads garbage as "no card".
+                FramePush::busLock();
                 SdCardBackend::prepareDedicatedBus(false);
-                const bool present=SdCardBackend::probeDedicated()==0x01;
+                const uint8_t reply=SdCardBackend::probeDedicated();
+                FramePush::busUnlock();
+                const bool present=reply==0x01;
+                static uint32_t saidAt=0;
+                if (!saidAt || now-saidAt>60000u) {
+                    saidAt=now|1;
+                    Serial.printf("[sd] looking for a card: CMD0 answered 0x%02X (0x01 = card there), state: %s\n",
+                                  reply, self->_statusDetail);
+                }
                 if (!present) coldPresenceLatched=false;
                 else if ((!coldPresenceLatched || !strcmp(self->_statusDetail,"SD DEFERRED - LOW RAM"))
                          && now-lastTry>=10000u) {
