@@ -1,2 +1,2 @@
-V151-TRIAL-24
-Lab firmware files get a new address every build (no stale cached firmware). Build check that the classic CYD takes the SD mount-at-boot path. Otherwise as TRIAL-23.
+V151-TRIAL-25
+Classic CYD: SD mount retried every 10 s while not mounted; LOW RAM status shows the numbers on DIAGNOSTICS. Otherwise as TRIAL-24.
