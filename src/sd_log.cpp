@@ -14,6 +14,13 @@
 // everywhere else (sd_card_backend.h). Both are an fs::FS, so open/remove/
 // cardSize read the same either way.
 #include "sd_card_backend.h"
+// The 2.8"/3.2" classic CYDs must take the RETAIN path (mount at boot, the
+// loop's SD work): a check that the macros under it hold on this build.
+#if defined(ARDUINO_ARCH_ESP32) && defined(CYD) && !defined(AWOK) && !defined(CYD35) && \
+    !defined(RLPHANTOM) && !defined(RLPHANTOM_R) && !defined(NM_CYD_C5) && !defined(SQW_S3) && \
+    !defined(WS_C5_35) && !defined(WAVESHARE_C5) && !defined(CROWPANEL7) && !SQW_SD_RETAIN_CLASSIC
+#error "classic CYD build without SQW_SD_RETAIN_CLASSIC"
+#endif
 #define CARD SQW_CARD
 #include "sd_io_policy.h"
 #include "sd_recovery.h"
