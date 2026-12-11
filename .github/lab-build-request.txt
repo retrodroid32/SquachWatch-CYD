@@ -1,2 +1,2 @@
-V151-TRIAL-25
-Classic CYD: SD mount retried every 10 s while not mounted; LOW RAM status shows the numbers on DIAGNOSTICS. Otherwise as TRIAL-24.
+V151-TRIAL-26
+Classic CYD: SD mounts with 18K free / 11K block (was 26K/12K); ~2.3 KB RAM back on 320-wide boards. Otherwise as TRIAL-25.
