@@ -1,2 +1,2 @@
-V151-TRIAL-23
-Classic CYD: SD card mounted at boot as upstream does, SD work on the loop (no monitor task). Cold card probe under the bus lock. Otherwise as TRIAL-22.
+V151-TRIAL-24
+Lab firmware files get a new address every build (no stale cached firmware). Build check that the classic CYD takes the SD mount-at-boot path. Otherwise as TRIAL-23.
