@@ -59,7 +59,10 @@ jobs:
       # and the two -fast variants differ from their base build by one
       # -D flag, so they cannot break independently of it.
       - name: Build
-        run: pio run
+        run: |
+          pio run -e cyd
+          NM=$(ls ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-nm)
+          $NM -S --size-sort -t d -C .pio/build/cyd/firmware.elf | awk '$3 ~ /^[bBdD]$/' | tail -60
 
       # Compile the opt-in board without adding it to release publishing.
       - name: Build Elecrow CrowPanel Advance 7.0
