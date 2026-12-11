@@ -104,7 +104,11 @@ def main() -> None:
         ):
             out = f"lab-{lab_id}-{kind}.bin"
             shutil.copyfile(path, a.site / out)
-            parts.append({"path": out, "offset": offset})
+            # The build's version on the URL: the file names are the same
+            # every trial, and a browser or the Pages cache that still had
+            # the last trial's firmware.bin flashed THAT under a page saying
+            # the new trial (TRIAL-23's CYD kept TRIAL-22's SD code).
+            parts.append({"path": f"{out}?v={a.version}", "offset": offset})
         manifest = {
             "name": f"LAB {a.label} -- SquachWatch-CYD ({name})",
             "version": a.version,
