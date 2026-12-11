@@ -12,15 +12,31 @@ enum Role { CrateRole = 0, DumpsterRole = 1, VentRole = 2, DoorRole = 3, HatchRo
             DoorwayRole = 9, CustomRole = 10 };
 enum InteractionAction { NoAction = 0, EnterShop = 1, ExitShop = 2, ApproachAnchor = 3 };
 using Anchor = AlleyLayout::Anchor;
-// Copies, not references: fitWidth() below widens them for a screen wider
-// than her 320 (this fork: the Freenove 3.5" at 480).
+// Copies, not references, where fitWidth() below may widen them for a
+// screen wider than her 320 (this fork: the Freenove 3.5" at 480). On the
+// 320-wide boards they stay references: the 2.8" CYD needs the RAM.
+#if defined(FREENOVE_S3_35) || !defined(ARDUINO_ARCH_ESP32)   // the emulators can be any size
+#define ALLEY_FITS_WIDTH 1
 inline auto anchors = AlleyLayout::AlleyAnchors;
 inline auto storeAnchors = AlleyLayout::StoreAnchors;
+#else
+#define ALLEY_FITS_WIDTH 0
+inline const auto& anchors = AlleyLayout::AlleyAnchors;
+inline const auto& storeAnchors = AlleyLayout::StoreAnchors;
+#endif
 inline unsigned alleyAnchorCount = AlleyLayout::AlleyAnchorCount;
 inline unsigned storeAnchorCount = AlleyLayout::StoreAnchorCount;
+#if ALLEY_FITS_WIDTH
 inline auto effects = AlleyLayout::Effects;
+#else
+inline const auto& effects = AlleyLayout::Effects;
+#endif
 inline unsigned effectCount = AlleyLayout::EffectCount;
+#if ALLEY_FITS_WIDTH
 inline auto interactions = AlleyLayout::Interactions;
+#else
+inline const auto& interactions = AlleyLayout::Interactions;
+#endif
 inline unsigned interactionCount = AlleyLayout::InteractionCount;
 inline int depthMinimumPercent = AlleyLayout::DepthMinimumPercent, depthRangePercent = AlleyLayout::DepthRangePercent;
 inline int shopDepthMinimumPercent = AlleyLayout::ShopDepthMinimumPercent, shopDepthRangePercent = AlleyLayout::ShopDepthRangePercent;
@@ -154,6 +170,10 @@ inline int shelfItemX(int i) { return shelfX[i]; }
 // go through alleyY() against the floor. (Fork: ALLEY CAT on every board.)
 inline int fittedWidth = 320;
 inline void fitWidth(int w) {
+#if !ALLEY_FITS_WIDTH
+    (void)w;   // a 320-wide board: her layout as drawn
+    return;
+#else
     if (w <= 0 || w == fittedWidth) return;
     fittedWidth = w;
     auto sx = [w](int v) { return v * w / 320; };
@@ -190,6 +210,7 @@ inline void fitWidth(int w) {
     shopBoxSpawn.x  = sx(AlleyLayout::ShopBoxStartX);
     catBaseSize = sx(AlleyLayout::CatBaseSize);
     boxBaseSize = sx(AlleyLayout::BoxBaseSize);
+#endif
 }
 inline int shelfItemY(int i) { return shelfY[i]; }
 void drawEffects(TFT_eSPI& t, uint32_t now, int floor, bool inStore);
