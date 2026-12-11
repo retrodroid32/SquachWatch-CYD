@@ -1,2 +1,2 @@
-V151-TRIAL-22
-2.8" CYD: SD card mounts with less free RAM (26K/12K), SD log holds off while ADD ART PACKS writes. ALLEY and PET console commands on the S3 boards. Otherwise as TRIAL-21.
+V151-TRIAL-23
+Classic CYD: SD card mounted at boot as upstream does, SD work on the loop (no monitor task). Cold card probe under the bus lock. Otherwise as TRIAL-22.
