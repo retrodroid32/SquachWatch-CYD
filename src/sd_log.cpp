@@ -103,7 +103,13 @@ bool SdLog::mount() {
     // never mounted at all. Upstream mounts here with no floor; this keeps
     // a small one (the mount's own ~16 KB, in blocks of a few KB, plus room).
     if (freeHeap<26000u || largest<12000u) {
-        _statusDetail="SD DEFERRED - LOW RAM";
+        // The numbers in the status itself (fork, 2026-12-11): the 2.8"
+        // CYD's console runs at 2 Mbaud, which the flasher's console cannot
+        // read, so DIAGNOSTICS' SD line is where they can be seen.
+        static char why[48];
+        snprintf(why, sizeof why, "SD DEFERRED - LOW RAM %luK/%luK",
+                 (unsigned long)(freeHeap/1000), (unsigned long)(largest/1000));
+        _statusDetail=why;
         static uint32_t saidAt = 0;
         if (!saidAt || millis() - saidAt > 60000u) {
             saidAt = millis() | 1;
@@ -154,7 +160,7 @@ bool SdLog::remount(uint8_t* sector) {
             }
         } else {
             ok=mount();
-            if (!ok && strcmp(_statusDetail,"SD DEFERRED - LOW RAM")!=0) {
+            if (!ok && strncmp(_statusDetail,"SD DEFERRED - LOW RAM",21)!=0) {
                 const auto r=SdRecovery::diagnoseAndRepair(sector,SD_MAX_FILES);
                 _statusDetail=r.status;
                 if (r.ok) ok=mount();
@@ -347,15 +353,18 @@ void SdLog::tick() {
 #if SQW_SD_RETAIN_CLASSIC
         // No monitor here: RESCAN, and a card put in later (looked for every
         // ten seconds while there is none), are remounted from the loop.
+        // Not mounted: try again on its own -- every 10 s while the card is
+        // there but RAM was short, every 30 s while no card answers.
+        // remount() probes the card itself and leaves the reason in the
+        // status (DIAGNOSTICS' SD line); a tick() that only remounted after
+        // a probe of its own answered left a 2.8" CYD on SD DEFERRED - LOW
+        // RAM for good with 31 KB free (2026-12-11).
         static uint8_t sector[512];
         static uint32_t lookAt=0;
-        if (!_ready && !_released && !_rescan && now-lookAt>=10000u) {
+        const bool noCard=!strcmp(_statusDetail,"NO CARD RESPONSE");
+        if (!_ready && !_released && !_rescan && now-lookAt>=(noCard?30000u:10000u)) {
             lookAt=now;
-            FramePush::busLock();
-            SdCardBackend::prepareDedicatedBus(false);
-            const uint8_t reply=SdCardBackend::probeDedicated();
-            FramePush::busUnlock();
-            if (reply==0x01) _rescan=true;
+            _rescan=true;
         }
         if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(sector); }
 #else
@@ -443,7 +452,7 @@ void SdLog::monitorEntry(void* ctx) {
                                   reply, self->_statusDetail);
                 }
                 if (!present) coldPresenceLatched=false;
-                else if ((!coldPresenceLatched || !strcmp(self->_statusDetail,"SD DEFERRED - LOW RAM"))
+                else if ((!coldPresenceLatched || !strncmp(self->_statusDetail,"SD DEFERRED - LOW RAM",21))
                          && now-lastTry>=10000u) {
                     coldPresenceLatched=true; again=true;
                 }
