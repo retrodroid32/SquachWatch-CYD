@@ -870,7 +870,7 @@
     </div>
     <div class="identify-row">
       <button id="packBtn" class="identify-btn">[ ADD ART PACKS ]</button>
-      <p class="tool-desc">Puts the art packs (ALLEY CAT and friends) on the board's SD card over this cable. No card reader needed. 2.8in CYDs with a card in.</p>
+      <p class="tool-desc">Puts the art packs (ALLEY CAT and friends) on the board's SD card over this cable, then makes ALLEY CAT your pet. No card reader needed. Any board here, with a card in.</p>
       <div class="identify-result" id="packResult"></div>
     </div>
     <div class="identify-row">
@@ -2237,7 +2237,7 @@
       }
       if (!ls) throw new Error('the board never answered. Is it on, and running SquachWatch?');
       if (ls.indexOf('has no art packs') >= 0) {
-        packResult.textContent = 'This board doesn’t use art packs. For now they are for the 2.8in CYDs.';
+        packResult.textContent = 'This board doesn’t use art packs. Flash this site’s firmware for it first.';
         return;
       }
       var have = {};
@@ -2246,10 +2246,10 @@
         if (m) have[m[1].toUpperCase()] = m[3].toLowerCase();
       });
 
-      var done = [], skipped = [];
+      var done = [], skipped = [], onCard = {};
       for (var p = 0; p < list.length; p++) {
         var pk = list[p];
-        if (have[pk.file] === pk.body_crc) { skipped.push(pk.name); continue; }
+        if (have[pk.file] === pk.body_crc) { skipped.push(pk.name); onCard[pk.file.toUpperCase()] = 1; continue; }
         packResult.textContent = pk.name + ': downloading...';
         var data = new Uint8Array(await (await fetch('packs/' + pk.file, { cache: 'no-store' })).arrayBuffer());
         var crc = crc32(data);
@@ -2276,11 +2276,23 @@
           var why2 = fin.mark ? (await waitFor(['\n'], 1000)).before.replace(/^[:\s]+/, '') : 'no answer at the end';
           throw new Error(pk.name + ': ' + why2);
         }
+        onCard[pk.file.toUpperCase()] = 1;
         done.push(pk.name + (pk.credit ? ' (' + pk.credit.toLowerCase() + ')' : ''));
       }
       packResult.textContent = (done.length ? 'ADDED: ' + done.join(', ') + '.' : 'Nothing new.') +
         (skipped.length ? ' Already there: ' + skipped.join(', ') + '.' : '') +
         (done.length ? ' No restart needed.' : '');
+      // Fork: ALLEY CAT is a secret pet until earned, and the 2.8" CYD's
+      // console runs at 2 Mbaud, which ordinary consoles cannot type at. With
+      // her pack on the card, this port (already at the board's speed) sends
+      // ALLEY, which earns her and puts her out. She stays in SETTINGS >
+      // APPEARANCE > PET after that, to switch back and forth.
+      var hasAlley = !!onCard['ALLEYCAT.PAK'];
+      if (hasAlley) {
+        await send('\nALLEY\n');
+        var pet = await waitFor(['[pet] now'], 4000);
+        if (pet.mark) packResult.textContent += ' ALLEY CAT is your pet now (SETTINGS > APPEARANCE > PET to change).';
+      }
       if (done.length) say('New art on the card. I’m going to need a minute with it.', 7600);
     } catch (err) {
       packResult.className = 'identify-result err';
