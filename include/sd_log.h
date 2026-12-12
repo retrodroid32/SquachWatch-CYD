@@ -1,81 +1,106 @@
-// SquachWatch-CYD — optional buffered SD card event log
-// If the SD card is mounted at boot, each Detection is formatted as one CSV
-// line and queued in a small fixed RAM buffer before being appended to
-// /squachwatch-YYYYMMDD.log.
+// SquachWatch-CYD — optional SD card event log
+// If the SD card is mounted at boot, each Detection is appended to
+// /squachwatch-YYYYMMDD.log as one CSV line, one file per local day. Until the
+// clock is trusted the rows go to /squachwatch-nodate.log, because a guessed
+// date can be days behind.
+// Row columns: time (UTC "YYYY-MM-DDTHH:MM:SSZ", or millis() since boot when
+// the clock is not trusted), type, rssi, mac, channel, vendor, name. A GPS
+// build adds latitude, longitude and accuracy (see sd_row.h).
 // If the card is absent, every call is a silent no-op.
+//
+// Fork extras:
+//  - Rows are gathered in a small RAM buffer and written a batch at a time.
+//  - A failed, short or slow write (sd_io_policy.h) switches logging off
+//    rather than stalling the loop on every row: a card pulled out mid-run
+//    used to cost a timeout per detection.
+//  - A monitor task notices a card going and coming back (and RESCAN), so
+//    a card can be swapped without a restart. It does every remount itself;
+//    the loop never waits on one.
+//  - SD FILES (ui_sd_browser.h) browses the card through the same lock.
+//  - The title bar's SD icon follows all of this (Theme::setSdStatus).
 #pragma once
 #include <Arduino.h>
 #include "state.h"
+#include "sd_pending.h"
 
 class SdLog {
 public:
     bool begin();              // returns true if card mounted
     bool ready() const { return _ready; }
-    // Browser and monitor serialize individual SD I/O operations.
-    // The browser must not hold the mutex for its entire screen visit.
-    void browseBegin();
-    void browseEnd();
-    void browseFault();
-    bool browseLock();        // nonblocking: never wait for an SD timeout on UI task
-    void browseUnlock();
-    bool rescan();            // request async remount from SD monitor
-    bool wipeAllFiles();      // recursive file deletion; keeps FAT intact, double-confirmed
-    const char* wipeError() const { return _wipeError; }
-    const char* statusDetail() const { return _statusDetail; }
-    uint32_t mountAttempts() const { return _mountAttempts; }
-    uint32_t probeFailures() const { return _probeFailures; }
-    bool remounting() const { return _remounting; }
-    void startMonitor();       // mount-state monitor on a separate task (CYD boards)  // an explicit browse I/O failure (never polled)
     void logEvent(const Detection& d);
-    // Optional, loop-task-only WATCH/HUNT and EVIL TWIN forensic CSV rows.
-    // Uses the same bounded SD mutex and fail-closed I/O policy as logEvent.
-    void logTargetEvidence(const Detection& d, bool watched, bool hunted);
-    // WATCH-only BLE advertisement copy, max 64 bytes, queued from NimBLE
-    // and consumed on the loop task. No callbacks perform SD operations.
-    void logWatchAdvertisement(const uint8_t mac[6], const uint8_t* bytes,
-                               uint8_t len, uint16_t originalLen, int8_t rssi);
-    void tick();               // buffered flush / housekeeping (called from loop)
+    void tick();               // diagnostics and serialized fallback
+    void startMonitor();       // called after mesh initialization on low-memory boards
+    void noteDropped(uint32_t n=1) { __atomic_fetch_add(&_dropped,n,__ATOMIC_RELAXED); }
+    uint32_t droppedLines() const { return __atomic_load_n(&_dropped,__ATOMIC_RELAXED); }
     // Deletes every squachwatch log file on the card. For the security wipe --
     // the phrase and the ignore list live in NVS, but the detection history a
     // wipe must also erase is here. A no-op when no card is mounted.
     void wipe();
-private:
-    // One sector of fixed RAM is enough to batch several CSV rows without
-    // materially changing the memory profile of the radio/display-heavy builds.
-    // Flush before the buffer is completely full so one normal row can still
-    // arrive while an earlier batch is waiting for a retry.
-    static constexpr size_t WRITE_BUFFER_CAP = 512;
-    static constexpr size_t WRITE_BUFFER_FLUSH_AT = 384;
 
-    // Latched off on first write/open error; no repeated SPI retries.
-    volatile bool _ready = false;
-    volatile bool _browsing = false;
-    volatile bool _requestRescan = false;
-    volatile bool _remounting = false;
-    volatile uint32_t _mountAttempts = 0;
-    volatile uint32_t _probeFailures = 0;
-    const char* volatile _statusDetail = "NO SD CARD";
-    bool _everMounted = false;
-    // Original CYD only: keep Arduino SDFS's registered FAT/VFS context
-    // allocated across physical card removal. The underlying diskio drive
-    // and FATFS object remain owned by SDFS, never freed by this class.
+    // ---- SD FILES ----
+    // The browser takes the lock around each operation of its own, never for
+    // its whole visit, and never waits for it (a card being remounted would
+    // hang the screen): false means busy, try again.
+    void browseBegin();
+    void browseEnd();
+    bool browseLock();
+    void browseUnlock();
+    void discardQueuedFile(const char* path);
+    void browseFault();        // the browser's own read failed: the card is gone
+    bool rescan();             // ask the monitor for a remount now
+    bool wipeAllFiles();       // every file and folder; FAT itself stays. Twice-confirmed by the screen.
+    const char* wipeError() const { return _wipeError; }
+    const char* statusDetail() const { return _statusDetail; }
+    uint32_t mountAttempts() const { return _mountAttempts; }
+    bool remounting() const { return _remounting; }
+
+    // HUMAN SENSING on a board with no PSRAM (upstream v1.52.0): the mount
+    // holds the FAT driver's buffers, which sensing needs. release()
+    // unmounts for the visit; resume() mounts again after, only if release()
+    // was what unmounted it. Rows seen meanwhile are not logged.
+    void release();
+    bool resume();
+
+    // An art pack being written (fork): the log keeps its rows queued and
+    // the monitor leaves the card alone meanwhile, because the classic CYD's
+    // card has one file slot and the pack's file holds it between blocks.
+    static void holdForPack(bool on);
+
+private:
+    static constexpr size_t BUF_FLUSH_AT = 384;
+    SdPending::Queue _pending;
+    uint32_t _written = 0, _offline = 0;
     uint8_t _retainedPdrv = 0xFF;
     void* _retainedFs = nullptr;
     bool _retainedDetached = false;
-    char _wipeError[40] = {0};
-    void* _ioMutex = nullptr;   // FreeRTOS semaphore, opaque for PC emulator headers
-    void* _monitorTask = nullptr;
-    uint32_t _lastFlush = 0;
-    uint32_t _flushFailures = 0;
-    uint32_t _droppedLines = 0;
-    char     _filename[32] = {0};
-    char     _pending[WRITE_BUFFER_CAP] = {0};
-    uint16_t _pendingLen = 0;
+    bool remount(uint8_t* sector);
+    size_t pendingBytes();
+    void discardPending();
+    void serviceWritesLocked();
 
-    void openDaily();
-    bool remountRetained();   // same FAT/VFS context; reinitialize disk only
-    bool flushPending();
-    bool flushPendingLocked();
-    static void monitorEntry(void* ctx);
-    void disableAfterIoFailure(const char* operation);
+    volatile bool _ready = false;
+    volatile bool _released = false;  // unmounted by release(), not by a missing card
+    static volatile bool s_packHold;
+    bool     _packMounted = false;    // what ALLEY CAT's pack last saw (tick())
+    volatile bool _browsing = false;
+    volatile bool _rescan = false;
+    volatile bool _remounting = false;
+    volatile uint32_t _mountAttempts = 0;
+    const char* volatile _statusDetail = "NO SD CARD";
+    bool     _slot = false;          // this board has a slot and begin() tried it
+    bool     _everMounted = false;
+    uint8_t  _autoTries = 0;         // remounts tried since the card went
+    void*    _mutex = nullptr;       // FreeRTOS mutex: opaque to keep this header plain
+    void*    _task = nullptr;
+    uint32_t _lastFlush = 0;
+    uint32_t _lastIo = 0;
+    uint32_t _dropped = 0;
+    char     _wipeError[40] = {0};
+
+    bool     mount();                // the board's own begin(), unchanged from upstream
+    bool     lockTry(uint32_t waitMs);
+    void     unlock();
+    bool     flushLocked();
+    void     disable(const char* why);
+    static void monitorEntry(void* self);
 };

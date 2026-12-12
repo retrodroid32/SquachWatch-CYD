@@ -1,4 +1,4 @@
-// SquachWatch-CYD — persistent device-policies screen implementation
+// SquachWatch-CYD — ignored-devices screen implementation
 #include "ui_ignorelist.h"
 #include "ui_scroll.h"
 #include "theme.h"
@@ -8,18 +8,19 @@
 #include <stdio.h>
 
 static const int TOP_MARGIN = 16;
-static const int POLICY_W   = 82;     // width of the tappable policy zone
+static const int REMOVE_W   = 82;     // width of the tappable policy button
 static int g_scroll = 0;
 
 // Same fixed-height-at-size-2 approach Settings and the detection filter
 // use -- shared by drawing and hit-testing so the two cannot drift apart.
 static void computeGeom(TFT_eSPI& t, int screenH, int& top, int& bodyBottom, int& rowH) {
-    top = TOP_MARGIN + Theme::LIST_HEADING_H;
+    top = TOP_MARGIN + Theme::listHeadingH();
     bodyBottom = screenH - Theme::pinnedBackH(t.width()) - 2;
     // Two lines per row now -- type above, MAC below -- so this is a fixed
     // height rather than one derived from a single line of text.
+    // 48 on the large panels: a size-3 type over a body-font MAC.
     (void)t;
-    rowH = 32;
+    rowH = Theme::large() ? 48 : 32;
 }
 
 void uiIgnoreListInit(TFT_eSPI& t) {
@@ -35,15 +36,6 @@ void uiIgnoreListScroll(int delta) {
     // entry alone at the top of an otherwise empty screen.
 }
 
-static const char* policyName(IgnoreList::Policy p) {
-    switch (p) {
-        case IgnoreList::Policy::IGNORE:       return "IGNORE";
-        case IgnoreList::Policy::TRUSTED:      return "TRUSTED";
-        case IgnoreList::Policy::ALWAYS_ALERT: return "ALWAYS";
-        default:                               return "NORMAL";
-    }
-}
-
 static void drawRow(TFT_eSPI& t, int w, int y, int hgt, uint8_t idx) {
     const uint8_t* mac = IgnoreList::macAt(idx);
     if (!mac) return;
@@ -53,24 +45,28 @@ static void drawRow(TFT_eSPI& t, int w, int y, int hgt, uint8_t idx) {
     // muted something without telling you what, and the log entry that would
     // have answered that has usually scrolled out of the ring by then.
     const DetectionType ty = IgnoreList::typeAt(idx);
-    t.setTextSize(Theme::uiMenuTextSize(t));
+    Theme::menuFontOn(t, false);   // FONTS > MENUS
     t.setTextColor(Theme::colorFor(ty), Theme::BG);
     t.setCursor(6, y + 3);
     t.print(detectionTypeName(ty));
 
     char buf[20];
     Privacy::mac(buf, sizeof buf, mac);
-    t.setTextSize(1);
+    const int macY = y + 5 + t.fontHeight();   // under the type, whatever its size
+    Theme::bodyFontOn(t);
     t.setTextColor(Theme::WHITE, Theme::BG);
-    t.setCursor(6, y + 21);
+    t.setCursor(6, macY);
     t.print(buf);
+    Theme::bodyFontOff(t);
 
-    // Policy is the only active zone on the row. NORMAL is not stored, so a
-    // tap on ALWAYS that cycles to NORMAL removes the row entirely.
+    // The device's policy, as a button: each tap steps IGNORE -> TRUSTED ->
+    // ALWAYS -> off (the row goes). Its rect matches uiIgnoreListHitPolicy().
     const IgnoreList::Policy p = IgnoreList::policyAt(idx);
-    const int bw = POLICY_W - 8, bh = 20;
-    Theme::drawButton(t, w - POLICY_W + 2, y + (hgt - bh) / 2, bw, bh,
-                      policyName(p), p == IgnoreList::Policy::ALWAYS_ALERT);
+    const char* pn = p == IgnoreList::Policy::TRUSTED      ? "TRUSTED"
+                   : p == IgnoreList::Policy::ALWAYS_ALERT ? "ALWAYS"
+                   :                                         "IGNORE";
+    const int bw = REMOVE_W - 8, bh = 20;
+    Theme::drawButton(t, w - REMOVE_W + 2, y + (hgt - bh) / 2, bw, bh, pn, p == IgnoreList::Policy::ALWAYS_ALERT);
 
     t.drawFastHLine(4, y + hgt - 1, w - 8, Theme::PURPLE);
 }
@@ -96,14 +92,19 @@ void uiIgnoreListTick(TFT_eSPI& t, uint32_t now) {
         const char* m1 = "NO DEVICE POLICIES";
         t.setCursor((w - t.textWidth(m1)) / 2, h / 2 - 26);
         t.print(m1);
-        t.setTextSize(1);
+        Theme::bodyFontOn(t);
         t.setTextColor(Theme::CYAN, Theme::BG);
-        const char* m2 = "IGNORE a detection, then manage";
+#if defined(SQW_SMALL)
+        const char* m2 = "Pick IGNORE on an alert, then";
+#else
+        const char* m2 = "Tap IGNORE on an alert, then";
+#endif
         const char* m3 = "IGNORE / TRUSTED / ALWAYS here.";
         t.setCursor((w - t.textWidth(m2)) / 2, h / 2 + 2);
         t.print(m2);
-        t.setCursor((w - t.textWidth(m3)) / 2, h / 2 + 14);
+        t.setCursor((w - t.textWidth(m3)) / 2, h / 2 + 6 + t.fontHeight());
         t.print(m3);
+        Theme::bodyFontOff(t);
         return;
     }
 
@@ -118,10 +119,11 @@ void uiIgnoreListTick(TFT_eSPI& t, uint32_t now) {
     // longer than the screen without having to scroll to find out.
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%u / %u", (unsigned)n, (unsigned)IgnoreList::MAX);
-    t.setTextSize(1);
+    Theme::bodyFontOn(t);
     t.setTextColor(Theme::VAPOR_PURPLE, Theme::BG);
-    t.setCursor(w - t.textWidth(cnt) - 8, Theme::LIST_TOP + (Theme::LIST_HEADING_H - t.fontHeight()) / 2);
+    t.setCursor(w - t.textWidth(cnt) - 8, Theme::listHeadingY(t));
     t.print(cnt);
+    Theme::bodyFontOff(t);
 
     if ((int)n > (bodyBottom - top) / rowH) {
         Theme::drawScrollbar(t, w - 3, top, bodyBottom - top,
@@ -132,7 +134,7 @@ void uiIgnoreListTick(TFT_eSPI& t, uint32_t now) {
 uint8_t uiIgnoreListHitPolicy(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
     int top, bodyBottom, rowH;
     computeGeom(t, screenH, top, bodyBottom, rowH);
-    if (x < screenW - POLICY_W) return 0xFF;      // not in the policy column
+    if (x < screenW - REMOVE_W) return 0xFF;      // not in the policy column
 
     const uint8_t n = IgnoreList::count();
     uiClampScroll(g_scroll, (int)n, bodyBottom - top, rowH);

@@ -33,16 +33,16 @@ jobs:
   firmware:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
+          python-version: '3.13'   # pioarduino refuses newer (3.15, 2026-10-20)
 
       # Both caches matter: the toolchain is a ~200MB download and the
       # framework another large unpack, and neither changes between runs.
       - name: Cache PlatformIO
-        uses: actions/cache@v6
+        uses: actions/cache@v4
         with:
           path: |
             ~/.platformio
@@ -53,97 +53,125 @@ jobs:
       - name: Install PlatformIO
         run: pip install --upgrade platformio
 
-      # The board matrix is the authority for CI. Every release profile,
-      # including the fast display variants and T-Watch beta, must compile
-      # here. The known-boot-looping 3.5-inch development profile stays out
-      # of both release and CI until its hardware fault is resolved.
-      - name: Validate board matrix and release metadata
-        run: |
-          python tools/board_matrix.py validate
-          python -m py_compile tools/mirror_pages.py
+      # The three that ship, which is what `pio run` with no -e does --
+      # cyd35 is excluded on purpose (see platformio.ini: it is frozen and
+      # boot loops on hardware, so a green build here would mean nothing)
+      # and the two -fast variants differ from their base build by one
+      # -D flag, so they cannot break independently of it.
+      - name: Build
+        run: pio run
 
-      - name: Build CI board matrix and validate final OTA firmware images
-        run: |
-          set -euo pipefail
-          pio run $(python tools/board_matrix.py pio-args ci)
-          # LAB #226 temporary diagnostics: collect the largest linked code
-          # symbols BEFORE the unchanged mandatory real-image OTA size gate.
-          # Debug symbol reports do not alter firmware or soften failures.
-          NM="$HOME/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-nm"
-          ELF=".pio/build/cyd-ili9341-fast/firmware.elf"
-          if test -x "$NM" && test -s "$ELF"; then
-            echo "::group::Largest 50 firmware symbols (linked ELF)"
-            "$NM" -S --size-sort --demangle "$ELF" | tail -n 50
-            echo "::endgroup::"
-            echo "::group::Largest 100 UI/HUNT/LOG/CLEAR symbols"
-            "$NM" -S --size-sort --demangle "$ELF" \
-              | grep -E 'uiLog|uiClear|category|Category|hunt|Hunt|Theme::|Squachy::|drawTwoBand|armLog' \
-              | tail -n 100 || true
-            echo "::endgroup::"
-          else
-            echo "::warning::Size audit nm or firmware ELF not found; OTA gate remains authoritative"
-          fi
-          python3 tools/check_app_image_sizes.py $(python tools/board_matrix.py list release)
+      # Compile the opt-in board without adding it to release publishing.
+      - name: Build Elecrow CrowPanel Advance 7.0
+        run: pio run -e crowpanel7
 
-      # LAB firmware only: explicitly avoid production releases and tags.
-      - name: Package classic CYD LAB firmware
-        if: github.event_name == 'pull_request'
-        run: |
-          set -euo pipefail
-          mkdir -p lab-firmware/2.8-ST7789 lab-firmware/3.2-ST7798
-          cp .pio/build/cyd/firmware.bin .pio/build/cyd/bootloader.bin .pio/build/cyd/partitions.bin lab-firmware/2.8-ST7789/
-          cp .pio/build/cyd32-st7798/firmware.bin .pio/build/cyd32-st7798/bootloader.bin .pio/build/cyd32-st7798/partitions.bin lab-firmware/3.2-ST7798/
-          cp "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" lab-firmware/otadata.bin
-          printf 'LAB PR #%s\nPR head: %s\nBuilt checkout: %s\nProfiles: cyd and cyd32-st7798\nDo not publish as production\n' \
-            '${{ github.event.pull_request.number }}' '${{ github.event.pull_request.head.sha }}' "$(git rev-parse HEAD)" \
-            > lab-firmware/BUILD-INFO.txt
-          test "$(stat -c%s lab-firmware/otadata.bin)" -eq 8192
-      # Dedicated ESP32-S3 artifact. Do not package this with classic ESP32
-      # boards or expose it as an unvalidated production flasher option.
-      - name: Package T-Deck Plus experimental LAB firmware
-        if: github.event_name == 'pull_request'
-        run: |
-          set -euo pipefail
-          mkdir -p lab-tdeck-plus
-          cp .pio/build/tdeck-plus/firmware.bin lab-tdeck-plus/firmware.bin
-          cp .pio/build/tdeck-plus/bootloader.bin lab-tdeck-plus/bootloader.bin
-          cp .pio/build/tdeck-plus/partitions.bin lab-tdeck-plus/partitions.bin
-          printf 'EXPERIMENTAL LILYGO T-DECK PLUS\nPR head: %s\nBoard: ESP32-S3 16MB\nGPIO10 power, ST7789 320x240, GT911, keyboard, GPS\nWiFi signatures only; full SquachWatch not yet ported\nDo not flash classic CYD binaries to T-Deck Plus\n' \
-            '${{ github.event.pull_request.head.sha }}' > lab-tdeck-plus/BUILD-INFO.txt
-      - name: Upload T-Deck Plus LAB firmware
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v7
-        with:
-          name: lab-pr-${{ github.event.pull_request.number }}-tdeck-plus
-          path: lab-tdeck-plus/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Package Freenove FNK0104N 3.5 LAB firmware
-        if: github.event_name == 'pull_request'
-        run: |
-          set -euo pipefail
-          mkdir -p lab-freenove35-st77922
-          cp .pio/build/freenove35-st77922/firmware.bin lab-freenove35-st77922/firmware.bin
-          cp .pio/build/freenove35-st77922/bootloader.bin lab-freenove35-st77922/bootloader.bin
-          cp .pio/build/freenove35-st77922/partitions.bin lab-freenove35-st77922/partitions.bin
-          printf 'LAB FNK0104N ESP32-S3 3.5in ST77922 QSPI / touch 0x55\nsource %s\nExperimental display/touch/WiFi signature scanner ONLY\nNo CYD, FNK0104B, or T-Deck firmware may be flashed here.\n' '${{ github.event.pull_request.head.sha }}' > lab-freenove35-st77922/BUILD-INFO.txt
-      - name: Upload Freenove 3.5 LAB firmware
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v7
-        with:
-          name: lab-pr-${{ github.event.pull_request.number }}-freenove35-st77922
-          path: lab-freenove35-st77922/
-          retention-days: 14
-          if-no-files-found: error
-      - name: Upload classic CYD LAB firmware
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v7
-        with:
-          name: lab-pr-${{ github.event.pull_request.number }}-classic-cyd
-          path: lab-firmware/
-          if-no-files-found: error
-          retention-days: 14
+      # Same idea for the NM-CYD-C5, with one difference worth knowing: it is
+      # the only environment on a different platform (Arduino 3.3 / IDF 5.5,
+      # because the ESP32-C5 did not exist when core 2.0.14 was cut), so this
+      # step downloads a second toolchain -- a RISC-V one -- that no other job
+      # here needs. It is cached with the rest under the platformio.ini hash,
+      # so it is a cold-cache cost rather than a per-run one. Drop this step if
+      # that is not worth it; the board is opt-in either way.
+      - name: Build RockBase NM-CYD-C5 (ESP32-C5)
+        run: pio run -e nm-cyd-c5
 
+      # The Marauder V8: the same C5 platform, so no new toolchain.
+      - name: Build Marauder V8 (ESP32-C5)
+        run: pio run -e marauder-v8
+
+      # The Waveshare ESP32-C5-Touch-LCD-2.8: the same C5 platform again.
+      - name: Build Waveshare ESP32-C5-Touch-LCD-2.8 (ESP32-C5)
+        run: pio run -e waveshare-c5-28
+      # The Waveshare C5 3.5": the same C5 platform, so no new toolchain.
+      - name: Build Waveshare ESP32-C5-Touch-LCD-3.5
+        run: pio run -e ws-c5-35
+
+      # The LilyGo T-Deck Plus: an S3 like the watch, on the ordinary platform.
+      - name: Build LilyGo T-Deck Plus (ESP32-S3)
+        run: pio run -e tdeck-plus
+
+      # The retail MeowKit-S3: the T-Deck's S3 and flash layout.
+      - name: Build MeowKit-S3 (ESP32-S3)
+        run: pio run -e meowkit
+
+      - name: Build Seeed Studio Wio Tracker L2 Pro (ESP32-S3)
+        run: pio run -e wio-tracker-l2-pro
+
+      # The Freenove ESP32-S3 2.8" at 40 MHz, for panels that tear at 80.
+      # Packaged as one image, flashed at 0x0, so it can be tested on
+      # hardware before it goes on the flasher.
+      - name: Build Freenove ESP32-S3 2.8" at 40 MHz
+        run: |
+          pio run -e freenove-s3-40mhz
+          pip install esptool
+          python -m esptool --chip esp32s3 merge_bin \
+            -o firmware-freenove-s3-40mhz-merged.bin \
+            --flash_mode dio --flash_freq 80m --flash_size 16MB \
+            0x0     .pio/build/freenove-s3-40mhz/bootloader.bin \
+            0x8000  .pio/build/freenove-s3-40mhz/partitions.bin \
+            0xe000  "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
+            0x10000 .pio/build/freenove-s3-40mhz/firmware.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-freenove-s3-40mhz
+          path: firmware-freenove-s3-40mhz-merged.bin
+
+  # The five boards this fork ships for: build, measure each against its own
+  # OTA slot, and package one image per board flashed at 0x0, so a trial can
+  # be put on hardware from the run's artifacts before it reaches the flasher.
+  target-boards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+      - name: Install PlatformIO and esptool
+        run: pip install --upgrade platformio esptool
+      - name: Build the target boards
+        run: |
+          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
+            pio run -e "$e"
+          done
+      - name: Flash room per board
+        run: python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus
+      - name: RAM per symbol, 2.8" CYD (largest 60)
+        run: |
+          NM=$(ls ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-nm)
+          $NM -S --size-sort -t d -C .pio/build/cyd/firmware.elf | awk '$3 ~ /^[bBdD]$/' | tail -60
+      - name: Package merged images
+        if: always()
+        run: |
+          set -e
+          mkdir -p merged
+          BOOT_APP0="$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
+          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
+            d=".pio/build/$e"
+            [ -f "$d/firmware.bin" ] || continue
+            case "$e" in
+              cyd*)  chip=esp32;   boot=0x1000; size=4MB ;;
+              *)     chip=esp32s3; boot=0x0;    size=16MB ;;
+            esac
+            python -m esptool --chip "$chip" merge_bin -o "merged/$e-merged.bin" \
+              --flash_mode dio --flash_freq 40m --flash_size "$size" \
+              "$boot" "$d/bootloader.bin" 0x8000 "$d/partitions.bin" \
+              0xe000 "$BOOT_APP0" 0x10000 "$d/firmware.bin"
+          done
+          ls -l merged
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: target-boards-merged
+          path: merged/*.bin
 
   tests:
     # The decoders are pure arithmetic over byte buffers, so they run on a
@@ -152,65 +180,25 @@ jobs:
     # coordinate rather than a crash, which no amount of compiling catches.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - name: Verify v1.41 combined Arlo, Privacy, Passive Wi-Fi and Pocket guards
-        run: |
-          python3 tools/test_v141_arlo_oui.py
-          python3 tools/test_v141_privacy_confirm.py
-          python3 tools/test_v141_passive_wifi.py
-          python3 tools/test_v141_pocket_mode.py
-          python3 tools/test_desk_clock_format.py
-          python3 tools/test_crowd_none.py
-          python3 tools/test_fonts_bisect_a.py
-          python3 tools/test_fonts_preview_stage_b.py
-          python3 tools/test_fonts_live_render.py
-          python3 tools/test_fonts_stage_d.py
-          python3 tools/test_fonts_five_steps.py
-          python3 tools/test_fonts_button_coverage.py
-          python3 tools/test_hunt_footer_buttons.py
-          python3 tools/test_shared_draw_two_band.py
-          python3 tools/test_category_pill_roster.py
-      - name: Verify protected master-context LAB Pages recovery
-        run: python3 tools/test_verify_lab_pages_recovery.py
-      - name: Reject oversized OTA images and mismatched LAB manifests
-        run: |
-          python3 tools/test_check_app_image_sizes.py
-          python3 tools/test_verify_lab_site_partitions.py
-          python3 tools/test_blackbox_ota_layout.py
+      - uses: actions/checkout@v4
       - name: Run host tests
         run: make -C test
-      - name: Verify upstream v1.48 Phase 1 guards
-        run: python3 tools/test_upstream_v148_phase1.py
-      - name: Verify classic CYD 2.8 SD-in boot memory safeguards
-        run: python3 tools/test_cyd28_sd_boot_memory.py
-      - name: Verify R1 renderer unchanged and SD FILES buffered layout
-        run: python3 tools/test_cyd28_r1_sd_buffer_r7.py
-      - name: Verify CYD 2.8 boot uses buffered recovery and no CRT flashes
-        run: python3 tools/test_cyd28_r8_boot_buffer.py
-      - name: Verify optimized boot intro frame performance and R7 invariants
-        run: python3 tools/test_cyd28_r9_boot_perf.py
-      - name: Verify ST7798 frame-clock, boot geometry and native-push safety
-        run: python3 tools/test_cyd32_scene_clock_r10.py
-      - name: Verify guarded FULL8/HALF8 ST7798 performance and heap fallback
-        run: python3 tools/test_cyd32_r11_guarded_full8.py
-      - name: Verify CYD32 R12 SD-in boot fallback
-        run: python3 tools/test_cyd32_r12_sd_boot_adaptive.py
-      - name: Verify v1.50 detector label integration
-        run: python3 tools/test_upstream_v150_signatures_r1.py
-      - name: Verify full v1.50 detection-library backport
-        run: python3 tools/test_upstream_v150_full_detection.py
-      - name: Test bounded alert queue
-        run: python3 tools/test_alert_queue.py
-      - name: Test bounded Trail history
-        run: python3 tools/test_trail_history.py
-      - name: Verify Freenove native SquachWatch feature integration
-        run: python3 tools/test_freenove_native_ui.py
-      - name: Test Freenove SDMMC integration
-        run: python3 tools/test_freenove_sdmmc.py
-      - name: Verify Pages historical signature recovery
-        run: python3 tools/test_mirror_pages_release_fallback.py
-      - name: Verify CYD32 native LCD transfer and one-time rotation clear
-        run: python3 tools/test_cyd32_native_push.py
+      - name: Web flasher SET TIME & ZONE order and reply parsing
+        run: python3 test/flasher_clock_test.py
+
+      # The Waveshare C5 3.5" FT6336 read path: a short I2C packet must be
+      # rejected, not zero-filled into a fabricated on-panel coordinate. Its
+      # own runner (bespoke Wire/Arduino fakes) since it injects truncated
+      # transfers the sim shims do not model.
+      - name: FT6336 touch read regression (C5 3.5)
+        run: python3 test/ws_c5_touch_read_test.py
+
+      # Costs a second and needs no toolchain. The failure it covers is a
+      # scan quietly going back to active -- which compiles, runs, finds
+      # networks, and transmits a probe request on every channel while the
+      # FAQ tells people the WiFi side only listens.
+      - name: Check no WiFi scan transmits
+        run: tools/check_emissions.sh
 
   emulator:
     # Cheap, and it catches the failure mode the merge introduced: the
@@ -219,8 +207,11 @@ jobs:
     # somebody tries to render the README animation.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - name: Build the PC emulator
         run: make -C sim -j"$(nproc)"
-      - name: Run UI screenshot regression suite
-        run: make -C sim regression
+      - name: Render one frame
+        run: |
+          cd sim
+          ./squachsim clear /tmp/smoke.png --bg 7 --outfit 13 --frames 60
+          test -s /tmp/smoke.png

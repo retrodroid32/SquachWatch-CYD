@@ -5,8 +5,9 @@
 #include <TFT_eSPI.h>
 #include "state.h"
 
-class DetectionEngine;
 namespace Settings { enum class FontKind : uint8_t; }
+
+class DetectionEngine;
 
 namespace Theme {
     // Background and chrome — NOT constexpr. These are runtime
@@ -79,7 +80,11 @@ namespace Theme {
                  vaporPink, vaporPurple, vaporBlue, vaporYellow,
                  green, amber, red;
     };
-    static const uint8_t PALETTE_COUNT = 6;
+    static const uint8_t PALETTE_COUNT = 7;
+    // DU5K: the dusk palette off the Ring Ding Dong opener (indigo night, a
+    // peach and rose sun, teal grid). The alert card's skins take their
+    // colours straight from it rather than working them out (alert_skin.h).
+    static const uint8_t PALETTE_DUSK = 6;
     extern const Palette kPalettes[PALETTE_COUNT];
 
     // Overwrites BG/PURPLE/etc. from kPalettes[idx] (clamped). Call
@@ -100,6 +105,9 @@ namespace Theme {
     // BG/name aren't touched -- blending BG toward BG is a no-op.
     Palette dimPaletteForOverlay(uint16_t t);
     void restorePalette(const Palette& saved);
+    // The `t` of the dimPaletteForOverlay() in force, 0 when none is. For a
+    // background with no palette to fade (ALLEY CAT's picture).
+    uint16_t overlayDim();
 
     // Threat-tinted color for a detection type
     uint16_t colorFor(DetectionType t);
@@ -109,6 +117,9 @@ namespace Theme {
 
     // Linear blend between two RGB565 colors. t is 0..256 (8.8 fixed).
     uint16_t blend(uint16_t a, uint16_t b, uint16_t t);
+    // Sine in whole numbers: a 16-bit turn in, -256..256 out. For the boards
+    // with no floating-point unit (the ESP32-C5s); costs the others nothing.
+    int isin256(uint16_t a);
     // Black or white, whichever reads on `fill`. A selected button or tab is
     // filled with PURPLE and used to keep a white label whatever the theme;
     // GH0ST's PURPLE is near white, and three other themes' are pale enough
@@ -124,15 +135,15 @@ namespace Theme {
     // and the padlock, whichever are showing right now. The screen width
     // when neither is. The watch's corner clock stands just left of it.
     int  titleBarRightIconsX(int w);
-    // Last known mounted/logging state, not a card-pin poll on every frame.
-    enum class SdStatus : uint8_t { ABSENT, READY, ERROR };
-    void setSdStatus(SdStatus status);
+    // The status icons left of the padlock and rotate button (fork extra):
+    // the SD card, and the saved Wi-Fi's last result. Each shows only where
+    // it means something (a board with a slot; a network saved) and can be
+    // hidden in Settings. Their width, for a screen that centres a row in
+    // the icon band and needs to keep clear of them.
+    enum class SdStatus : uint8_t { NO_SLOT, ABSENT, READY, ERROR };
+    void     setSdStatus(SdStatus s);
     SdStatus sdStatus();
-    // A status indicator means an actual checksum-valid GNSS stream was
-    // heard recently; only a fresh position fix turns it green.
-    enum class GpsIconStatus : uint8_t { ABSENT, SEARCHING, FIX };
-    void setGpsIconStatus(GpsIconStatus status);
-    GpsIconStatus gpsIconStatus();
+    int      titleBarStatusW();
 
     // The chrome every list screen BELOW Settings shares, so they read as
     // one family with it: a small heading at the top in the colour of the
@@ -145,7 +156,12 @@ namespace Theme {
     static const int TITLE_ICON_W      = 28;
     static const int TITLE_ICON_BAND_H = 20;
     static const int LIST_TOP       = 16;   // under the corner icons
-    static const int LIST_HEADING_H = 14;   // the Settings group header's height
+    // The Settings group header's height: 14, or 20 on the large panels,
+    // whose heading is set at size 2 (drawListHeading).
+    int listHeadingH();
+    // Where text in the current font sits to share the heading's line: a
+    // count or a status at the far end of it.
+    int listHeadingY(TFT_eSPI& t);
     static const int PINNED_BACK_H  = 26;
     // ...and how tall it actually is on THIS panel. The strip is the bottom
     // button on every menu screen, and those rows draw a size bigger on a
@@ -154,7 +170,45 @@ namespace Theme {
     // Takes a width rather than a display because two of its callers are hit
     // tests that are handed a screen size and nothing else.
     int pinnedBackH(int panelW);
+    // A screen under 200 rows (the StickS3's 240x135): lists keep their
+    // letters and give up the air round them -- a thinner BACK strip and
+    // tighter rows, so four fit where two did. Set by uiMenuTextSize() from
+    // the sprite it is handed, or outright by a board that knows.
+    // The Cardputer's EXT SCREEN: with the moving background on the big
+    // panel, a compact screen's backdrop is one still picture instead -- a
+    // menu that never changes is a menu that is never re-sent.
+    void setStillBackdrop(bool on);
+    // Draws it and says so, when it is on and `t` is a compact screen; the
+    // caller skips its own moving background then.
+    bool stillBackdrop(TFT_eSPI& t);
+    void setCompact(bool on);
+    bool compact();
+    // A panel 320 or more on its SHORT side: the 3.5" boards, 480x320 either
+    // way up. The chrome that was drawn for 320x240 -- the XP tiles, his
+    // bubble, the pets -- is drawn larger there, because at the same pixel
+    // size it reads as half the size on the bigger glass. Set once at boot.
+    void setLarge(bool on);
+    bool large();
+    int  listRowPad();          // added to the font height for a list row
     void drawListHeading(TFT_eSPI& t, const char* text, uint16_t color);
+
+    // The face for running text: paragraphs, captions, status lines. On the
+    // large panels the 6x8 system font at size 1 reads at half its size on
+    // the 2.8", so there it becomes font 2 -- the bubble's 16-row face, about
+    // as wide per letter, so a wrap fits nearly the same words to a line.
+    // Everywhere else it is the system font at size 1, exactly as before.
+    // Line heights must come from fontHeight() after this, never a literal.
+    void bodyFontOn(TFT_eSPI& t);
+    void bodyFontOff(TFT_eSPI& t);
+    // A vertical distance laid out for the system font's 12-pixel lines,
+    // stretched to the body font's 19 on the large panels; unchanged on the
+    // rest. For the screens that place their lines at y + 12, y + 24, ...
+    int bodyY(int px);
+    // A dialog button's height, one step taller on the large panels.
+    int dialogBtnH(int base);
+    // A headline's text size (digits, YOU'RE IN, a title), one step up on
+    // the large panels. Always with the system font, never font 2.
+    uint8_t upSize(uint8_t base);
 
     // The face speech bubbles are set in. Chosen at compile time by
     // BUBBLE_FONT: 2 is TFT_eSPI's built-in 16-row font, anything else is a
@@ -208,13 +262,8 @@ namespace Theme {
     // like tapping CANCEL, so without this there is no evidence the tap did
     // anything at all. `sub` may be nullptr.
     void showToast(const char* head, const char* sub, uint16_t accent, uint32_t ms = 1500);
-    // Dismiss a live toast immediately. Used when the action a confirmation
-    // toast was guarding has completed, so stale instructions do not remain
-    // painted over the resulting screen.
-    void clearToast();
-    bool toastActive(uint32_t now);
-    // Advances on show/clear. Lets direct-panel menus redraw toast only on changes.
-    uint32_t toastSerial();
+    // A toast is on screen right now (TERMINAL MODE keeps full speed for it).
+    bool toastUp(uint32_t now);
 
     // No-op unless a toast is live. Call last, after the screen has drawn.
     void drawToast(TFT_eSPI& t, uint32_t now);
@@ -237,7 +286,8 @@ namespace Theme {
     // Keyed on the WIDTH a line actually has, not on which board it is: the
     // 3.5" in portrait is 320 wide, the same as the 2.8" in landscape, and
     // should read the same there. Every narrower panel gets `base` back and
-    // nothing about it changes.
+    // nothing about it changes. The large panels (Theme::large()) step up in
+    // portrait as well: 320 wide there, but the same 3.5" glass.
     uint8_t uiTextSize(TFT_eSPI& t, uint8_t base);
 
     // Menu and list rows. These are already drawn at size 2 everywhere, and
@@ -247,35 +297,76 @@ namespace Theme {
     // long-standing habit so drawing and hit-testing cannot drift, which
     // means the rows get taller by themselves and the targets grow with the
     // letters. Narrow panels get 2 back and nothing about them moves.
+    // MENUS moves it a size either way (1 to 4).
     uint8_t uiMenuTextSize(TFT_eSPI& t);
 
-    // Upstream v1.40 font controls, clamped per display and content width.
-    int8_t fontDelta(Settings::FontKind k);
-    void fontRange(TFT_eSPI& t, Settings::FontKind k, int8_t& lo, int8_t& hi);
-    void setFontDelta(TFT_eSPI& t, Settings::FontKind k, int step);
+    // ---- FONTS (Settings > APPEARANCE > FONTS) ----
+    // Each kind of text is a step from the size the board was built with:
+    // -2..+2, a slider on the FONTS page. Only the faces every board has are
+    // used (the 6x8 system font at whole sizes, and font 2), so fontRange()
+    // says how far each kind can actually go on this panel; consumers clamp
+    // the stored step to what they can draw.
+    //   MENUS    list and settings rows, the BACK strip (uiMenuTextSize)
+    //   TEXT     the body font, headings, upSize(): down to the 2.8in's
+    //            sizes on the large panels, never up -- ~70 layouts place
+    //            their lines for the size they were built with
+    //   BUTTONS  drawButton() and drawWin95Button() labels, measured
+    //            against their boxes
+    //   BUBBLES  his speech bubble and the pets' balloons
+    //   XP_TILES the counter tiles' scale, 1x or 2x (xpTileScale())
+    //   PETS     the pets' balloons (petFontOn())
+    // MENUS, BUTTONS, BUBBLES and PETS also take a face: PIXEL (the 6x8 system
+    // font) or SMOOTH (font 2), the two every board has. Until one is picked
+    // each keeps the face it was built with.
+    int8_t      fontDelta(Settings::FontKind k);
+    bool        fontHasFace(Settings::FontKind k);
+    bool        fontSmooth(Settings::FontKind k);          // the face in use, picked or as built
+    void        toggleFontFace(Settings::FontKind k);      // PIXEL <-> SMOOTH
+    int         xpTileScale();
+    void        fontRange(TFT_eSPI& t, Settings::FontKind k, int8_t& lo, int8_t& hi);
+    void        setFontDelta(TFT_eSPI& t, Settings::FontKind k, int step);   // clamped to fontRange()
     const char* fontStepName(int8_t step);
-    bool fontHasFace(Settings::FontKind k);
-    bool fontSmooth(Settings::FontKind k);
-    void toggleFontFace(Settings::FontKind k);
+    // A settings or list row's face: the system font at uiMenuTextSize(), or
+    // for a narrow (portrait) row the smaller face it always used, both moved
+    // by MENUS. menuFontSmaller() steps down one size for a row too long for
+    // the screen; false when there is nothing smaller.
+    void menuFontOn(TFT_eSPI& t, bool narrow);
+    // A menu face asked for as the system font at `size`, in MENUS' face.
+    void menuFontSized(TFT_eSPI& t, int size);
+    bool menuFontSmaller(TFT_eSPI& t);
+    // The sub-lists (POWER SAVER, STATUS LIGHT, SECURITY): their rows' system
+    // font size, 2 (1 when compact) moved by MENUS, stepped back down where a
+    // bigger label and value would not fit across w.
+    void subListTextSize(TFT_eSPI& t, bool compact, const char* label, const char* value, int w);
+    // His speech bubble. `small` is the boot splash's 2.8in-sized bubble,
+    // which no step moves. speechFontOn() picks the face; the rest answer for
+    // the face it picked, and speechFontSmaller() steps down one (for a
+    // bigger bubble that would run out of lines).
+    void speechFontOn(TFT_eSPI& t, bool small);
+    bool speechAboveNormal();
+    void speechFontSmaller(TFT_eSPI& t);
+    int  speechScale();
+    int  speechTextH();
+    int  speechAscent();
+    // The pets' balloons: the face and size PETS asks for, and one smaller
+    // for a line too wide for the panel (false when there is nothing smaller).
     void petFontOn(TFT_eSPI& t);
-    void petFontOff(TFT_eSPI& t);
-    int xpTileScale();
-    // Bounded glyph selection shared by hand-drawn button/key labels and text.
-    // Caller restores setTextFont(1)/setTextSize(1) after drawing.
-    void selectCategoryFont(TFT_eSPI& t, Settings::FontKind kind, const char* label,
-                            int maxW, int maxH, uint8_t baseSize = 1, uint8_t baseFont = 1);
-    // Shared five-step text-only renderer for custom-drawn button faces.
-    int buttonLabelWidth(TFT_eSPI& t, const char* label, int w, int h);
-    void drawButtonLabel(TFT_eSPI& t, int x, int y, int w, int h,
-                         const char* label, uint16_t ink, uint16_t background);
-    void xpTileFontOn(TFT_eSPI& t);
-    void xpTileFontOff(TFT_eSPI& t);
-    int xpTileTextH();
-    int xpTileAscent();
-
+    bool petFontSmaller(TFT_eSPI& t);
 
     void drawButton(TFT_eSPI& t, int x, int y, int w, int h,
                     const char* label, bool pressed, uint8_t textSize = 1);
+
+#if defined(CARDPUTER_ADV)
+    // Context hotkeys: every drawButton()/drawWin95Button() records its box
+    // and the first letter of its label. The newest drawing of a box
+    // replaces the old one, and a box not drawn for 400 ms is gone (every
+    // screen redraws each frame). The caller checks the box is a live stop.
+    struct HotButton { int16_t x, y, w, h; char c; uint32_t seq, at; };
+    uint8_t hotButtons(const HotButton** out);
+#endif
+    // A button not drawn by drawButton() names itself for the hotkeys (a
+    // no-op off the Cardputer). Also overrides a label that is not its name.
+    void hotButton(int x, int y, int w, int h, const char* label);
 
     // A real Windows 95/98 push button: silver face, two-pixel bevel, black
     // system-font label. `sunken` inverts the bevel and nudges the label a
@@ -303,12 +394,22 @@ namespace Theme {
     // A keyboard key in the payphone's steel: the message board and the
     // WiFi password board share it. `lit` is the key under the finger.
     void drawSteelKey(TFT_eSPI& t, int x, int y, int w, int h, bool lit);
+    // bold: the label struck twice, a pixel apart (the alert's IGNORE).
     void drawWin95Button(TFT_eSPI& t, int x, int y, int w, int h,
-                         const char* label, bool sunken);
+                         const char* label, bool sunken, bool bold = false);
 
-    // Bottom [SCAN][LOG][DESK] bar. Both rendering and hit tests use
-    // five-step, font-dependent height. 240px portrait can hide decorative
-    // brackets at large font steps without losing any action label.
+    // A Win95 dialog window, as System Properties draws one: the raised
+    // frame, a navy title bar carrying `title` in font 2 with a close box at
+    // its end, and the grey face inside. Returns the first row under the
+    // title bar. Text inside goes black on W95_FACE. The close box is
+    // decoration: the dialog's own buttons are the way out.
+    int drawWin95Window(TFT_eSPI& t, int x, int y, int w, int h, const char* title);
+
+    // Bottom [SCAN][LOG][DESK] button bar, laid out from the current
+    // screen width/height so it adapts to any rotation (landscape or
+    // portrait). Button height is a fixed finger-sized touch target,
+    // independent of screen size. Settings lives in the title bar (see
+    // settingsButtonHit above), not this bar.
     struct ButtonBarGeom {
         int y, h;
         int x[3], w[3];
@@ -324,7 +425,11 @@ namespace Theme {
     // LOG is the log screen's own bar: [SCAN][LOG][CLR]. The main screen's
     // third slot is DESK, and clearing the log is only offered where the log
     // is actually on screen.
-    enum class ButtonBarMode { MAIN, SCAN_PICKER, LOG };
+    // BACK_ONLY: one [ BACK ] in the middle slot (hit-tests as ButtonId::LOG),
+    // the rest of the strip cleared -- the category list's footer, where a
+    // stray tap must never land on CLR.
+    // BACK_CLR: a category list's BACK (middle, ButtonId::LOG) and CLR (right).
+    enum class ButtonBarMode { MAIN, SCAN_PICKER, LOG, BACK_ONLY, BACK_CLR };
     void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode = ButtonBarMode::MAIN);
     ButtonId hitTestButtonBar(int x, int y, int screenW, int screenH);
 
@@ -392,6 +497,9 @@ namespace Theme {
     // matching comment on Squachy::tick(). Boards that render in a
     // single pass never need to touch this (defaults to true).
     void drawDigitalRain(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advance = true);
+    // ALLEY CAT from the SD card (include/alley_bg.h), or DIGITAL RAIN in its
+    // place on a frame it cannot draw (no card, no pack, a failed read).
+    void drawAlley(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advance = true);
 
     // Classic "flying through space" starfield: points radiate outward
     // from the band's center, accelerating and brightening as they
@@ -530,6 +638,9 @@ namespace Theme {
     // TOASTERS background. Same consume-once contract as the werewolf
     // summon above; main.cpp turns it into an outfit unlock.
     bool consumeToasterCatch();
+    // ...and after the player has tapped the same ordinary chrome toaster
+    // three times in a row: it drops out of the flock and becomes the pet.
+    bool consumeToasterPetCatch();
 
     // The Aquarium shark, caught on the SECOND touch: the first one only
     // turns him round. True once per catch, and true again on a catch after
@@ -549,12 +660,24 @@ namespace Theme {
     // consume-once contract as the three above; main.cpp turns it into the
     // PARKA unlock.
     bool consumeLodgeKnock();
+    // True once, after three knocks on the igloo that goes by in the SNOWFALL
+    // snow. Same contract; main.cpp turns it into Squachy::unlockMeaty().
+    bool consumeIglooKnock();
+    // True when a tap lands on the red eyes in the FIREFLIES treeline while
+    // they are showing, and puts them away. main.cpp turns it into
+    // Squachy::unlockMothman(). Once he is found the eyes come back green
+    // and take no taps.
+    bool mothmanEyesTap(int x, int y, uint32_t now);
     // True once, after the owl on the FIRE background was tapped while asking
     // WHAT REEKS?! (every third time he speaks). main.cpp turns it into
     // Squachy::unlockShambler().
     bool consumeOwlReek();
+    // Whether the owl still asks WHAT REEKS?! at all: main.cpp passes false
+    // once the SHAMBLER is unlocked, and that slot becomes an ordinary quip.
     void setOwlAsks(bool on);
-    // TH3 0N3: the red glyph in DIGITAL rain.
+    // TH3 0N3: now and then one glyph in the DIGITAL rain falls red, and a
+    // tap on it sets this once. setRedGlyph(false) stops sending it, once
+    // the coat is earned.
     bool consumeRedGlyph();
     void setRedGlyph(bool on);
     // XYZZY, on the TERMINAL background: the terminal types the word now and
@@ -603,7 +726,7 @@ namespace Theme {
     // Covers A-Z, 0-9, space, '!'; anything else is silently skipped.
     // LG is sized for the boot splash title, MD for the ALERT screen's
     // "!! DETECTION !!" — pick whichever fits the string in question.
-    enum class BangersSize { LG, MD };
+    enum class BangersSize { LG, MD, SM };   // SM: the info card (bangers_font.h)
 
     // x,y is the top-left of the font's ascender box, same convention
     // as TFT_eSPI's setCursor for the built-in font.
@@ -618,6 +741,9 @@ namespace Theme {
     // Total advance width of s at the given size, for centering —
     // same role as TFT_eSPI's textWidth().
     int bangersTextWidth(const char* s, BangersSize size);
+    // The inked box of s (x0,y0 inclusive, x1,y1 exclusive), relative to the
+    // x,y drawBangersText takes.
+    void bangersInkBox(const char* s, BangersSize size, int& x0, int& y0, int& x1, int& y1);
 
     // One LG glyph drawn at any scale, for the desk clock. Sampled rather
     // than pixel-doubled, so a digit at x1.6 keeps its curves instead of
@@ -647,6 +773,14 @@ namespace Theme {
     // clock draws anything else, or when this is called on leaving the desk.
     void drawClockBackdrop(TFT_eSPI& t, uint32_t now, int x, int y, int w, int h, uint8_t kind);
     void releaseClockBackdrop();
+
+    // FIRE's heat (6.4 KB on a 2.8"), DIGITAL's trails and TERMINAL's columns
+    // are only let go when another background is picked, so a screen with no
+    // background (UPDATE, HUMAN SENSING) would otherwise run with them pinned
+    // in the middle of the heap. Called on the way into those; the next
+    // screen that draws the background takes them back on its first frame.
+    // Not LOG or SETTINGS: those draw the background behind their lists.
+    void releaseBackgroundBuffers();
 
     // True during the shared random glitch burst drawBangersText()
     // already rolls every ~5-10s (see its own comment) -- exposed so
@@ -692,6 +826,20 @@ namespace Theme {
     // losing the rest of the sentence.
     uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
                      char lines[][48], uint8_t maxLines);
+    // The same, 80 letters to a row: running text on the large panels.
+    uint8_t wrapText(TFT_eSPI& t, const char* text, int maxW,
+                     char lines[][80], uint8_t maxLines);
+
+    // Draw-time scratch, 2.5 KB, shared by things that are never drawn in
+    // the same call: the INFO panel's rows, the detection card's rows, the
+    // transition glitch's row and the alert card's colour tables. Each had
+    // its own block before, 5.4 KB on a board with 37 KB free at boot.
+    // scratchClaim() hands it over and remembers who has it. A holder that
+    // keeps something in it between frames (the alert tables) asks
+    // scratchHolder() first and rebuilds when it is not them any more.
+    constexpr size_t SCRATCH_BYTES = 2560;
+    uint8_t*    scratchClaim(const void* who);
+    const void* scratchHolder();
 
     // Modal "MORE INFO" explanation panel -- shared by LOG's confirm
     // panel and ALERT's own MORE INFO button (the two screens are never
@@ -719,6 +867,18 @@ namespace Theme {
     // (pet.h) does. `baseY` is the ground his feet stand on. He is drawn at
     // the size the hill draws him: no new art, and nothing to scale.
     void drawYeti(TFT_eSPI& t, int x, int baseY, uint32_t now, YetiPose pose);
+    // A pose that is not one of the five: the pet's dances and his getting
+    // up after a throw. Arm points are from his centre and his body line,
+    // left arm first, elbow then hand -- the same numbers the five poses
+    // use internally. `behind` (-1 left, 1 right, 0 neither) draws that arm
+    // before his body, which is the whole trick of the floss. Nothing here
+    // bobs on its own: a dance moves him on its own beat.
+    struct YetiRig {
+        int8_t arms[2][4];
+        int8_t hop, crouch, lean, hip, behind, mouth, lLift, rLift, headShift, bulge;
+        bool   eyesOff;
+    };
+    void drawYetiRig(TFT_eSPI& t, int x, int baseY, uint32_t now, const YetiRig& r);
     // How wide and tall he is, so a caller can place him without knowing
     // how he is built.
     static const int YETI_W = 36, YETI_H = 42;

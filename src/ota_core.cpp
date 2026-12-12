@@ -1,5 +1,6 @@
 // SquachWatch-CYD — the transport-free half of firmware updates. See
 // include/ota_core.h.
+#include "site.h"
 #include "ota_core.h"
 #include "serial_flush.h"
 #include "ota_pubkey.h"
@@ -10,6 +11,7 @@
 #include <string.h>
 #include "mbedtls/sha256.h"
 #include "mbedtls/ecdsa.h"
+#include "mbedtls_compat.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -119,11 +121,8 @@ const char* s_noteSub   = nullptr;
 bool        s_noteGood  = false;
 char        s_noteSubBuf[40];
 
-bool lock() {
-    if (!s_lock) s_lock = xSemaphoreCreateMutex();
-    return s_lock && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE;
-}
-void unlock() { if (s_lock) xSemaphoreGive(s_lock); }
+void lock()   { if (!s_lock) s_lock = xSemaphoreCreateMutex(); xSemaphoreTake(s_lock, portMAX_DELAY); }
+void unlock() { xSemaphoreGive(s_lock); }
 
 // Is this signature ours? 0 if it is, an mbedtls error if it is not.
 //
@@ -139,10 +138,10 @@ void unlock() { if (s_lock) xSemaphoreGive(s_lock); }
 int checkSignature(const uint8_t hash[32], const uint8_t* sig, size_t sigLen) {
     mbedtls_ecdsa_context ctx;
     mbedtls_ecdsa_init(&ctx);
-    int rc = mbedtls_ecp_group_load(&ctx.grp, MBEDTLS_ECP_DP_SECP256R1);
-    if (rc == 0) rc = mbedtls_ecp_point_read_binary(&ctx.grp, &ctx.Q,
+    int rc = mbedtls_ecp_group_load(&SQW_ECDSA_GRP(ctx), MBEDTLS_ECP_DP_SECP256R1);
+    if (rc == 0) rc = mbedtls_ecp_point_read_binary(&SQW_ECDSA_GRP(ctx), &SQW_ECDSA_Q(ctx),
                                                     OTA_PUBKEY_POINT, sizeof OTA_PUBKEY_POINT);
-    if (rc == 0) rc = mbedtls_ecp_check_pubkey(&ctx.grp, &ctx.Q);
+    if (rc == 0) rc = mbedtls_ecp_check_pubkey(&SQW_ECDSA_GRP(ctx), &SQW_ECDSA_Q(ctx));
     if (rc == 0) rc = mbedtls_ecdsa_read_signature(&ctx, hash, 32, sig, sigLen);
     mbedtls_ecdsa_free(&ctx);
     return rc;
@@ -161,7 +160,17 @@ const char* failWords(Fail f) {
         case Fail::CANCELLED:       return "Cancelled. Your current version is untouched.";
         case Fail::LOST_CONNECTION: return "The browser disconnected. Your current version is untouched. Try again closer to the board.";
         case Fail::BAD_CODE:        return "The wrong code was entered three times. Start again for a new code.";
-        case Fail::TOO_BIG:         return "That firmware is too big for this board. Nothing was changed.";
+        case Fail::TOO_BIG:
+#if defined(SQW_FLASH_8MB)
+            // The StickS3 and Cardputer ADV moved to 3.5 MB slots
+            // (partitions_ota_8mb.csv) on 2026-12-02. One still on the CYDs'
+            // 1.9 MB slots can only get them from a USB install: a partition
+            // table never changes over the air. Under 96 characters, so the
+            // Bluetooth reply carries all of it to the browser.
+            if (maxImageSize() && maxImageSize() < 0x300000)
+                return "Bigger updates need one USB install from squachwatch.com. Nothing was changed.";
+#endif
+            return "That firmware is too big for this board. Nothing was changed.";
         case Fail::NOT_FIRMWARE:    return "That file is not firmware. Nothing was changed.";
         case Fail::WRITE_ERROR:     return "Could not write to the board's memory. Your current version is untouched.";
         case Fail::BAD_SIGNATURE:   return "Not an official build for this board, so it was refused. Your current version is untouched.";
@@ -171,7 +180,12 @@ const char* failWords(Fail f) {
         case Fail::RADIO_BUSY:      return "Bluetooth was busy. Leave this screen and try again.";
         case Fail::WIFI_NOT_FOUND:  return "Couldn't find that WiFi network. Move closer to the router and try again.";
         case Fail::WIFI_PASSWORD:   return "Couldn't join that WiFi network. Check the password and try again.";
-        case Fail::NO_SITE:         return "Joined WiFi, but couldn't reach the update site. Check the internet connection.";
+        case Fail::NO_SITE:         return "Joined WiFi, but couldn't connect to " SQW_SITE_HOST ". Is this network online?";
+        case Fail::SIGN_IN:         return "This WiFi wants you to sign in first. Do that on your phone, then try again.";
+        case Fail::NET_BLOCKED:     return "This network blocks " SQW_SITE_HOST ". Try a phone hotspot or the USB flasher.";
+        case Fail::SITE_SLOW:       return SQW_SITE_HOST " didn't answer in time. Try again in a minute.";
+        case Fail::SITE_DOWN:       return SQW_SITE_HOST " is having trouble. Try again later.";
+        case Fail::HTTPS_ONLY:      return SQW_SITE_HOST " only serves secure links, which this board's updater can't make. Use Bluetooth or the USB flasher.";
         case Fail::NOT_SIGNED:      return "The latest release can't be installed over the air yet. Use the USB flasher.";
         case Fail::TOO_OLD:         return "That firmware is older than the one running. Nothing was changed.";
         case Fail::LOW_MEMORY:      return "Not enough memory to download. Restart the board and try again.";
@@ -196,33 +210,37 @@ static char     s_relName[20] = "";
 static char     s_news[NEWS_MAX][40];
 static uint8_t  s_newsN = 0;
 
-// "1.7.8", "v1.7.8", or a development identity such as
-// "1.20.1-dev+deadbeef". A clean release is newer than a development build
-// with the same numeric core, so a board running master still gets offered
-// the eventual official release. lab-* deliberately has no release ordering.
-struct VersionParts {
-    unsigned v[3];
-    bool prerelease;
-};
-static bool verParts(const char* s, VersionParts& out) {
+// "1.7.8" or "v1.7.8" into three numbers; false for anything else.
+static bool verParts(const char* s, unsigned v[3]) {
     if (!s) return false;
     if (*s == 'v' || *s == 'V') s++;
-    int used = 0;
-    if (sscanf(s, "%u.%u.%u%n", &out.v[0], &out.v[1], &out.v[2], &used) != 3)
-        return false;
-    const char tail = s[used];
-    if (tail && tail != '-' && tail != '+') return false;
-    out.prerelease = tail == '-';
-    return true;
+    return sscanf(s, "%u.%u.%u", &v[0], &v[1], &v[2]) == 3;
 }
 static bool verNewer(const char* a, const char* b) {   // a newer than b
-    VersionParts x, y;
+    unsigned x[3], y[3];
     if (!verParts(a, x) || !verParts(b, y)) return false;
-    for (int i = 0; i < 3; i++) {
-        if (x.v[i] != y.v[i]) return x.v[i] > y.v[i];
-    }
-    if (x.prerelease != y.prerelease) return !x.prerelease;
+    for (int i = 0; i < 3; i++) { if (x[i] != y[i]) return x[i] > y[i]; }
     return false;
+}
+
+// The one place that decides whether an image's version may go in; finish()
+// and the console's OTA TEST both ask it, so the bench answer is the real one.
+// (The test hook used to repeat the rule by hand and had drifted: it said an
+// image with no marker was "accepted" while finish() refused it.)
+//
+// MISSING     no marker: a release older than the marker itself
+// UNREADABLE  a marker that starts like a version but does not read as one
+//             ("1beta", "v1.2"). It compared as "not newer" and went in. On a
+//             board running a real release that is a version nobody can
+//             check, so it is refused. A bench build, whose own version does
+//             not read either, keeps accepting it: it has nothing to compare.
+// OLDER       a real step backwards
+enum class Ver : uint8_t { OK, OLDER, UNREADABLE, MISSING };
+static Ver versionVerdict(bool found, const char* img) {
+    if (!found) return Ver::MISSING;
+    unsigned run[3], v[3];
+    if (verParts(runningVersion(), run) && !verParts(img, v)) return Ver::UNREADABLE;
+    return verNewer(runningVersion(), img) ? Ver::OLDER : Ver::OK;
 }
 
 void noteAvailable(const char* version, const char* who) {
@@ -393,7 +411,7 @@ Fail begin(uint32_t size, const uint8_t* sig, uint8_t sigLen) {
     if (!sig || sigLen == 0 || sigLen > sizeof s_sig) return Fail::BAD_SIGNATURE;
     Serial.printf("[ota] receiving %lu bytes into %s\n", (unsigned long)size, target->label);
 
-    if (!lock()) return Fail::LOW_MEMORY;
+    lock();
     // Erase as the writes arrive, a sector at a time -- NOT the whole image up
     // front. v1.7.2 erased all ~1.6 MB in one call, which held the flash long
     // enough that core 0's idle task missed the 5 s task watchdog, and the
@@ -410,29 +428,46 @@ Fail begin(uint32_t size, const uint8_t* sig, uint8_t sigLen) {
         memcpy(s_sig, sig, sigLen);
         s_sigLen  = sigLen;
         mbedtls_sha256_init(&s_sha);
-        mbedtls_sha256_starts_ret(&s_sha, 0);
+        sqw_sha256_starts(&s_sha, 0);
         s_shaOpen = true;
         static const char PREFIX[] = "SQWOTA1\n";
-        mbedtls_sha256_update_ret(&s_sha, (const uint8_t*)PREFIX, sizeof PREFIX - 1);
-        mbedtls_sha256_update_ret(&s_sha, (const uint8_t*)SQW_ENV, strlen(SQW_ENV));
-        mbedtls_sha256_update_ret(&s_sha, (const uint8_t*)"\n", 1);
+        sqw_sha256_update(&s_sha, (const uint8_t*)PREFIX, sizeof PREFIX - 1);
+        sqw_sha256_update(&s_sha, (const uint8_t*)SQW_ENV, strlen(SQW_ENV));
+        sqw_sha256_update(&s_sha, (const uint8_t*)"\n", 1);
     }
     unlock();
     if (e != ESP_OK) {
         Serial.printf("[ota] esp_ota_begin failed: 0x%x\n", (unsigned)e);
         return Fail::WRITE_ERROR;
     }
+    // The slot's record says what last BOOTED there, and from here on that is
+    // no longer what it holds. Left in place, a download that is then refused
+    // (a bad signature, say) would sit in the slot still labelled as the old
+    // trusted version, and SWITCH TO would boot it. A good image writes its
+    // own record the first time it runs.
+    {
+        Preferences p;
+        p.begin(NVS_NS, false);
+        char key[16];
+        snprintf(key, sizeof key, "v_%s", target->label);
+        p.remove(key);
+        snprintf(key, sizeof key, "e_%s", target->label);
+        p.remove(key);
+        p.end();
+        s_otherOk     = false;
+        s_otherVer[0] = '\0';
+    }
     return Fail::NONE;
 }
 
 bool write(const uint8_t* data, size_t len) {
-    if (!lock()) return false;
+    lock();
     scanVersion(data, len);
     bool ok = s_open && s_written + len <= s_size;
     if (ok && s_written == 0 && len && data[0] != 0xE9) ok = false;   // not an ESP32 image
     if (ok) ok = esp_ota_write(s_handle, data, len) == ESP_OK;
     if (ok) {
-        mbedtls_sha256_update_ret(&s_sha, data, len);
+        sqw_sha256_update(&s_sha, data, len);
         s_written += len;
     }
     unlock();
@@ -442,10 +477,10 @@ bool write(const uint8_t* data, size_t len) {
 uint32_t written() { return s_written; }
 
 Fail finish() {
-    if (!lock()) return Fail::LOW_MEMORY;
+    lock();
     if (!s_open || s_written != s_size) { closeLocked(); unlock(); return Fail::DAMAGED; }
     uint8_t hash[32];
-    mbedtls_sha256_finish_ret(&s_sha, hash);
+    sqw_sha256_finish(&s_sha, hash);
     mbedtls_sha256_free(&s_sha);
     s_shaOpen = false;
     unlock();
@@ -457,26 +492,37 @@ Fail finish() {
         return Fail::BAD_SIGNATURE;
     }
 
-    // Older than the one running: refused, however well signed it is. HTTPS
-    // protects transport, while the signature is the firmware authenticity
-    // boundary. This version gate additionally prevents replay of a real,
-    // signed OLD release. An equal version is allowed because reinstalling
-    // the version you are on is a repair, not an attack.
-    if (s_verFound) {
-        if (verNewer(runningVersion(), s_imgVer)) {
-            Serial.printf("[ota] refused %s: older than %s\n", s_imgVer, runningVersion());
-            abort();
-            return Fail::TOO_OLD;
-        }
-        Serial.printf("[ota] the image says it is %s\n", s_imgVer);
-    } else {
-        // A release from before the marker existed. Its signature still has
-        // to check out; there is simply no version in it to compare.
-        Serial.println("[ota] the image carries no version marker");
+    // Older than the one running: refused, however well signed it is. The
+    // download comes over plain HTTP now, so somebody on the same network can
+    // answer with a real, signed, OLD release -- one with a bug that has since
+    // been fixed. The signature says the file is ours; this says it is not a
+    // step backwards. An equal version is allowed, because reinstalling the
+    // version you are on is a repair, not an attack.
+    switch (versionVerdict(s_verFound, s_imgVer)) {
+    case Ver::OK:
+        Serial.printf("[ota] the image says it is %s\n", s_verFound ? s_imgVer : "(none)");
+        break;
+    case Ver::OLDER:
+        Serial.printf("[ota] refused %s: older than %s\n", s_imgVer, runningVersion());
+        abort();
+        return Fail::TOO_OLD;
+    case Ver::UNREADABLE:
+        Serial.printf("[ota] refused \"%s\": not a version this board can compare with %s\n", s_imgVer, runningVersion());
+        abort();
+        return Fail::TOO_OLD;
+    case Ver::MISSING:
+        // No marker that reads: a release from before the marker worked
+        // (v1.19.0 and older), so older than anything that runs this code.
+        // Taken as one, it was the gap in the rule above -- somebody on the
+        // network could answer with an old, genuinely signed release and it
+        // went in, since there was no version to compare.
+        Serial.printf("[ota] refused: the image carries no version marker, so it predates %s\n", runningVersion());
+        abort();
+        return Fail::TOO_OLD;
     }
 
     // esp_ota_end() checks the image itself: its segments and its own hash.
-    if (!lock()) return Fail::LOW_MEMORY;
+    lock();
     esp_err_t e = esp_ota_end(s_handle);
     s_open = false;
     unlock();
@@ -503,7 +549,7 @@ Fail finish() {
 //
 // The numbers below are the SHA-256 of what the published v1.11.0 cyd-fast
 // image was signed over, and the signature the release workflow produced for
-// it -- both taken from the published v1.11.0 release, both public. They stay valid
+// it -- both taken straight off squachwatch.com, both public. They stay valid
 // however many releases follow: nothing here reads the site. A good one must pass, and
 // anything touched afterwards must not. SIGTEST on the console.
 const char* testSignature() {
@@ -554,11 +600,11 @@ const char* testVersionDecision(const char* version) {
     s_verFound  = false;
     s_imgVer[0] = 0;
     scanVersion((const uint8_t*)fake, (size_t)n);
-    const bool older = s_verFound && verNewer(runningVersion(), s_imgVer);
+    static const char* const SAYS[] = { "accepted", "REFUSED, older", "REFUSED, unreadable", "REFUSED, no marker" };
+    const Ver v = versionVerdict(s_verFound, s_imgVer);
     static char out[96];
     snprintf(out, sizeof out, "read \"%s\" from the image, running %s: %s",
-             s_verFound ? s_imgVer : "(none)", runningVersion(),
-             older ? "REFUSED, older" : "accepted");
+             s_verFound ? s_imgVer : "(none)", runningVersion(), SAYS[(uint8_t)v]);
     s_tagMatch  = 0;
     s_verTaking = false;
     s_verFound  = false;
@@ -567,7 +613,7 @@ const char* testVersionDecision(const char* version) {
 }
 
 void abort() {
-    if (!lock()) return;
+    lock();
     closeLocked();
     s_written    = 0;
     s_tagMatch   = 0;

@@ -7,10 +7,12 @@
 // only enough to spare the flash, and never shown one row at a time -- it
 // leaves the watch as a WigleWifi-1.6 CSV that uploads to wigle.net as it is.
 //
-// Where it lives: the S3 watches' 16 MB chip has about 7.5 MB that nothing
-// uses, after the coredump partition. It is written raw, like the black box,
-// so taking it needs no partition-table change -- which an update over the
-// air could never make.
+// Where it lives: the T-Watch keeps sightings in raw flash. Its 16 MB chip
+// has about 7.5 MB that nothing uses, after the coredump partition. It is
+// written raw, like the black box, so taking it needs no partition-table
+// change -- which an update over the air could never make. The CYD GPS
+// builds have 4 MB and two app slots, so they write sightings straight to
+// the SD card as /wigle-YYYYMMDD-HHMM.csv (wardrive_sd.cpp).
 //
 // The record and its CSV line are plain C++ (wardrive_fmt.cpp) so the host
 // tests check the file WiGLE will read, byte for byte.
@@ -46,8 +48,9 @@ struct __attribute__((packed)) Record {
 static_assert(sizeof(Record) == 64, "a wardrive record is 64 bytes on flash");
 
 // ---- the file (wardrive_fmt.cpp) ------------------------------------------
-// The two header lines. `version` is the firmware's, `board` its build name.
-size_t headerLines(char* out, size_t n, const char* version, const char* board, const char* model);
+// The two header lines. `version` is the firmware's, `board` its build name,
+// `model` and `brand` the hardware's.
+size_t headerLines(char* out, size_t n, const char* version, const char* board, const char* model, const char* brand);
 // One CSV line with its "\n". 0 if it did not fit.
 size_t csvRow(const Record& r, char* out, size_t n);
 // "YYYY-MM-DD hh:mm:ss", UTC.
@@ -55,9 +58,9 @@ void utcStamp(uint32_t epoch, char* out, size_t n);
 // 2.4 GHz channel to MHz (2412 for 1 ... 2484 for 14); 0 if unknown.
 uint16_t channelMhz(uint8_t ch);
 
-// ---- capture and storage (wardrive.cpp) ------------------------------------
+// ---- capture and storage (wardrive.cpp; wardrive_sd.cpp on CYD_GPS) -----------
 // On, it takes sightings whenever the GPS has a fresh fix. Off, nothing is
-// queued and nothing written. A setting on the watch; off by default.
+// queued and nothing written. A setting; off by default.
 void setEnabled(bool on);
 bool enabled();
 
@@ -66,6 +69,13 @@ bool enabled();
 void noteWifi(const uint8_t* bssid, const char* ssid, uint16_t auth, uint8_t channel, int8_t rssi);
 void noteBle(const uint8_t* mac, const char* name, int8_t rssi, bool haveMfgr, uint16_t mfgr);
 
+uint32_t written();        // this boot
+uint32_t writtenWifi();    // ...of which networks
+uint32_t writtenBle();     // ...and Bluetooth devices
+uint32_t skipped();        // this boot: heard again too soon, same place
+uint32_t dropped();        // this boot: the queue was full, or (CYD) memory ran low
+
+// The watch's flash store. The CYD GPS builds do not have these.
 // From loop(): drains the queue, skips what was written recently from about
 // the same place, and appends the rest to flash.
 void tick(uint32_t nowMs);
@@ -73,9 +83,6 @@ void tick(uint32_t nowMs);
 bool     ready();          // the flash region is ours and scanned
 uint32_t count();          // records kept
 uint32_t capacity();
-uint32_t written();        // this boot
-uint32_t skipped();        // this boot: heard again too soon, same place
-uint32_t dropped();        // this boot: the queue was full
 
 // Oldest first. fn returns false to stop.
 void forEach(bool (*fn)(const Record& r, void* ctx), void* ctx);
@@ -84,5 +91,54 @@ void clear();
 
 // Mounts the region and finds the newest sector. Call once at boot.
 bool begin();
+
+#if !defined(CYD_GPS)
+// For the WiGLE upload: the kept records one at a time, oldest first, each
+// with where it sits -- its sector's sequence number and its slot -- so an
+// upload can remember how far it got. Resumable: a fresh Cursor starts at the
+// oldest, and next() carries on from wherever the last call stopped.
+struct Cursor { uint32_t k = 0, n = 0, sec = 0; uint16_t slot = 0; bool started = false; };
+bool next(Cursor& c, Record& r, uint32_t& seq, uint16_t& slot);
+// How many records were kept after (seq, slot); (0, 0) counts them all.
+// Bench rows included: this is for "how much is waiting", not for the file.
+uint32_t countAfter(uint32_t seq, uint16_t slot);
+// The newest sector's sequence number, 0 when empty. A remembered mark above
+// it was taken before a CLEAR and means nothing now.
+uint32_t newestSeq();
+#endif
+
+#if defined(CYD_GPS)
+// ---- the CYD GPS builds' SD writer (wardrive_sd.cpp) ------------------------
+// Reads the switch. Call once at boot.
+void sdBegin();
+// From loop(): makes the buffers while on with a card in and frees them when
+// off, drains the queues, and appends rows to the session's file.
+void sdTick(uint32_t nowMs, bool cardMounted);
+enum class SdState : uint8_t { OFF, NO_CARD, LOW_MEMORY, WAITING_FOR_FIX, LOGGING };
+SdState sdState(uint32_t nowMs);
+// WARDRIVE SOUND (the Cardputer): beeps for fix and loss, a tick for new rows.
+bool soundOn();
+void toggleSound();
+// "/wigle-YYYYMMDD-HHMM.csv", or "" until the session's first row.
+const char* sdFileName();
+// Deletes every /wigle-*.csv on the card, and the uploaded ones in
+// /wigle-sent. The duress wipe calls this.
+void sdWipe();
+
+// For the WiGLE upload (wigle_up.cpp). The files waiting are the session
+// files in the root; one is moved to /wigle-sent once WiGLE has it. The file
+// this session is still writing to is never offered while WARDRIVE is on.
+// Called from the loop only: the card shares a bus with the screen.
+uint8_t  sdWaitingFiles(char (*names)[32], uint32_t* sizes, uint8_t cap);
+uint16_t sdWaitingCount();     // a cached count, refreshed every 15 s by sdTick
+bool     sdOpen(const char* path, uint32_t& size);
+int      sdRead(uint8_t* buf, size_t n);   // -1 on a read error, 0 at the end
+void     sdClose();
+bool     sdMarkSent(const char* path);
+// Every session file on the card (and the uploaded ones too with withSent) as
+// one WiGLE file through out(), for the flasher's DOWNLOAD WIGLE FILE. False if
+// out() gave up part-way.
+bool     sdExport(bool withSent, bool (*out)(const char*, size_t), uint32_t& rows, uint8_t& files);
+#endif
 
 }  // namespace Wardrive

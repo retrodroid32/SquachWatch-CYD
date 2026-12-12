@@ -1,3 +1,4 @@
+// SquachWatch-CYD — SD FILES (fork extra, ported onto upstream v1.51.1).
 #include "ui_sd_browser.h"
 #include "sd_log.h"
 #include "theme.h"
@@ -128,13 +129,13 @@ void line(TFT_eSPI& t, int x, int y, const char* s, uint16_t color) {
 bool bottom(int y, int h) { return y >= h - 33; }
 } // namespace
 
-void begin(SdLog& sd) {
+bool begin(SdLog& sd) {
     logger = &sd; sd.browseBegin();
     strcpy(folder, "/");
     offset = 0; preview = askDelete = false; previewShift = 0;
     wipeStage = wipeResult = 0;
     chosen[0] = 0; error = false;
-    list();
+    return list();
 }
 void end() { if (logger) logger->browseEnd(); logger = nullptr; }
 bool reloadMountedCard() {
@@ -148,11 +149,6 @@ bool reloadMountedCard() {
 }
 
 void draw(TFT_eSPI& t, int physicalW, int physicalH) {
-    // R7: R1's SD FILES drew into a 15/30/40-pixel buffered stripe,
-    // then used that stripe's tiny height to position the bottom buttons.
-    // R2 worked around that by drawing the whole menu straight at the LCD,
-    // mixing direct and buffered writers across transitions. Use physical
-    // coordinates but paint *only into the stripe sprite* again.
     const int w = physicalW > 0 ? physicalW : t.width();
     const int h = physicalH > 0 ? physicalH : t.height();
     t.fillRect(0, 0, w, h, Theme::BG);
@@ -180,12 +176,6 @@ void draw(TFT_eSPI& t, int physicalW, int physicalH) {
             snprintf(attempts, sizeof attempts, "ATTEMPTS: %lu",
                      (unsigned long)logger->mountAttempts());
             line(t, 8, 103, attempts, Theme::CYAN);
-            if (logger->probeFailures()) {
-                char probe[40];
-                snprintf(probe, sizeof probe, "CMD0 FAILS: %lu",
-                         (unsigned long)logger->probeFailures());
-                line(t, 8, 126, probe, Theme::AMBER);
-            }
         }
         line(t, 8, h - 59, "NO WIPE", Theme::AMBER);
         line(t, w / 2, h - 59, "RESCAN >", Theme::CYAN);
@@ -281,7 +271,7 @@ bool tap(int x, int y, int w, int h) {
                 CardGuard guard(logger);
                 if (!guard.locked || !logger->ready()) error = true;
                 else if (!SQW_CARD.remove(chosen)) { error = true; logger->browseFault(); }
-                else { preview = false; offset = 0; }
+                else { logger->discardQueuedFile(chosen); preview = false; offset = 0; }
             }
             askDelete = false;
             list();

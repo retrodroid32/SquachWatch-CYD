@@ -1,6 +1,9 @@
 // SquachWatch-CYD — the black box. See blackbox.h.
 #include "blackbox.h"
 #include "clock.h"
+#include "gnss.h"
+#include "signatures.h"
+#include "fork_layout.h"
 #include <Arduino.h>
 #include <string.h>
 
@@ -20,16 +23,48 @@ static_assert(sizeof(BlackBox::BattRecord) == 64, "BattRecord must be one 64-byt
 namespace BlackBox {
 namespace {
 
-#if defined(TWATCH_S3) || defined(FREENOVE35_N)
-const uint32_t BASE    = 0x810000;   // T-Watch layout unchanged
-const uint8_t  SECTORS = 32;
+#if (defined(SQW_S3) && !defined(SQW_FLASH_8MB)) || defined(CROWPANEL7)   // the 8 MB S3 boards take the Marauder's table, below
+const uint32_t BASE    = 0x810000;   // the gap after app1; partitions_twatch.csv (both SQW_S3 boards) and partitions_crowpanel7.csv, the same 16 MB shape
+// The two C5 boards have tables of their own, and the CYDs' 0x3D0000 sits
+// inside an app slot on both (app0 on the NM-CYD-C5's, app1 on the Marauder
+// V8's): regionFree() saw it and kept the black box off, so neither board
+// had one (found drawing the partition tables, 2026-10-12).
+#elif defined(MARAUDER_V8)
+const uint32_t BASE    = 0x710000;   // the gap after app1; see partitions_ota_8mb.csv
+#elif defined(SQW_FLASH_8MB) && BB_ON_DEVICE
+// The StickS3 and Cardputer ADV moved from the CYDs' table to
+// partitions_ota_8mb.csv on 2026-12-02. A board that took that firmware over
+// the air still has the old table, and its LOG and crash history at the old
+// address, so the black box stays there until a USB install brings the new
+// table. Read from the table rather than assumed: app1 ending at 0x3D0000 is
+// the old one. Looked up once, on first use, not while the program starts.
+uint32_t baseAddr() {
+    static uint32_t b = 0;
+    if (!b) {
+        const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                                            ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
+        b = (p && p->address + p->size <= 0x3D0000) ? 0x3D0000 : 0x710000;
+    }
+    return b;
+}
+#define BASE baseAddr()
+#elif defined(NM_CYD_C5) || defined(TAB5)
+const uint32_t BASE    = 0xC20000;   // the free space after coredump; see partitions_ota_16mb.csv (the Tab5 takes the same table)
 #else
-// Classic CYD R5 reserves a safe 48KB raw ring after app1.
-const uint32_t BASE    = 0x3E4000;
-const uint8_t  SECTORS = 12;
+const uint32_t BASE    = 0x3D0000;   // the gap after app1; see partitions_ota.csv
+// A board flashed with this fork's own table (app0 0x1F0000, app1 at
+// 0x200000) has app1 over 0x3D0000, and kept its black box in the 48 KB
+// after it instead -- same records, same header. Used when the usual spot
+// is taken, so such a board keeps its box, and its history (fork extra).
+#define BB_FORK_FALLBACK 1
+const uint32_t FORK_BASE    = 0x3E4000;
+const uint8_t  FORK_SECTORS = 12;
 #endif
 const uint32_t SECTOR  = 4096;
+const uint8_t  SECTORS = 32;                  // the most there can be; see s_size
 const uint32_t SIZE    = SECTORS * SECTOR;
+uint32_t s_base = BASE;                       // where it is on this board, and how big
+uint32_t s_size = SIZE;
 const uint16_t REC     = 64;
 const uint16_t PER     = SECTOR / REC - 1;   // slot 0 is the header: 63 records
 const uint32_t MAGIC   = 0x58425153u;        // "SQBX"
@@ -45,26 +80,26 @@ const uint8_t KIND_BATT  = 4;   // watch only; see BattRecord
 // On the board, the chip. In the emulator, 128 KB of RAM that starts erased.
 #if BB_ON_DEVICE
 bool flashRead(uint32_t off, uint8_t* out, uint32_t n) {
-    return esp_flash_read(esp_flash_default_chip, out, BASE + off, n) == ESP_OK;
+    return esp_flash_read(esp_flash_default_chip, out, s_base + off, n) == ESP_OK;
 }
 bool flashWrite(uint32_t off, const uint8_t* in, uint32_t n) {
-    return esp_flash_write(esp_flash_default_chip, in, BASE + off, n) == ESP_OK;
+    return esp_flash_write(esp_flash_default_chip, in, s_base + off, n) == ESP_OK;
 }
 bool flashErase(uint32_t off, uint32_t n) {
-    return esp_flash_erase_region(esp_flash_default_chip, BASE + off, n) == ESP_OK;
+    return esp_flash_erase_region(esp_flash_default_chip, s_base + off, n) == ESP_OK;
 }
 // Ours only while nothing in the partition table claims any of it and the
 // chip reaches past it. A table that grows the app slots into this space
 // turns the black box off rather than letting it write over firmware.
-bool regionFree() {
+bool regionFreeAt(uint32_t base, uint32_t size) {
     uint32_t chip = 0;
-    if (esp_flash_get_size(esp_flash_default_chip, &chip) != ESP_OK || chip < BASE + SIZE) return false;
+    if (esp_flash_get_size(esp_flash_default_chip, &chip) != ESP_OK || chip < base + size) return false;
     bool clear = true;
     esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, nullptr);
     for (; it; it = esp_partition_next(it)) {
         const esp_partition_t* p = esp_partition_get(it);
         if (p->flash_chip != esp_flash_default_chip) continue;
-        if (p->address < BASE + SIZE && p->address + p->size > BASE) {
+        if (p->address < base + size && p->address + p->size > base) {
             Serial.printf("[blackbox] off: partition %s covers 0x%06lx\n", p->label, (unsigned long)p->address);
             clear = false;
         }
@@ -72,6 +107,7 @@ bool regionFree() {
     esp_partition_iterator_release(it);
     return clear;
 }
+bool regionFree() { return regionFreeAt(s_base, s_size); }
 #else
 uint8_t* s_sim = nullptr;
 uint8_t* simFlash() {
@@ -215,7 +251,7 @@ Ring s_boots(KIND_BOOT, 0, 2);
 Ring s_dets (KIND_DET, 2, 24);
 Ring s_batt (KIND_BATT, 26, 6);
 #else
-Ring s_dets (KIND_DET, 2, SECTORS - 2);
+Ring s_dets (KIND_DET, 2, 30);
 #endif
 bool     s_ready     = false;
 uint16_t s_bootNo    = 1;
@@ -251,9 +287,26 @@ const char* reasonName(uint8_t r) {
     }
 }
 
+// Settles where the box lives on this board (see FORK_BASE).
+bool place() {
+#if BB_ON_DEVICE && defined(BB_FORK_FALLBACK)
+    if (regionFreeAt(BASE, SIZE)) { s_base = BASE; s_size = SIZE; s_dets.count = 30; return true; }
+    if (regionFreeAt(FORK_BASE, (uint32_t)FORK_SECTORS * SECTOR)) {
+        s_base = FORK_BASE;
+        s_size = (uint32_t)FORK_SECTORS * SECTOR;
+        s_dets.count = FORK_SECTORS - 2;
+        Serial.println("[blackbox] fork partition table: using its 48 KB store at 0x3E4000");
+        return true;
+    }
+    return false;
+#else
+    return regionFree();
+#endif
+}
+
 bool begin() {
     if (s_ready) return true;
-    if (!regionFree()) return false;
+    if (!place()) return false;
     s_boots.scan();
     s_dets.scan();
 #if defined(TWATCH_S3)
@@ -345,6 +398,12 @@ void noteBoot(BootRecord& r) {
 }
 
 void noteDetection(const Detection& d, bool again) {
+    const bool pos = Gnss::fresh(millis()) && !Gnss::faked();
+    const Gnss::Fix& f = Gnss::fix();
+    noteDetectionAt(d, again, Clock::trusted() ? Clock::nowEpoch() : 0, pos, pos ? f.lat7 : 0, pos ? f.lon7 : 0);
+}
+
+void noteDetectionAt(const Detection& d, bool again, uint32_t epoch, bool hasPos, int32_t lat7, int32_t lon7) {
     if (!s_ready) return;
     DetRecord r;
     memset(&r, 0, sizeof r);
@@ -357,12 +416,41 @@ void noteDetection(const Detection& d, bool again) {
     r.channel = d.channel;
     r.hits    = d.hits;
     r.boot    = s_bootNo;
-    r.epoch   = Clock::trusted() ? Clock::nowEpoch() : 0;
+    r.epoch   = epoch;
     r.upSec   = millis() / 1000u;
     copyText(r.vendor, sizeof r.vendor, vendorText(d));
     memcpy(r.name, d.name, sizeof r.name);
     r.name[sizeof r.name - 1] = '\0';
+    if (hasPos) {
+        r.flags |= DET_POS;
+        r.name[11] = '\0';
+        memcpy(r.name + 12, &lat7, 4);
+        memcpy(r.name + 16, &lon7, 4);
+    }
     if (s_dets.append((uint8_t*)&r) && s_detKept < 0xFFFF) s_detKept++;
+}
+
+bool detPosition(const DetRecord& r, int32_t& lat7, int32_t& lon7) {
+    if (!(r.flags & DET_POS)) return false;
+    memcpy(&lat7, r.name + 12, 4);
+    memcpy(&lon7, r.name + 16, 4);
+    return true;
+}
+
+bool lastPosition(const uint8_t mac[6], uint8_t type, int32_t& lat7, int32_t& lon7) {
+    struct W { const uint8_t* mac; uint8_t type; bool got; int32_t la, lo; } w = { mac, type, false, 0, 0 };
+    forEachDetection([](const DetRecord& r, void* c) {
+        W& w = *(W*)c;
+        int32_t la, lo;
+        if (r.type == w.type && memcmp(r.mac, w.mac, 6) == 0 && detPosition(r, la, lo)) {
+            // The walk is newest first, so the first one with a position is the one.
+            w.got = true; w.la = la; w.lo = lo;
+            return false;
+        }
+        return true;
+    }, &w);
+    if (w.got) { lat7 = w.la; lon7 = w.lo; }
+    return w.got;
 }
 
 void markCleared() {
@@ -383,12 +471,26 @@ void forEachDetection(bool (*fn)(const DetRecord&, void*), void* ctx) {
         if (p[0] != KIND_DET) return true;
         const W& w = *(const W*)c;
         const DetRecord& r = *(const DetRecord*)p;
-        if (r.channel != 0 || (r.flags & DET_PRINTED)) return w.fn(r, w.ctx);
-        // BLE rows written before canonical display order kept NimBLE's native
-        // byte order. Translate only at the read boundary; old flash remains
-        // valid and every consumer sees the same conventional address.
+        const bool reorder = !(r.channel != 0 || (r.flags & DET_PRINTED));
+        // A fleet router saved as AXON before v1.51.1 retired those OUIs
+        // (signatures.h): read it back as what it now is, UNKNOWN at LOW,
+        // keeping its vendor text. Checked on the canonical address, so an
+        // old BLE row is turned round first. Flash itself is never rewritten.
+        uint8_t mac[6];
+        for (int b = 0; b < 6; b++) mac[b] = reorder ? r.mac[5 - b] : r.mac[b];
+        const bool retired = r.type == (uint8_t)DetectionType::AXON && retiredFleetOui(mac);
+        // A smart speaker the fork's own builds saved as type 18 (its
+        // LISTENER, upstream's LORAWAN): read back as LISTENER. Only on a
+        // board whose data came from a fork build (fork_layout.h).
+        const bool listener = r.type == ForkLayout::FORK_LISTENER && ForkLayout::listenerRemap();
+        if (!reorder && !retired && !listener) return w.fn(r, w.ctx);
+        // A Bluetooth sighting kept before addresses were in printed order:
+        // handed on the right way round, so the log, a WATCH set from it and
+        // everything else see one order.
         DetRecord fixed = r;
-        for (int b = 0; b < 6; b++) fixed.mac[b] = r.mac[5 - b];
+        memcpy(fixed.mac, mac, 6);
+        if (retired) { fixed.type = (uint8_t)DetectionType::UNKNOWN; fixed.conf = (uint8_t)Confidence::LOW_CONF; }
+        if (listener) fixed.type = (uint8_t)DetectionType::LISTENER;
         return w.fn(fixed, w.ctx);
     }, &w);
 }
@@ -426,8 +528,8 @@ void forEachBoot(bool (*fn)(const BootRecord&, void*), void* ctx) {
 }
 
 void wipe() {
-    if (!regionFree()) return;
-    flashErase(0, SIZE);
+    if (!place()) return;
+    flashErase(0, s_size);
     if (!s_ready) return;
     s_boots.scan();
     s_dets.scan();
@@ -461,26 +563,33 @@ void dump() {
                       (r.flags & BOOT_DUMP) ? r.task : "", (unsigned long)r.pc, (unsigned long)r.cause);
         return true;
     }, nullptr);
-    Serial.println("boot,epoch,up_s,type,mac,rssi,channel,hits,again,vendor,name");
-    // The on-device LOG intentionally stops at the newest CLR marker so a
-    // cleared history never reappears after reboot. BLACKBOX is the forensic
-    // console view, though, so it walks the whole ring and prints each CLR
-    // marker in-place before continuing into the older records it hid.
+    Serial.println("boot,epoch,up_s,type,mac,rssi,channel,hits,again,vendor,name,lat,lon");
+    // Everything the ring holds, CLR or not. The LOG screen stops at the mark
+    // a CLR leaves (a restart must not bring back what was cleared), but this
+    // is the record: it prints the mark as a line and carries on, so a
+    // morning cleared at lunch is still here to read (2026-09-26).
     s_dets.walk([](const uint8_t* p, void*) {
         if (p[0] == KIND_CLEAR) {
-            const DetRecord& mark = *(const DetRecord*)p;
-            Serial.printf("# LOG CLEARED here (boot %u, epoch %lu): older rows below are hidden from the LOG screen\n",
-                          (unsigned)mark.boot, (unsigned long)mark.epoch);
+            const DetRecord& c = *(const DetRecord*)p;
+            Serial.printf("# LOG CLEARED here (boot %u, epoch %lu): the rows below were hidden from the LOG screen\n",
+                          (unsigned)c.boot, (unsigned long)c.epoch);
             return true;
         }
         if (p[0] != KIND_DET) return true;
         const DetRecord& r = *(const DetRecord*)p;
-        Serial.printf("%u,%lu,%lu,%s,%02x:%02x:%02x:%02x:%02x:%02x,%d,%u,%u,%u,%s,%s\n",
+        // Where it was, as two decimal-degree columns, empty when it wasn't known.
+        char pos[32] = ",";
+        int32_t la, lo;
+        if (detPosition(r, la, lo))
+            snprintf(pos, sizeof pos, "%s%ld.%07ld,%s%ld.%07ld",
+                     la < 0 ? "-" : "", labs((long)la) / 10000000L, labs((long)la) % 10000000L,
+                     lo < 0 ? "-" : "", labs((long)lo) / 10000000L, labs((long)lo) % 10000000L);
+        Serial.printf("%u,%lu,%lu,%s,%02x:%02x:%02x:%02x:%02x:%02x,%d,%u,%u,%u,%s,%s,%s\n",
                       (unsigned)r.boot, (unsigned long)r.epoch, (unsigned long)r.upSec,
                       detectionTypeName((DetectionType)r.type),
                       r.mac[0], r.mac[1], r.mac[2], r.mac[3], r.mac[4], r.mac[5],
                       (int)r.rssi, (unsigned)r.channel, (unsigned)r.hits,
-                      (r.flags & DET_AGAIN) ? 1u : 0u, r.vendor, r.name);
+                      (r.flags & DET_AGAIN) ? 1u : 0u, r.vendor, r.name, pos);
         return true;
     }, nullptr);
     Serial.println("[blackbox] end");

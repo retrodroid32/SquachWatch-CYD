@@ -1,2 +1,2 @@
-FREENOVE35-R16.0-LOG-DRAIN
-Increase bounded LOG drain from 4 to 16 lines per loop, retain zero timeout and actual snapshot records, preserve R15.0.1 classification guard and upstream device information updates. Full CI and LAB requested. Physical observation-window validation pending.
+V151-TRIAL-27
+Flasher: ADD ART PACKS also makes ALLEY CAT the pet (sends ALLEY at the board speed). Firmware as TRIAL-26.

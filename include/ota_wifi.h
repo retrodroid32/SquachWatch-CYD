@@ -2,24 +2,27 @@
 //
 // The board finds nearby networks, you pick yours and type the password on
 // the board, and it downloads the latest release for its own build straight
-// from this fork's GitHub Pages site over HTTPS. No computer, no browser, so
-// it works for anybody -- iPhone owners included. Everything that makes the
-// install itself safe is in
+// from squachwatch.com. No computer, no browser, so it works for anybody --
+// iPhone owners included. Everything that makes the install itself safe is in
 // OtaCore (ota_core.h); this file only gets the bytes there.
 //
-// WHAT AN UPDATE COSTS NOW. The fork is back on TLS because GitHub Pages is
-// HTTPS-only. The updater reuses one TLS client and lends the framebuffer's
-// memory to the download when needed; Bluetooth scanning is paused while WiFi
-// owns the radio, then detection is restored if the update is cancelled or
-// fails. The install trust boundary is still the firmware's ECDSA signature,
- // not the HTTPS certificate chain.
+// WHAT AN UPDATE COSTS NOW. Nothing that cannot be given back. Until v1.10.2
+// the download came over TLS, whose handshake wants 40 KB or more of
+// CONTIGUOUS heap -- far more than a running board has -- so Bluetooth was
+// shut down and its memory handed back, and the screen's 77 KB frame buffer
+// went with it. NimBLE cannot be brought back up afterwards, so leaving
+// update mode meant restarting the board. Plain HTTP needs neither: the
+// screen keeps animating, detection comes straight back when an update is
+// cancelled or fails, and only the scan is paused while the radio is busy.
 //
 // THE PASSWORD. Saved only if the network joins, in its own NVS namespace
 // ("otawifi"), which the duress PIN erases along with the other secrets.
 //
 // OTA_WIFI_BASE overrides where it downloads from, for a bench test against a
 // local server: PLATFORMIO_BUILD_FLAGS='-DOTA_WIFI_BASE=\"http://192.168.4.42:8767/\"'.
-// A local http:// override is accepted for bench testing only.
+// Plain http is accepted there and nowhere else by default.
+// -DOTA_TEST_NO_DNS makes every name lookup "fail", to prove the fallback to
+// squachwatch.com's fixed addresses (see connectSite() in ota_wifi.cpp).
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -33,6 +36,7 @@ enum class State : uint8_t {
     PICK,           // a list to choose from
     CONNECTING,     // joining the chosen network
     CHECKING,       // fetching the latest version number and its signature
+    PACKS,          // art packs onto the SD card (art-pack boards; see art_packs.h)
     READY,          // latestVersion() is known; waiting for INSTALL
     DOWNLOADING,
     VERIFYING,
@@ -59,9 +63,6 @@ void tick(uint32_t now);
 void rescan();
 
 State       state();
-// True until the WiFi OTA worker has released its HTTP/TLS resources.
-// State::OFF alone is not enough: end() cancels asynchronously.
-bool        taskActive();
 uint8_t     netCount();
 const Net*  net(uint8_t i);
 
@@ -78,18 +79,7 @@ void        forget();
 // there and then -- that would stop detection mid-screen -- so its password is
 // tried at the next boot check, and savedResult() says how that went.
 static const uint8_t SAVED_MAX = 6;
-enum class SavedResult : uint8_t { UNTRIED = 0, JOINED, BAD_PASSWORD, NOT_FOUND, FAILED };
-// A USE tap performs a temporary, join-only Wi-Fi validation. The background
-// task never downloads/installs firmware; the caller owns pausing/resuming
-// detection while CONNECTING. IDLE means no active or unacknowledged test.
-enum class SavedTest : uint8_t { IDLE, CONNECTING, JOINED, BAD_PASSWORD, NOT_FOUND, FAILED };
-bool       testSavedAt(uint8_t i);
-SavedTest  savedTestState();
-void       clearSavedTest();
-// Explains why the latest USE test could not START (not its join result).
-// Intended for a short screen toast; never contains the saved password.
-const char* savedTestStartIssue();
-
+enum class SavedResult : uint8_t { UNTRIED = 0, JOINED, BAD_PASSWORD, NOT_FOUND };
 uint8_t     savedCount();
 const char* savedSsidAt(uint8_t i);
 uint8_t     savedUse();
@@ -132,5 +122,10 @@ uint8_t     percent();
 uint32_t    bytesReceived();
 uint32_t    bytesExpected();
 const char* failureText();
+// How the art packs went this time, for the READY screen: "ALLEY CAT ADDED",
+// "UP TO DATE", "NO SD CARD"... Empty on a board without art packs.
+const char* packsNote();
+// The pack being fetched while state() is PACKS ("" while reading the list).
+const char* packsName();
 
 }  // namespace OtaWifi

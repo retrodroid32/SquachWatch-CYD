@@ -27,6 +27,7 @@
 #include <cstdint>
 #include "state.h"
 #include "signatures.h"
+#include "my_alerts.h"
 
 struct SimDetectionProfile {
     DetectionType type;
@@ -43,9 +44,12 @@ struct SimDetectionProfile {
 // to be a real registration.
 inline const SimDetectionProfile kSimProfiles[] = {
     // FLOCK -- the first is what `T FLOCK` gets
-    { DetectionType::FLOCK,       {0x70, 0xC9, 0x4E}, "Flock-Field", "",               -68, true,  "Flock field prefix" },
     { DetectionType::FLOCK,       {0xB4, 0x1E, 0x52}, "Flock-MA-L",  "",               -70, true,  "Flock camera (registered)" },
-    { DetectionType::FLOCK,       {0x00, 0x03, 0x7F}, "Flock-QCA",   "",               -72, true,  "Flock QCA wildcard probe" },
+    { DetectionType::FLOCK,       {0x02, 0xF1, 0x0D}, "Flock-Cam",   "",               -66, true,  "Flock camera hotspot" },
+    { DetectionType::FLOCK,       {0x24, 0xB2, 0xB9}, "Flock-Liteo", "",               -72, true,  "Liteon chip (maybe Flock)" },
+    { DetectionType::FLOCK,       {0xD0, 0x39, 0x57}, "Flock",       "",               -74, true,  "Unverified Flock address" },
+    { DetectionType::FLOCK,       {0x58, 0x8E, 0x81}, "Flock-SiLab", "",               -73, true,  "WiFi module (maybe Flock)" },
+    { DetectionType::FLOCK,       {0x00, 0x03, 0x7F}, "Flock-QCA",   "",               -75, true,  "Qualcomm factory address" },
     { DetectionType::FLOCK,       {0x02, 0xF1, 0x0C}, "Flock-Setup", "",               -60, true,  "Flock setup network" },
     { DetectionType::FLOCK,       {0x02, 0xF1, 0x0B}, "Flock-BLE",   "FS Ext Battery", -66, false, "Flock external battery" },
     { DetectionType::FLOCK,       {0x02, 0x09, 0xC8}, "Flock-BLE",   "",               -71, false, "Flock Bluetooth (XUNTONG)" },
@@ -57,17 +61,22 @@ inline const SimDetectionProfile kSimProfiles[] = {
     { DetectionType::AXON,        {0x00, 0x25, 0xDF}, "Axon",        "",               -74, true,  "Axon / TASER hardware" },
     { DetectionType::AXON,        {0xE4, 0x05, 0x40}, "Axon-Body",   "",               -73, true,  "Axon body cam address" },
     { DetectionType::AXON,        {0x28, 0x24, 0xFF}, "Axon-Signal", "",               -70, true,  "Axon Signal sensor" },
+    { DetectionType::AXON,        {0x02, 0xB3, 0xC0}, "Axon-BWC",    "",               -68, false, "Axon body cam (BWC tag)" },
+    { DetectionType::AXON,        {0x00, 0x09, 0xBC}, "BodyWorn",    "BodyWorn Remote",-71, false, "BodyWorn remote" },
+    { DetectionType::AXON,        {0x00, 0x1D, 0x96}, "WatchGuard",  "",               -73, true,  "WatchGuard Video" },
+    { DetectionType::AXON,        {0x00, 0x23, 0xBD}, "DigitalAlly", "",               -74, true,  "Digital Ally" },
     // META
     { DetectionType::META,        {0x02, 0xFD, 0x5F}, "RayBanMeta",  "",               -66, false, "Ray-Ban Meta glasses" },
     { DetectionType::META,        {0x02, 0x01, 0xAB}, "Meta",        "",               -64, false, "Meta radio (glasses or Quest)" },
     { DetectionType::META,        {0x02, 0x0D, 0x53}, "Luxottica",   "",               -67, false, "Luxottica frames" },
     { DetectionType::META,        {0x02, 0x03, 0xC2}, "Snap",        "",               -65, false, "Snap Spectacles" },
+    { DetectionType::META,        {0x02, 0x06, 0x0C}, "Vuzix",       "",               -66, false, "Vuzix glasses" },
+    { DetectionType::META,        {0x28, 0xE8, 0x88}, "Rokid",       "",               -66, true,  "Rokid glasses" },
     // SKIMMER -- over Bluetooth a name match is labelled just "BLE"
     { DetectionType::SKIMMER,     {0x98, 0xD3, 0x31}, "BLE",         "HC-05",          -49, false, "HC-05 module" },
     { DetectionType::SKIMMER,     {0x02, 0x42, 0x04}, "BLE",         "RN42",           -52, false, "RN42 module" },
     { DetectionType::SKIMMER,     {0x02, 0xB7, 0x04}, "BLE",         "BT04-A",         -55, false, "BT04-A module" },
     { DetectionType::SKIMMER,     {0x20, 0x13, 0x00}, "Skim-Linvor", "linvor",         -51, false, "Linvor HC-06" },
-    { DetectionType::SKIMMER,     {0x98, 0xD3, 0x31}, "Skim-HC05",   "",               -51, false, "HC-05 prefix (unverified use)" },
     { DetectionType::SKIMMER,     {0x02, 0x11, 0x01}, "Skim-SPP",    "",               -53, false, "Bluetooth serial port" },
     // RAVEN, AIRTAG, DRONE
     { DetectionType::RAVEN,       {0x02, 0x31, 0x00}, "Raven",       "Gunshot Sensor", -79, false, "Raven gunshot sensor" },
@@ -77,9 +86,9 @@ inline const SimDetectionProfile kSimProfiles[] = {
     { DetectionType::ALPR,        {0x00, 0x04, 0x7D}, "ALPR-Mtrla",  "",               -76, true,  "Motorola plate reader" },
     { DetectionType::ALPR,        {0x00, 0xBF, 0x15}, "ALPR-Gentec", "",               -75, true,  "Genetec AutoVu" },
     // CAMERA -- each maker's own prefix from the OUI table
-    { DetectionType::CAMERA,      {0xF8, 0x51, 0x28}, "SimpliSafe",  "",               -65, true,  "SimpliSafe radio" },
     { DetectionType::CAMERA,      {0x2C, 0xAA, 0x8E}, "Wyze",        "",               -63, true,  "Wyze camera" },
     { DetectionType::CAMERA,      {0xB8, 0xD7, 0xAF}, "Wyze-Mod",    "",               -66, true,  "Wyze module" },
+    { DetectionType::CAMERA,      {0xF8, 0x51, 0x28}, "SimpliSafe",  "",               -64, true,  "SimpliSafe" },
     { DetectionType::CAMERA,      {0xF0, 0x27, 0x2D}, "Amazon",      "",               -62, true,  "Amazon device" },
     { DetectionType::CAMERA,      {0xC0, 0x56, 0xE3}, "Hikvision",   "",               -64, true,  "Hikvision camera" },
     { DetectionType::CAMERA,      {0x00, 0xE0, 0x4C}, "Realtek",     "",               -67, true,  "Realtek chip" },
@@ -89,6 +98,32 @@ inline const SimDetectionProfile kSimProfiles[] = {
     { DetectionType::CAMERA,      {0xE0, 0xA7, 0x00}, "Verkada",     "",               -70, true,  "Verkada camera" },
     { DetectionType::CAMERA,      {0x70, 0x1A, 0xD5}, "Avigilon",    "",               -71, true,  "Avigilon camera" },
     { DetectionType::CAMERA,      {0x00, 0x40, 0x8C}, "Axis",        "",               -69, true,  "Axis camera" },
+    // MaxIntel Scout's camera makers (2026-11-29).
+    { DetectionType::CAMERA,      {0x08, 0xED, 0xED}, "Dahua",       "",               -60, true,  "Dahua camera" },
+    { DetectionType::CAMERA,      {0x14, 0xBA, 0x88}, "Uniview",     "",               -61, true,  "Uniview camera" },
+    { DetectionType::CAMERA,      {0x3C, 0xDA, 0x6D}, "Tiandy",      "",               -62, true,  "Tiandy camera" },
+    { DetectionType::CAMERA,      {0x00, 0x09, 0x18}, "Hanwha",      "",               -63, true,  "Hanwha camera" },
+    { DetectionType::CAMERA,      {0x00, 0x01, 0x31}, "Bosch",       "",               -64, true,  "Bosch camera" },
+    { DetectionType::CAMERA,      {0x00, 0x02, 0xD1}, "Vivotek",     "",               -65, true,  "Vivotek camera" },
+    { DetectionType::CAMERA,      {0x00, 0x03, 0xC5}, "Mobotix",     "",               -66, true,  "Mobotix camera" },
+    { DetectionType::CAMERA,      {0x00, 0x13, 0xE2}, "GeoVision",   "",               -67, true,  "GeoVision camera" },
+    { DetectionType::CAMERA,      {0x70, 0xB9, 0xBB}, "Hankvision",  "",               -68, true,  "Hankvision camera" },
+    { DetectionType::CAMERA,      {0x00, 0x65, 0x1E}, "Amcrest",     "",               -69, true,  "Amcrest camera" },
+    { DetectionType::CAMERA,      {0x00, 0x1F, 0x54}, "Lorex",       "",               -70, true,  "Lorex camera" },
+    { DetectionType::CAMERA,      {0xBC, 0x51, 0xFE}, "Swann",       "",               -71, true,  "Swann camera" },
+    { DetectionType::CAMERA,      {0xEC, 0x71, 0xDB}, "Reolink",     "",               -72, true,  "Reolink camera" },
+    { DetectionType::CAMERA,      {0x0C, 0xA6, 0x4C}, "EZVIZ",       "",               -73, true,  "EZVIZ camera" },
+    { DetectionType::CAMERA,      {0x58, 0x70, 0xC6}, "Yi",          "",               -74, true,  "Yi camera" },
+    { DetectionType::CAMERA,      {0x60, 0x7E, 0xA4}, "Imilab",      "",               -75, true,  "Imilab device" },
+    { DetectionType::CAMERA,      {0x18, 0xB4, 0x30}, "Nest",        "",               -76, true,  "Nest device" },
+    { DetectionType::CAMERA,      {0x04, 0x41, 0x69}, "GoPro",       "",               -60, true,  "GoPro action cam" },
+    { DetectionType::CAMERA,      {0x00, 0x1B, 0xD8}, "FLIR",        "",               -61, true,  "FLIR camera" },
+    { DetectionType::CAMERA,      {0xD4, 0x2D, 0xC5}, "i-PRO",       "",               -70, true,  "i-PRO camera" },
+    // The dashcam and hidden-camera hotspots: the name is the SSID, as the
+    // WiFi path writes it, and the hidden camera's is its UID.
+    { DetectionType::CAMERA,      {0x00, 0x25, 0x42}, "BlackVue",    "BlackVue770X-A1B2C3", -63, true, "Dashcam" },
+    { DetectionType::CAMERA,      {0x2C, 0x42, 0x05}, "Lytx",        "",               -72, true,  "Fleet camera" },
+    { DetectionType::CAMERA,      {0x06, 0xCA, 0x3E}, "LookCam",     "ACCQ-046396-NNMPZ", -51, true, "Hidden camera" },
     // The tag networks, Ring, and the rogue-radio behaviours
     { DetectionType::SAMSUNG_TAG, {0x02, 0xFD, 0x5A}, "Samsung",     "Galaxy SmartTag",-58, false, "Samsung SmartTag" },
     { DetectionType::GOOGLE_TAG,  {0x02, 0xFE, 0xAA}, "Google",      "Find My Device", -61, false, "Google Find My tracker" },
@@ -99,28 +134,21 @@ inline const SimDetectionProfile kSimProfiles[] = {
     { DetectionType::EVILTWIN,    {0x02, 0xE7, 0x11}, "EvilTwin",    "HomeNet-5G",     -52, true,  "Evil twin AP" },
     // Six hex of the proximity UUID, then major.minor -- as the detector does.
     { DetectionType::IBEACON,     {0x02, 0x00, 0x4C}, "iBeacon",     "B9407F 10.42",   -59, false, "iBeacon" },
-    // HACKER -- Flipper Devices' own block, and the name a Flipper advertises
-    { DetectionType::HACKER,      {0x0C, 0xFA, 0x22}, "Flipper",     "Flipper Ozzyx",  -49, false, "Flipper Zero" },
+    // HACKER -- the prefix real Zeros advertise from, and the name they use
+    { DetectionType::HACKER,      {0x80, 0xE1, 0x26}, "Flipper",     "Flipper Ozzyx",  -49, false, "Flipper Zero" },
     { DetectionType::HACKER,      {0x02, 0x50, 0x57}, "Pwnagotchi",  "rikki",          -62, true,  "Pwnagotchi" },
     { DetectionType::HACKER,      {0x06, 0x50, 0x49}, "Pineapple",   "",               -60, true,  "WiFi Pineapple" },
     { DetectionType::HACKER,      {0x06, 0xDE, 0xA7}, "Deauther",    "",               -57, true,  "ESP deauther" },
     { DetectionType::HACKER,      {0x02, 0xC0, 0xCA}, "Hak5-LA",     "",               -63, true,  "Hak5 address" },
-    { DetectionType::AXON,        {0x02,0xBA,0x01}, "Axon-BWC",     "", -70, false, "Axon BWC beacon" },
-    { DetectionType::AXON,        {0x02,0xBA,0x02}, "BodyWorn",     "", -70, false, "BodyWorn device" },
-    { DetectionType::FLOCK,       {0x02,0xF1,0x23}, "Flock-Cam",     "", -68, true, "Flock Camera SSID" },
-    // Upstream v1.50 families, reproducible simulator selectors for MORE INFO.
-    { DetectionType::AXON,        {0x00,0x30,0x44}, "Cradlepoint",   "", -72, true,  "Fleet router" },
-    { DetectionType::AXON,        {0x00,0x1D,0x96}, "WatchGuard",    "", -71, true,  "WatchGuard camera" },
-    { DetectionType::AXON,        {0x00,0x23,0xBD}, "DigitalAlly",   "", -71, true,  "Digital Ally camera" },
-    { DetectionType::CAMERA,      {0xD4,0x2D,0xC5}, "i-PRO",         "", -66, true,  "i-PRO camera" },
-    { DetectionType::CAMERA,      {0x00,0x25,0x42}, "BlackVue",      "", -66, true,  "Dashcam BlackVue" },
-    { DetectionType::CAMERA,      {0x00,0x16,0xB2}, "Lytx",          "", -67, true,  "Fleet camera Lytx" },
-    { DetectionType::CAMERA,      {0x02,0x12,0x34}, "P2P-Cam",       "", -64, true,  "Hidden camera setup" },
-    { DetectionType::META,        {0x28,0xE8,0x88}, "Rokid",         "", -68, true,  "Rokid glasses" },
-    { DetectionType::META,        {0x98,0xDA,0x92}, "Vuzix",         "", -68, true,  "Vuzix glasses" },
-    { DetectionType::LISTENER,    {0x00,0x0E,0x58}, "Sonos",         "", -62, true,  "Sonos speaker" },
-    { DetectionType::LISTENER,    {0x02,0x01,0x07}, "HomePod",       "", -61, false, "HomePod wake word" },
-    { DetectionType::LISTENER,    {0x02,0x07,0x01}, "Google speaker","", -61, true,  "Google Home setup" },
+    // LORAWAN -- the made-up address Lora::OpAlert::macFor gives an operator,
+    // and the operator's name where a device's would be.
+    { DetectionType::LORAWAN,     {0x02, 0x4C, 0x57}, "LoRaWAN",     "Oresundskraft",  -97, false, "LoRaWAN operator" },
+    // MY ALERTS -- an in-car router of the kind it was asked for. The label
+    // is the first pattern on the list when there is one (see below).
+    { DetectionType::MINE,        {0x02, 0x76, 0x45}, "CITY PD",     "veh912",         -64, true,  "My alert (car WiFi)" },
+    // LISTENER -- a Sonos on the room's WiFi, and a HomePod that heard "Hey Siri".
+    { DetectionType::LISTENER,    {0x34, 0x7E, 0x5C}, "Sonos",       "",               -58, true,  "Sonos speaker" },
+    { DetectionType::LISTENER,    {0x02, 0x00, 0x4C}, "HomePod",     "",               -63, false, "HomePod" },
 };
 inline const size_t kSimProfileCount = sizeof(kSimProfiles) / sizeof(kSimProfiles[0]);
 
@@ -146,8 +174,7 @@ inline void simMakeDetection(Detection& d, const SimDetectionProfile& p, uint32_
     d.mac[3] = (uint8_t)(0xA0 + (serial >> 8));
     d.mac[4] = (uint8_t)(serial & 0xFF);
     d.mac[5] = (uint8_t)(0x5C ^ serial);
-    const int8_t currentRssi = (int8_t)(rssi != 0 ? rssi : p.rssi);
-    detectionRssiInit(d, currentRssi, now);
+    d.rssi      = (int8_t)(rssi != 0 ? rssi : p.rssi);
     // A channel is what marks a WiFi sighting as one -- LOG's long-press
     // decides BLE or WiFi watching on channel == 0.
     d.channel   = p.wifi ? (uint8_t)(1 + (serial % 11)) : 0;
@@ -155,62 +182,18 @@ inline void simMakeDetection(Detection& d, const SimDetectionProfile& p, uint32_
     // Without this a memset leaves conf at 0, which is LOW -- and every
     // synthetic sighting would render as a shaky match.
     d.conf      = confidenceFor(p.type);
-    // Flock's current WiFi paths are deliberately path-dependent. Keep the
-    // emulator honest: a field-observed prefix is LOW by address alone,
-    // while the QCA firmware prefix is only emitted after wildcard-probe
-    // corroboration and therefore renders MED.
-    if (p.type == DetectionType::FLOCK && strcmp(p.vendor, "Flock-Field") == 0)
-        d.conf = Confidence::LOW_CONF;
-    else if (p.type == DetectionType::FLOCK && strcmp(p.vendor, "Flock-QCA") == 0)
-        d.conf = Confidence::MED_CONF;
     d.vendor = p.vendor;   // a pointer into the seed table, as on the board
     snprintf(d.name,   sizeof(d.name),   "%s", p.name);
+    // MY ALERTS reads as the owner's own list when they have one: their first
+    // entry's label on the plate, as the board would write it.
+    if (p.type == DetectionType::MINE) {
+        const int8_t slot = MyAlerts::nth(0);
+        if (slot >= 0) d.vendor = MyAlerts::tag((uint8_t)slot);
+    }
     d.firstSeen = now;
     d.lastSeen  = now;
     d.hits      = 1;
-    d.repeats   = (uint8_t)(3 + (serial % 6));
     d.active    = true;
-
-    // Seed concrete Stage A evidence. The simulator still does not exercise
-    // signature matching (see the file header); these values only make the
-    // real ALERT/LOG/MORE INFO render paths visible and regression-testable.
-    if (p.type == DetectionType::AIRTAG) {
-        d.evidence = EvidenceKind::BLE_FINDMY;
-        d.evidenceCode = 0x004C;
-    } else if (p.type == DetectionType::IBEACON) {
-        d.evidence = EvidenceKind::BLE_IBEACON;
-        d.evidenceCode = 0x004C;
-    } else if (p.type == DetectionType::DEAUTH) {
-        d.evidence = EvidenceKind::WIFI_DEAUTH;
-    } else if (p.type == DetectionType::EVILTWIN) {
-        d.evidence = EvidenceKind::WIFI_EVILTWIN;
-    } else if (p.wifi && strcmp(p.vendor, "Pwnagotchi") == 0) {
-        d.evidence = EvidenceKind::WIFI_PWNAGOTCHI;
-    } else if (p.wifi) {
-        d.evidence = EvidenceKind::WIFI_OUI;
-    } else if (p.name && p.name[0]) {
-        d.evidence = EvidenceKind::BLE_NAME;
-    } else {
-        d.evidence = EvidenceKind::BLE_UUID;
-    }
-
-    // Five deterministic ~2-second samples ending at the requested RSSI.
-    // serial rotates through approaching / steady / moving-away examples so
-    // the emulator exercises all three trend labels without timers or radios.
-    d.rssiHistCount = 5;
-    d.rssiHistHead = 5;
-    const int mode = serial % 3;
-    for (uint8_t i = 0; i < 5; i++) {
-        int v = currentRssi;
-        if (mode == 0)      v = (int)currentRssi - 8 + (int)i * 2;
-        else if (mode == 2) v = (int)currentRssi + 8 - (int)i * 2;
-        else                v = (int)currentRssi + ((i & 1u) ? 1 : -1);
-        if (v < -127) v = -127;
-        if (v > 0) v = 0;
-        d.rssiHist[i] = (int8_t)v;
-    }
-    d.rssiHist[4] = currentRssi;
-    d.prevRssi = d.rssiHist[3];
 }
 
 inline bool simMakeDetection(Detection& d, DetectionType type, uint32_t now,
