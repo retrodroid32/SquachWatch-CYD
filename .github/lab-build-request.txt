@@ -1,2 +1,2 @@
-V151-TRIAL-26
-Classic CYD: SD mounts with 18K free / 11K block (was 26K/12K); ~2.3 KB RAM back on 320-wide boards. Otherwise as TRIAL-25.
+V151-TRIAL-27
+Flasher: ADD ART PACKS also makes ALLEY CAT the pet (sends ALLEY at the board speed). Firmware as TRIAL-26.
