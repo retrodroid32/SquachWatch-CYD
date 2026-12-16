@@ -112,7 +112,9 @@ bool SdLog::mount() {
     // largest at the mount and stayed off. The mount is about 9.5 KB here,
     // one block for the FAT context and its one file's buffer (4 KB sectors)
     // and a little for the card's driver, so this leaves ~8 KB.
-    if (freeHeap<18000u || largest<11000u) {
+    // 17000/10500 after upstream v1.54.1 (2026-12-16): it took 1.3 KB more
+    // static RAM on the 2.8" CYD, which would have put its 19K back under.
+    if (freeHeap<17000u || largest<10500u) {
         // The numbers in the status itself (fork, 2026-12-11): the 2.8"
         // CYD's console runs at 2 Mbaud, which the flasher's console cannot
         // read, so DIAGNOSTICS' SD line is where they can be seen.
@@ -123,7 +125,7 @@ bool SdLog::mount() {
         static uint32_t saidAt = 0;
         if (!saidAt || millis() - saidAt > 60000u) {
             saidAt = millis() | 1;
-            Serial.printf("[sd] not mounting: %lu free, %lu largest (needs 18000/11000)\n",
+            Serial.printf("[sd] not mounting: %lu free, %lu largest (needs 17000/10500)\n",
                           (unsigned long)freeHeap, (unsigned long)largest);
         }
         return false;
