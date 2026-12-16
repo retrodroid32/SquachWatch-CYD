@@ -1,2 +1,2 @@
-V151-TRIAL-27
-Flasher: ADD ART PACKS also makes ALLEY CAT the pet (sends ALLEY at the board speed). Firmware as TRIAL-26.
+V151-TRIAL-28
+Upstream v1.54.1 merged (ALLEY CAT packs in board flash on T-Deck/Freenove 2.8, T-Deck wardrive in flash, more detections, settings cards). Classic CYD SD floor 17K/10.5K. Otherwise as TRIAL-27.
