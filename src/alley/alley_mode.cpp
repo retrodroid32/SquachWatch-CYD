@@ -121,6 +121,20 @@ bool enabled() { return s_rt != nullptr; }
 
 bool backdrop(TFT_eSPI& t, uint32_t now, int ceiling, int floor, bool advance) {
     if (!wanted()) { leave(); return false; }
+    // Her alley is laid out for 320x240; upright she cannot be laid out
+    // (#211). Fork: a landscape screen wider than that (the Freenove 3.5"'s
+    // 480x320) gets her layout widened instead (AlleyScene::fitWidth).
+    static bool s_toldUpright = false;
+    if (t.width() < t.height() || t.width() < 320 || t.height() < 240) {
+        leave();
+        if (!s_toldUpright) {
+            s_toldUpright = true;
+            Serial.println("[alley] needs the screen sideways; not shown upright");
+            Theme::showToast("ALLEY CAT", "Turn the screen sideways to see her", Theme::AMBER, 4000);
+        }
+        return false;
+    }
+    s_toldUpright = false;
     AlleyScene::fitWidth(t.width());   // her layout in this screen's pixels, before she is placed
     if (!enter(now)) return false;
     s_rt->floor = floor;

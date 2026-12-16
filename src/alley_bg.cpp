@@ -1,5 +1,6 @@
 // ALLEY CAT background -- see include/alley_bg.h. Pixel art by Alley Cat.
 #include "alley_bg.h"
+#include "pack_shelf.h"
 
 #if SQW_ART_PACK
 
@@ -13,6 +14,7 @@
 
 #if defined(ARDUINO_ARCH_ESP32)
 #include <fcntl.h>
+#include <esp_heap_caps.h>
 #include <unistd.h>
 #include "frame_push.h"
 // g_frameSprite: the screen buffer, so a draw can tell it was handed that and
@@ -47,25 +49,23 @@ uint8_t  s_key = 0xE3;
 // the heap (see SdLog::logEvent), and a big read goes straight from the
 // card into the destination this way. The file is opened and closed every
 // frame, so the pack never holds one of the card's two file slots.
-//
-// Fork: a board with PSRAM (the S3s) reads the whole pack into it once, when
-// the card is mounted, and draws from there: no card reads per frame at all,
-// which matters where the card shares the panel's bus (the T-Deck) and keeps
-// her off the SD log's one file slot.
+
 char s_path[32] = {0};
 int  s_fd = -1;
-uint8_t* s_held = nullptr;
-uint32_t s_heldLen = 0;
+// On a board with PSRAM the whole pack lives there from the mount on (see
+// ramLoad), and every read below is a copy out of it.
+uint8_t* s_ram = nullptr;
+uint32_t s_ramLen = 0;
 bool srcOpen() {
-    if (s_held || s_fd >= 0) return true;
+    if (s_ram || s_fd >= 0) return true;
     s_fd = ::open(s_path, O_RDONLY);
     return s_fd >= 0;
 }
 void srcClose() { if (s_fd >= 0) { ::close(s_fd); s_fd = -1; } }
 bool srcRead(uint32_t off, void* dst, size_t n) {
-    if (s_held) {
-        if ((uint64_t)off + n > s_heldLen) return false;
-        memcpy(dst, s_held + off, n);
+    if (s_ram) {
+        if ((uint64_t)off + n > s_ramLen) return false;
+        memcpy(dst, s_ram + off, n);
         return true;
     }
     if (s_fd < 0 || ::lseek(s_fd, (off_t)off, SEEK_SET) != (off_t)off) return false;
@@ -78,10 +78,48 @@ bool srcRead(uint32_t off, void* dst, size_t n) {
     return true;
 }
 uint32_t srcSize() {
-    if (s_held) return s_heldLen;
+    if (s_ram) return s_ramLen;
     const off_t end = s_fd >= 0 ? ::lseek(s_fd, 0, SEEK_END) : -1;
     return end > 0 ? (uint32_t)end : 0;
 }
+void ramFree() {
+    if (s_ram) heap_caps_free(s_ram);
+    s_ram = nullptr;
+    s_ramLen = 0;
+}
+// The open file, whole, into PSRAM. The T-Deck's card shares a 4 MHz bus with
+// its screen and the C5s' cards are no quicker: 61 KB off the card every
+// frame would cost ~140 ms and hold the screen's bus for all of it. From
+// PSRAM the same picture is a ~1 ms copy. False (and nothing changed) on a
+// board without PSRAM, or when it is too full: the card is read as before.
+bool ramLoad() {
+    if (!psramFound()) return false;
+    const uint32_t n = srcSize();
+    if (n < HEAD || n > 1024u * 1024u) return false;
+    uint8_t* b = (uint8_t*)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!b) return false;
+    if (!srcRead(0, b, n)) { heap_caps_free(b); return false; }
+    s_ram = b;
+    s_ramLen = n;
+    return true;
+}
+#if SQW_PACK_SHELF
+// Loaded from the board's own flash rather than the card: pulling the card
+// then leaves it where it is.
+bool s_fromShelf = false;
+// The shelf's copy (include/pack_shelf.h), whole, into PSRAM.
+bool shelfLoad() {
+    int slot;
+    const uint32_t n = PackShelf::find("ALLEYCAT", slot);
+    if (!n || !psramFound() || n < HEAD || n > 1024u * 1024u) return false;
+    uint8_t* b = (uint8_t*)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!b) return false;
+    if (!PackShelf::read(slot, 0, b, n)) { heap_caps_free(b); return false; }
+    s_ram = b;
+    s_ramLen = n;
+    return true;
+}
+#endif
 #else
 std::vector<uint8_t> s_mem;
 bool srcOpen() { return !s_mem.empty(); }
@@ -256,7 +294,7 @@ namespace {
 bool wordsRead(uint32_t off, void* dst, size_t n) {
     if (!s_ready || !s_txLen || off + n > s_txLen) return false;
 #if defined(ARDUINO_ARCH_ESP32)
-    const bool wasOpen = s_fd >= 0;
+    const bool wasOpen = s_fd >= 0 || s_ram;
 #else
     const bool wasOpen = true;
 #endif
@@ -451,38 +489,49 @@ void cardMounted() {
     static const char* const PATHS[] = { "/sd/packs/ALLEYCAT.PAK", "/sd/ALLEYCAT.PAK" };
     s_ready = false;
     srcClose();
-    free(s_held);          // fork: last mount's copy; this one is read afresh
-    s_held = nullptr;
-    s_heldLen = 0;
     s_boxKnown = 0;
+    ramFree();
+#if SQW_PACK_SHELF
+    // The board's own flash first; the card only when that has none.
+    s_fromShelf = false;
+    if (shelfLoad()) {
+        const char* why = validate();
+        if (!why) {
+            s_ready = s_fromShelf = true;
+            Settings::setArtPackReady(true);
+            Serial.println("[pack] ALLEY CAT found (in the board's flash, held in PSRAM). Pixel art by Alley Cat.");
+            return;
+        }
+        ramFree();
+        Serial.printf("[pack] ALLEYCAT.PAK in the board's flash cannot be used: %s\n", why);
+    }
+#endif
     FramePush::busLock();
     for (const char* p : PATHS) {
         strncpy(s_path, p, sizeof s_path - 1);
         if (!srcOpen()) continue;
-        const char* why = validate();
-        if (!why && psramFound()) {
-            // Fork: the whole pack into PSRAM, read once (see s_held).
-            const uint32_t n = srcSize();
-            uint8_t* buf = (uint8_t*)ps_malloc(n);
-            if (buf && srcRead(0, buf, n)) { free(s_held); s_held = buf; s_heldLen = n; }
-            else free(buf);
-        }
+        ramLoad();       // PSRAM boards: the file is read once, here
+        srcClose();
+        const char* why = s_ram || srcOpen() ? validate() : "read failed";
         srcClose();
         if (!why) { s_ready = true; break; }
+        ramFree();
         Serial.printf("[pack] %s is on the card but cannot be used: %s\n", p + 3, why);
     }
     FramePush::busUnlock();
     Settings::setArtPackReady(s_ready);
-    if (s_ready) Serial.printf("[pack] ALLEY CAT found (%s). Pixel art by Alley Cat.\n", s_path + 3);
+    if (s_ready) Serial.printf("[pack] ALLEY CAT found (%s%s). Pixel art by Alley Cat.\n", s_path + 3,
+                               s_ram ? ", held in PSRAM" : "");
 #endif
 }
 
 void cardGone() {
+#if SQW_PACK_SHELF
+    if (s_fromShelf) return;   // the card went; the pack was never on it
+#endif
 #if defined(ARDUINO_ARCH_ESP32)
     srcClose();
-    free(s_held);
-    s_held = nullptr;
-    s_heldLen = 0;
+    ramFree();
 #endif
     s_ready = false;
     Settings::setArtPackReady(false);
