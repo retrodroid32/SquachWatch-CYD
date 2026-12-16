@@ -6,6 +6,7 @@
 #include "sd_row.h"
 #include "clock.h"
 #include "alley_bg.h"
+#include "pack_shelf.h"
 #if defined(CYD_GPS)
 #include "gnss.h"
 #endif
@@ -343,6 +344,38 @@ void SdLog::wipe() {
         if (!removed) break;
         vTaskDelay(1);
     }
+    // Upstream v1.54.1: the T-Deck's and Wio's old wardrive files on the card
+    // go too (their log moved to the board's flash).
+#if defined(CYD_GPS) && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+    // The T-Deck and the Wio wardrove to the card before their log moved to
+    // flash (wardrive.cpp, WD_FLASH): those /wigle-*.csv files, and the
+    // uploaded ones in /wigle-sent, are a record of where the board has been.
+    // The flash log is cleared by the duress wipe's own Wardrive::clear().
+    for (const char* dirName : { "/", "/wigle-sent" }) {
+        const bool sent = dirName[1] != 0;
+        for (int pass = 0; pass < 64; pass++) {
+            File d = CARD.open(dirName);
+            if (!d) break;
+            char gone[16][48];
+            int  k = 0;
+            for (File f = d.openNextFile(); f && k < 16; f = d.openNextFile()) {
+                const char* nm = f.name();
+                const char* base = nm;
+                for (const char* p = nm; *p; p++) if (*p == '/') base = p + 1;
+                const size_t len = strlen(base);
+                const bool csv = len > 4 && strcmp(base + len - 4, ".csv") == 0;
+                if (!f.isDirectory() && (sent || (strncmp(base, "wigle-", 6) == 0 && csv)) && len < 36) {
+                    snprintf(gone[k], sizeof gone[k], "%s/%s", sent ? dirName : "", base);
+                    k++;
+                }
+                f.close();
+            }
+            d.close();
+            for (int i = 0; i < k; i++) CARD.remove(gone[i]);
+            if (k < 16) { if (sent) CARD.rmdir(dirName); break; }
+        }
+    }
+#endif
     FramePush::busUnlock();
     unlock();
 }
@@ -355,6 +388,12 @@ void SdLog::tick() {
         _packMounted = _ready;
         if (_ready) AlleyBg::cardMounted(); else AlleyBg::cardGone();
     }
+#if SQW_PACK_SHELF
+    // Upstream v1.54.1: the pack can be in the board's own flash, card or
+    // none; look once at the start even when no card mounts.
+    static bool shelfLooked = false;
+    if (!shelfLooked && !_ready) { shelfLooked = true; AlleyBg::cardMounted(); }
+#endif
     static uint32_t reportAt=0, retryAt=0;
     const uint32_t now=millis();
     if (!_task && !LOOP_SD && now-retryAt>=10000u) { retryAt=now; startMonitor(); }
