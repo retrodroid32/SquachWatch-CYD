@@ -324,10 +324,9 @@
       <li><kbd>SCAN</kbd> <kbd>LOG</kbd> <kbd>CLR</kbd> along the bottom.</li>
       <li>The gear in the top-left opens Settings; the icon top-right rotates the screen, and the board turns with it.</li>
       <li>Tap Squachy to pet him. Hold <kbd>CLR</kbd> for four seconds to unlock every outfit.</li>
-      <li>On a CYD, <kbd>BOOT ↑</kbd> under the board is its BOOT button (it is on the back): POCKET MODE, screen off and on. On the watch, the crown does it.</li>
-      <li>The Cardputer has no touch screen: the arrow keys or <kbd>Tab</kbd> move its cursor, <kbd>Enter</kbd> or <kbd>Space</kbd> presses, <kbd>Esc</kbd> goes back.</li>
+      <li>On a CYD, <kbd>BOOT ↑</kbd> under the board is its BOOT button (it is on the back): POCKET MODE, screen off and on.</li>
       <li>On the T-Deck, type on your keyboard (or click its keys): <kbd>Enter</kbd> on the home screen opens the LORA page, and the chats and DMs take what you type.</li>
-      <li><kbd>1</kbd>–<kbd>5</kbd> switch boards (on the T-Deck they type instead: click the shelf).</li>
+      <li><kbd>1</kbd>–<kbd>3</kbd> switch boards (on the T-Deck they type instead: click the shelf).</li>
     </ul>
   </div>
 
@@ -350,7 +349,8 @@
     </p>
     <p>
       The 2.8" and the 3.5" share the CYD build, each at its own screen size, as the boards
-      do; the watch and the Cardputer run theirs.
+      do. These are the boards this fork releases: the 2.8" stands in for the 2.8" and 3.2" CYDs
+      and the Freenove S3 2.8", which all draw at 320×240.
     </p>
     <p>
       The frame rate is capped to 33fps to match what the hardware actually manages once
@@ -1986,24 +1986,16 @@ const cv = $('screen'), ctx = cv.getContext('2d', { alpha:false });
 // the Cardputer's keyboard cursor), the CYD build at the board's size where it
 // does not.
 const BOARDS = [
-  {id:'cyd28', name:'2.8" CYD', full:'2.8 inch CYD (ESP32-2432S028)', panel:[320,240], pocket:'boot',
-   spec:'2.8 in · 320×240 · touch',
+  {id:'cyd28', name:'2.8" CYD', full:'2.8 / 3.2 inch CYD and Freenove S3 2.8', panel:[320,240], pocket:'boot',
+   spec:'2.8–3.2 in · 320×240 · touch',
    adds:'The classic yellow board, and the one most people own: touch screen, BOOT for POCKET MODE, and the full detector.'},
-  {id:'cyd35', name:'3.5"', full:'3.5 inch CYD / Freenove 3.5', panel:[480,320], pocket:'boot',
+  {id:'cyd35', name:'3.5"', full:'Freenove ESP32-S3 3.5 (FNK0104N)', panel:[480,320], pocket:'boot',
    spec:'3.5 in · 480×320 · touch',
    adds:'The same detector with big text, and room for Squachy and his pets to spread out.'},
   {id:'tdeck', name:'T-Deck', full:'LilyGo T-Deck Plus', panel:[320,240], build:'tdeck',
    spec:'2.8 in · 320×240 · keyboard · LoRa',
    adds:'A real keyboard, the LoRa radar, Meshtastic and MeshCore chats, private DMs, GPS and a speaker.',
    later:'This is the T-Deck\'s own firmware. Type on your keyboard; Enter on the home screen opens the LORA page. The air is made up: a few cryptids chatting on Meshtastic and MeshCore.'},
-  {id:'watch', name:'T-Watch', full:'LilyGo T-Watch S3', panel:[240,240], pocket:'crown', build:'twatch',
-   spec:'1.54 in · 240×240 · on your wrist',
-   adds:'The detector on your wrist: buzz alerts, the crown for POCKET MODE, and LoRa listening on the S3 Plus.',
-   later:'This is the watch\'s own firmware: tap the screen, press the crown. It listens to the same made-up LoRa air as the T-Deck.'},
-  {id:'cardputer', name:'Cardputer', full:'M5Stack Cardputer ADV', panel:[240,135], build:'cardputer',
-   spec:'1.14 in · 240×135 · keyboard',
-   adds:'A pocket keyboard computer with a tiny sideways screen.',
-   later:'This is the Cardputer\'s own firmware. No touch screen: the arrow keys (or Tab) move the cursor, Enter or Space presses, Esc goes back.'},
 ];
 const byId = id => BOARDS.find(b => b.id === id);
 
@@ -2405,7 +2397,7 @@ document.addEventListener('keydown', e => {
   if (key) press(key);
   if (send(k)) { e.preventDefault(); return; }
   if (key) { if (e.key === ' ' || e.key === 'Backspace') e.preventDefault(); return; }
-  if (/^[1-5]$/.test(e.key)) choose(BOARDS[+e.key - 1]);
+  if (/^[1-3]$/.test(e.key)) choose(BOARDS[+e.key - 1]);
 });
 // ENTER on the Cardputer is held for as long as the key is: a long press is
 // still a long press.

@@ -1,21 +1,26 @@
 # SquachWatch-CYD
 
-> Surveillance-device detector for the ESP32-2432S028R ("Cheap Yellow Display"), and a growing list of other ESP32 boards.
+> Surveillance-device detector for the ESP32-2432S028R ("Cheap Yellow Display") and a few other ESP32 boards.
+
+**This is retrodroid32's fork** of
+[skizzophrenic/SquachWatch-CYD](https://github.com/skizzophrenic/SquachWatch-CYD).
+v1.23.0 is built on upstream **v1.54.1**, with this fork's own GPS, SD,
+mesh, display and flasher work on top, for the boards listed under
+[Boards](#boards). Flash it from **[this fork's web flasher](https://retrodroid32.github.io/SquachWatch-CYD/)**.
 
 SquachWatch-CYD sniffs WiFi and Bluetooth for known wireless signatures
 of Flock Safety cameras, Axon body cameras, recording glasses, card
 skimmers, AirTags, drones, proximity beacons and pentest hardware. On the
 2.8" CYD it listens on 2.4 GHz and runs standalone on the bare board — no
-PC, no extras, just plug it into USB. A few other boards hear more: the
-ESP32-C5 boards scan 5 GHz as well, the T-Watch S3 and the T-Deck Plus listen
-to LoRa, and some boards have GPS (see [Boards](#boards)).
+PC, no extras, just plug it into USB. The T-Deck Plus hears more: it listens
+to LoRa and has GPS for wardriving (see [Boards](#boards)).
 
 The UI is a vaporwave-themed take on the **SquachWare** aesthetic: matrix
 digital rain, Squachy the mascot, full-screen dramatic ALERT overlays, and
 the glitchy SquachWatch wordmark.
 
 <p align="center">
-  <a href="https://squachwatch.com/emulator/" title="Drive it in your browser">
+  <a href="https://retrodroid32.github.io/SquachWatch-CYD/emulator/" title="Drive it in your browser">
     <img src="docs/demo.gif" width="640"
          alt="SquachWatch booting, Squachy in the VOID EYE costume on the synthwave sunset, a Flock camera detection card, his reaction to it, and a visiting SquachWatch walking on to say hello">
   </a>
@@ -25,7 +30,7 @@ the glitchy SquachWatch wordmark.
   <b>That is the firmware itself, not a mockup.</b><br>
   Every frame above was rendered by the same C++ that runs on the board,
   compiled for a PC.<br>
-  <a href="https://squachwatch.com/emulator/"><b>Click it to drive it in your browser &rarr;</b></a>
+  <a href="https://retrodroid32.github.io/SquachWatch-CYD/emulator/"><b>Click it to drive it in your browser &rarr;</b></a>
 </p>
 
 ## Three modes: Squachy, the desk, or just the data
@@ -120,63 +125,37 @@ other Amazon or Google device, so it shows only in setup mode.
 Not sure which to buy? The **2.8" CYD** (ESP32-2432S028R) is about $15 and
 is the board everything here is designed on: built-in 320×240 TFT,
 resistive touch, a microSD slot and an RGB light, and nothing else to add.
-No GPS, no extra modules; the board is the whole device. Every board below
-is on the [web flasher](https://squachwatch.com/). BETA means it runs the
-whole firmware but has not passed the release check yet. A board loses
-BETA when all three are true: it has been on the flasher for at least two
-releases; someone has run the current release on the real board (it boots,
-touch or buttons work, it scans, and it stays up a full day without a
-crash); and no open bug report is about that board alone. The longer
-answer is in [docs/FAQ.md](docs/FAQ.md).
 
-| Board | Flasher | Worth knowing |
+This fork builds and tests these boards, and every one is on
+[its web flasher](https://retrodroid32.github.io/SquachWatch-CYD/):
+
+| Board | Flasher choice | Worth knowing |
 |---|---|---|
-| 2.8" CYD — ESP32-2432S028R | Yes | Ships with an ST7789 or an ILI9341 screen depending on the batch, and the flasher has both. A solid white screen means try the other one. Wire on a GPS module and build `cyd-gps` (or `cyd-ili9341-gps`) yourself for positions and wardriving: [docs/PINOUT.md](docs/PINOUT.md#gps-module-cyd-gps-builds) |
-| DIYmalls 2.8" — JC2432W328C (capacitive) | Yes | Uses the shared ST7789 `cyd` / `cyd-fast` firmware with runtime touchscreen detection. [Hardware guide](docs/DIYMALLS-28.md) |
-| 3.2" capacitive — ESP32-2432S032C | Yes | IPS screen, capacitive touch |
-| 3.2" resistive — Freenove FNK0103 | Yes | IPS screen |
-| RL Phantom 2.4" — ESP32-2432S024R | Yes | Status light on the front |
-| AWOK 2.4" — ESP32 Marauder v6.1 | Yes | |
-| 3.5" resistive / capacitive — ESP32-3248S035R / C | Yes | |
-| ESP32-32E 2.8" / 3.5" — E32R28T / E32R35T | Via another build | Takes the 2.8" CYD ILI9341 build and the 3.5" resistive one; type the code into the flasher's board finder. The 2.8" also has a build of its own that reads its battery: `pio run -e cyd-e32r28t -t upload` |
-| Freenove ESP32-S3 2.8" — FNK0104B | Yes | Capacitive touch, SDMMC card slot, WS2812 light, battery connector. The flasher starts it on the 40 MHz screen build; tick 80 MHz under Advanced for a smoother picture, and untick it again if lines show. A GPS module on its UART port has its own row on the flasher's test list (?lab=1) for now, tested by imubergeek, also on 40 MHz by default. Pins in [docs/PINOUT.md](docs/PINOUT.md) |
-| Freenove ESP32-S3 4.0" — FNK0104S | BETA (build it yourself) | The 2.8"'s board with a 320×480 ST7796: `pio run -e freenove-s3-40 -t upload`. Not on the flasher yet |
-| Freenove ESP32-S3 3.5" — FNK0104N | BETA | The black 3.5": a 320×480 panel on its own QSPI driver, capacitive touch, SDMMC card slot, WS2812 light, battery connector. Big text, and pets at double size |
-| Elecrow CrowPanel Advance 7.0 | BETA | 800×480, drawn at 400×240 doubled on purpose. Has a buzzer, silent unless you switch it on. [docs/CROWPANEL7.md](docs/CROWPANEL7.md) |
-| RockBase NM-CYD-C5 | Yes | The 2.8" CYD's glass on an ESP32-C5, the first RISC-V chip here. Scans **5 GHz** too (WIFI BANDS in Settings). [docs/NM-CYD-C5.md](docs/NM-CYD-C5.md) |
-| Marauder V8 (justcallmekoko) | Yes | The ESP32-C5 Marauder: 2.8" screen, GPS for **wardriving** to the SD card (a WiGLE file), and a battery gauge. Scans 5 GHz too |
-| Waveshare ESP32-C5-Touch-LCD-3.5 | BETA (build it yourself) | An ESP32-C5 with a 3.5" 320×480 capacitive touchscreen, speaker and battery. Scans 5 GHz too. `pio run -e ws-c5-35 -t upload`, or `ws-c5-35-gps` with Waveshare's LC76G GPS on the header. [docs/WAVESHARE-C5-35.md](docs/WAVESHARE-C5-35.md) |
-| Waveshare ESP32-C5-Touch-LCD-2.8 | BETA | An ESP32-C5 with a 2.8" capacitive touchscreen and 32 MB flash. Scans 5 GHz too. Not yet on the flasher: `pio run -e waveshare-c5-28 -t upload`. [docs/WAVESHARE-C5-28.md](docs/WAVESHARE-C5-28.md) |
-| LilyGo T-Deck Plus | Yes | ESP32-S3 handheld: 2.8" screen, capacitive touch, a real keyboard that types into the message and password screens, speaker, GPS for **wardriving**, SD card, 2000 mAh battery, and **LoRa**: it listens to Meshtastic and MeshCore at once like the T-Watch, and can **send** to their public channels from the keyboard (off until you turn on LORA TX), with private messages too. The trackball moves a cursor through every screen and presses where it is; Backspace is BACK. LoRa details in [docs/LORA.md](docs/LORA.md#on-the-lilygo-t-deck-plus), pins in [docs/PINOUT.md](docs/PINOUT.md) |
-| MeowKit-S3 (the Kickstarter MeowKit) | Yes | ESP32-S3 handheld: 320×240 screen, capacitive touch, joystick and A/B buttons that drive the cursor (A presses, B is BACK), the power button for POCKET MODE, battery readout, SD card. On the web flasher: pick the CH340 port when the browser asks. Back its own firmware up first if you may want it back. [docs/MEOWKIT.md](docs/MEOWKIT.md) |
-| Seeed Studio Wio Tracker L2 Pro (LCD) | BETA | 320×240 touch, Wi-Fi and BLE, GPS, microSD, speaker and SX1262. Tap the LoRa compose field to type a channel message or DM. [Board notes and build instructions](docs/WIO-TRACKER-L2-PRO.md) |
-| M5Stack StickS3 | Yes | 1.14" screen, landscape, two buttons. A keychain: shake and knock poke Squachy, FOB MODE. [docs/SMALL-BOARDS.md](docs/SMALL-BOARDS.md) |
-| M5Stack Cardputer ADV | Yes | Driven from its keyboard, with hotkeys. Not the original Cardputer. SD card, the XL mod EXT screen, and a Grove GPS for **wardriving**. [docs/SMALL-BOARDS.md](docs/SMALL-BOARDS.md) |
-| LilyGo T-Watch S3 / S3 Plus | Yes | On your wrist, with a battery and a buzz. Listens to **LoRa**; the S3 Plus adds **GPS**. See [On the watch](#on-the-watch) |
-| M5Stack Tab5 | Yes | 5" 1280×720 tablet on an ESP32-P4, whose radio is a separate ESP32-C6. WiFi and Bluetooth detection both work. On its first boot it offers a one-time update for the radio chip (about 15 seconds; keep it plugged in). No SD, sound or battery yet. [docs/TAB5.md](docs/TAB5.md) |
-| Elecrow CrowPanel Advanced 10.1" ESP32-P4 | Community, test list (?lab=1) | 1024×600 touchscreen on an ESP32-P4 with an ESP32-C6 radio: the Tab5's build in a bigger frame. WiFi and Bluetooth detection both work. Tested by ak-rex. `pio run -e crowpanel-p4`. [docs/CROWPANEL-P4.md](docs/CROWPANEL-P4.md) |
-| 2.4" CYD with an ST7789 — ESP32-2432S024R | Community, test list (?lab=1) | The RL Phantom's wiring with an ST7789 screen. Tested by IMXNOOBX |
-| Hosyond / LCDWiki 4.0" CYD — E32R40T | Community, test list (?lab=1) | 320×480 ST7796S, resistive touch, speaker. Tested by mjwgeek |
-| M5Stack Cardputer Zero | Build it yourself (Linux app) | Not firmware: SquachWatch as a Linux program on the Cardputer Zero (Raspberry Pi CM0), with a USB WiFi adapter in monitor mode, Bluetooth, a Grove GPS and the Cap LoRa-1262. By Bratag-labs. [cardputer-zero/README.md](cardputer-zero/README.md) |
-| ZLX-ESP32-2 | Community, test list (?lab=1) | An ESP32-C5 with a 2.8" ST7789 and resistive touch, GPS header, speaker. Scans 5 GHz too. Tested by Alpine74Rocket |
+| 2.8" CYD — ESP32-2432S028R, ST7789 | CYD (ST7789) | The usual screen. The SD card mounts at boot; DIAGNOSTICS shows its state |
+| 2.8" CYD — ESP32-2432S028R, ILI9341 | CYD (ILI9341) | The older batches. A solid white screen on one build means try the other |
+| 3.2" CYD — ST7798 (E32R32P) | 3.2" ST7798 | Resistive touch, GPS on RX 35 for wardriving |
+| Freenove ESP32-S3 2.8" — FNK0104 | Freenove S3 2.8" | Capacitive touch, SDMMC card slot, WS2812 light. Runs its screen at 40 MHz only, which fixes the garbled and torn picture |
+| Freenove ESP32-S3 3.5" — FNK0104N | Freenove 3.5" | The black 3.5": 320×480 on its own QSPI driver, capacitive touch, SD. 40 MHz by default; an 80 MHz build is under the flasher's options for a smoother picture if your panel takes it |
+| LilyGo T-Deck Plus | T-Deck Plus | Keyboard, trackball, GPS for **wardriving**, SD card, battery, and **LoRa** (Meshtastic and MeshCore). WiGLE files download from it in the flasher. LoRa details in [docs/LORA.md](docs/LORA.md#on-the-lilygo-t-deck-plus) |
 
-Board builds and their confirmed hardware support are listed in
-`platformio.ini`. Compatible variants can share an environment when runtime
-detection handles their hardware differences, as with the original CYD and
-the DIYmalls JC2432W328C.
+Upstream supports many more boards (the ESP32-C5 boards, the T-Watch,
+Cardputer, StickS3, Tab5 and others). This fork does not build or test
+them; for those, use
+[upstream SquachWatch](https://github.com/skizzophrenic/SquachWatch-CYD).
+Their builds are still in `platformio.ini` if you want to try one yourself.
 
 ## Web Flash
 
 No build tools, no IDE, no cloning anything — flash a board straight
 from your browser:
 
-**[https://squachwatch.com/](https://squachwatch.com/)**
+**[https://retrodroid32.github.io/SquachWatch-CYD/](https://retrodroid32.github.io/SquachWatch-CYD/)**
 
-Works in Firefox, Chrome, Edge, or Brave on desktop. Pick your board from
-the list, or search it by name, the code printed on its back, its maker or
-what it has ("keyboard", "gps lora"). Not sure? Plug it in and press
-**PLUG IN & FIND MY BOARD**: the flasher reads the chip and picks the board,
-with a sparkle. Then click Connect & Install, done. Leave the page open a moment afterwards: once the board
+Works in Chrome, Edge, or Brave on desktop. Pick your board from the list,
+then click Connect & Install, done. **AFTER INSTALLING** has SET TIME & ZONE,
+DOWNLOAD WIGLE FILE (T-Deck Plus and the 3.2" CYD), ADD ART PACKS (which
+copies ALLEY CAT to the SD card and switches it on), and the console. Test
+builds are on the same page with `?lab=1`. Leave the page open a moment afterwards: once the board
 reaches its main screen, the page sets its clock and time zone.
 
 ## Build
@@ -186,7 +165,7 @@ Three steps:
 1. Install [PlatformIO](https://platformio.org/) (CLI or VS Code extension).
 2. Clone the repo:
    ```sh
-   git clone https://github.com/skizzophrenic/SquachWatch-CYD
+   git clone https://github.com/retrodroid32/SquachWatch-CYD
    cd SquachWatch-CYD
    ```
 3. Build and flash:
@@ -194,7 +173,9 @@ Three steps:
    pio run -t upload
    ```
    For a board that is not the default three, name its build, e.g.
-   `pio run -e freenove-s3 -t upload`.
+   `pio run -e freenove-s3-40mhz -t upload`. The fork's boards are
+   `cyd`, `cyd-ili9341`, `cyd32-st7798`, `freenove-s3-40mhz`,
+   `freenove-s3-35`, `freenove-s3-35-40` and `tdeck-plus`.
 
 The first build pulls the TFT_eSPI, XPT2046, and NimBLE-Arduino
 libraries; after that it's incremental.
@@ -207,9 +188,9 @@ Your settings, PIN and squad stay put whichever way you go.
 
 | How | Where | Boards |
 |---|---|---|
-| **UPDATE OVER WIFI** | Settings → SYSTEM → UPDATE FIRMWARE | Every board except the StickS3 (it has no way to type a password, so it updates over Bluetooth) and the Tab5 (not yet). It joins a saved network (or lists the ones in range and takes the password) and downloads the release for its exact board from squachwatch.com |
-| **UPDATE OVER BLUETOOTH (BETA)** | The same screen, then [squachwatch.com/update](https://squachwatch.com/update/) in a desktop browser | The T-Watch S3 and the other ESP32-S3 boards. Every other board dropped it to make room |
-| **USB** | The [web flasher](https://squachwatch.com/) | Every board, and the way back if the other two can't get through. **USB LINK** on UPDATE FIRMWARE shows a QR code for this board's own flasher link (`squachwatch.com/?board=<build>`), which opens the flasher with your board already picked |
+| **UPDATE OVER WIFI** | Settings → SYSTEM → UPDATE FIRMWARE | Every board. It joins a saved network (or lists the ones in range and takes the password) and downloads the release for its exact board from this fork's site |
+| **UPDATE OVER BLUETOOTH (BETA)** | The same screen, then [the update page](https://retrodroid32.github.io/SquachWatch-CYD/update/) in a desktop browser | The Freenove S3 boards and the T-Deck Plus. The CYDs dropped it to make room |
+| **USB** | The [web flasher](https://retrodroid32.github.io/SquachWatch-CYD/) | Every board, and the way back if the other two can't get through. **USB LINK** on UPDATE FIRMWARE shows a QR code for this fork's flasher |
 | **UPDATE SQUAD** | The same screen | Tells your squad to update themselves; see [Updating the squad](#updating-the-squad) |
 
 Every over-the-air update is signed, and a board refuses anything not signed
@@ -220,23 +201,13 @@ While it downloads, the screen turns into a broadcast: "UPDATE IN PROGRESS.
 DON'T TOUCH THAT DIAL." (on boards with PSRAM, and on every classic board,
 whose updater draws it; the others keep the plain progress bar).
 
-### More room on the classic boards (v1.54.0)
+### The classic CYDs keep two slots
 
-The ESP32 CYDs and their cousins (every 2.4", 2.8", 3.2", 3.5" and 4.0" CYD,
-the AWOK and the RL Phantom) used to keep two copies of SquachWatch, each
-in 1.9 MB, and were 96% full. From v1.54.0 they keep a small **updater**
-(1 MB) and one **2.75 MB** SquachWatch: about 900 KB more room, which is
-where the boot intro came from. Your settings, log and history come along.
-
-- **Over WiFi:** the first update to v1.54.0 offers **MOVE + UPDATE**. It
-  downloads the updater, rewrites the board's storage map (about a tenth of
-  a second, under a red DO NOT UNPLUG screen), restarts into the updater,
-  and the updater downloads the new SquachWatch. **Keep it plugged in**: a
-  power cut during that tenth of a second means one USB install.
-- **Over USB:** the flasher installs the new layout directly.
-- **SWITCH TO** goes away on these boards: there is one SquachWatch, not
-  two. If an update fails, the updater keeps trying, and the flasher always
-  works.
+Upstream v1.54.0 moved its classic ESP32 boards to an updater layout with one
+bigger slot. This fork does not: its CYDs keep the two-copy layout they had
+in v1.22.0, so they update from v1.22.0 over WiFi or Bluetooth with nothing
+to move, and **SWITCH TO** still goes back to the previous version. The
+catch is room: each copy is about 1.9 MB and v1.23.0 fills about 98% of it.
 
 When a WiFi update can't get through, the screen says which thing is in the
 way: a hotel or school network that wants a sign-in page first, a network
@@ -249,7 +220,7 @@ older that can't reach the site needs one USB install to get them.
 ### Knowing there is an update
 
 Two ways, neither of which installs anything. At boot, a board with a saved
-WiFi network joins it for about a second, asks squachwatch.com for the latest
+WiFi network joins it for about a second, asks this fork's site for the latest
 version of its own build, and lets go again, all before Bluetooth starts;
 **UPDATE CHECK** on the SYSTEM page turns that off. And every board's hello
 to its squad carries its version, so a board that hears a member running
@@ -664,7 +635,7 @@ SETTINGS on the watch) opens a page of its own:
 **UPLOAD TO WIGLE** under AFTER INSTALLING takes your API name and token
 from [wigle.net/account](https://wigle.net/account) and sends files straight
 from the page to WiGLE: the watch's log from DOWNLOAD WIGLE FILE, or the
-`wigle-*.csv` files off an SD card. Nothing passes through squachwatch.com,
+`wigle-*.csv` files off an SD card. Nothing passes through the flasher's site,
 and the name and token stay in your browser only if you tick the box.
 
 The S3 boards with room for it -- **T-Deck Plus, T-Watch S3 Plus and the
@@ -681,8 +652,8 @@ WARDRIVE page has:
   minute.
 - **WIGLE KEY** (whose it is) and **LAST UPLOAD** (when, and how many rows).
 
-The CYDs and the Cardputer do not have the room for HTTPS, so their page says
-to upload at squachwatch.com. A duress wipe forgets the key along with the
+The CYDs do not have the room for HTTPS, so their page says to upload from
+the web flasher. A duress wipe forgets the key along with the
 logs.
 
 ## The status light
@@ -869,7 +840,7 @@ from that board's side is ADD TO SQUAD, in person.
 **Settings → SYSTEM → UPDATE FIRMWARE → UPDATE SQUAD** tells every board in
 range with your phrase to install the version this one is running. Each of
 them shows a thirty-second countdown with SKIP, joins WiFi, installs the
-signed release from squachwatch.com, restarts, and reports back by name to
+signed release from this fork's site, restarts, and reports back by name to
 the board that asked. The sender can share its own saved network with the
 nudge, sealed with the phrase; the receiving boards use it once and forget it.
 
@@ -942,7 +913,7 @@ wrongly. Regenerate with `python3 make_gallery.py` in `sim/`.
 
 No spoilers here, only where to look. Each hidden outfit and pet arrived in
 a release, and that release's notes drop a hint. Read them on the
-[releases page](https://github.com/skizzophrenic/SquachWatch-CYD/releases).
+[releases page](https://github.com/retrodroid32/SquachWatch-CYD/releases).
 
 | Hidden thing | Hint is in |
 |---|---|
