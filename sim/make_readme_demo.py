@@ -69,7 +69,7 @@ class Live:
 def seed(nvs):
     os.makedirs(nvs, exist_ok=True)
     open(os.path.join(nvs, "settings.nvs"), "w").write(
-        "b colorchk 1\nb meshok 1\nb meshrx 1\nb meshtx 1\nb infoprimer 1\nu bg %d\n" % BG)
+        "b colorchk 1\nb meshok 1\nb meshrx 1\nb meshtx 1\nb infoprimer 1\nb tzSet 1\nu bg %d\n" % BG)
     open(os.path.join(nvs, "squachy.nvs"), "w").write("b onboarded 1\n")
 
 
