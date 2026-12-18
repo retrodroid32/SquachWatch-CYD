@@ -12,13 +12,16 @@ static float s_density = 1.0f;
 void setDensityScale(float scale) { s_density = scale > 0.5f ? scale : 1.0f; }
 
 // The Fit lives in its own namespace, so a firmware that predates it (or a
-// rollback to one) never trips over it. Freenove gets its own namespace:
-// these boards are commonly tested first with another 3.2-inch image and must
-// not inherit a calibration taken against a different panel profile.
+// rollback to one) never trips over it, and the old keys below stay exactly
+// where older firmware left them.
 #if defined(FREENOVE32)
-static const char* FIT_NS = "fn32fit";
+// The Freenove 3.2" keeps its calibration under its own names: the boards
+// that reached this build were flashed with the 2.8" build first (touch
+// never worked), and whatever that left behind must not be inherited. From
+// PR #7 (DevOpsDAdams).
+static const char* FIT_NS  = "fn32fit";
 #else
-static const char* FIT_NS = "touchfit";
+static const char* FIT_NS  = "touchfit";
 #endif
 static const char* FIT_KEY = "fit";
 static const uint8_t FIT_VERSION = 1;

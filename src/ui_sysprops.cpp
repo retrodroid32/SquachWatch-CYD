@@ -1,12 +1,10 @@
 // SquachWatch-CYD — SYSTEM PROPERTIES. See include/ui_sysprops.h.
+#include "site.h"
 #include "ui_sysprops.h"
 #include "theme.h"
 #include "settings.h"
 #include "ota_core.h"
 #include "detection.h"
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-#include "gps_runtime.h"
-#endif
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <stdio.h>
@@ -25,9 +23,11 @@ const uint16_t NAVY = 0x0010;
 // and was hard to read on the board: at eight rows a line of grey label on
 // silver is a smudge. So the window is bigger, the lines are fewer and
 // wrapped to fit, and labels are black rather than grey.
-const int TITLE_H = 18;
-const int TAB_H   = 20;
-const int BTN_H   = 24;
+// Set by geom(): a compact screen (240x135) gets a thinner title bar, tabs
+// and buttons, and the Update tab loses its paragraph and checkbox.
+int TITLE_H = 18;
+int TAB_H   = 20;
+int BTN_H   = 24;
 const int LINE    = 17;       // one font-2 line and a pixel of air
 const int SLOP    = 5;        // a fingertip is wider than a tab
 
@@ -46,13 +46,15 @@ struct Geom {
 Geom geom(TFT_eSPI& t) {
     Geom g;
     const int sw = t.width(), sh = t.height();
+    const bool c = Theme::compact();
+    TITLE_H = c ? 16 : 18; TAB_H = c ? 18 : 20; BTN_H = c ? 20 : 24;
     g.w = sw - 8 < 300 ? sw - 8 : 300;
     g.h = sh - 8 < 232 ? sh - 8 : 232;
     g.x = (sw - g.w) / 2;
     g.y = (sh - g.h) / 2;
     g.tabY = g.y + 3 + TITLE_H + 3;
     g.tabW = (g.w - 8) / TAB_N;
-    g.btnY = g.y + g.h - 6 - BTN_H;
+    g.btnY = g.y + g.h - (Theme::compact() ? 4 : 6) - BTN_H;
     g.px = g.x + 4;
     g.py = g.tabY + TAB_H;
     g.pw = g.w - 8;
@@ -69,7 +71,8 @@ bool in(int x, int y, int bx, int by, int bw, int bh) {
 int boldWidth(TFT_eSPI& t, const char* s);   // below, with bold()
 struct Buttons { int updX, updW, laterX, laterW, closeX, closeW; };
 Buttons buttons(TFT_eSPI& t, const Geom& g) {
-    t.setTextFont(2); t.setTextSize(1);  // stable geometry; independent of BUBBLES
+    Theme::bubbleFontOn(t);
+    t.setTextSize(1);
     Buttons b;
     const int right = g.x + g.w - 6;
     b.laterW = boldWidth(t, "Later") + 24;      if (b.laterW < 64) b.laterW = 64;
@@ -138,8 +141,8 @@ const uint16_t LABEL_RED = 0x9800;
 // here, centred the same way drawWin95Button centres its own.
 void boldButton(TFT_eSPI& t, int x, int y, int w, int h, const char* label) {
     Theme::drawWin95Button(t, x, y, w, h, "", false);
-    Theme::drawButtonLabel(t,x+2,y+2,w-4,h-4,label,
-                           Theme::W95_DKSHADOW,Theme::W95_FACE);
+    const int tw = boldWidth(t, label);
+    bold(t, x + 2 + (w - 4 - tw) / 2, y + 2 + (h - 4 - t.fontHeight()) / 2, label);
 }
 
 // `src`, cut to what fits in `maxW` pixels of the current font. Proportional
@@ -217,10 +220,11 @@ void drawUpdateTab(TFT_eSPI& t, const Geom& g) {
 
     const char* from = OtaCore::availableFrom();
     if (from[0]) snprintf(buf, sizeof buf, "%s's board", from);
-    else         snprintf(buf, sizeof buf, "squachwatch.com");
+    else         snprintf(buf, sizeof buf, "%s", SQW_SITE_HOST);
     row(t, g, y, "Heard from", buf, Theme::W95_DKSHADOW, true);
     y += LINE + 5;
 
+    if (Theme::compact()) return;     // no room: the switch is on the SYSTEM page too
     const int cb = checkboxY(g);
     para(t, g.px + 8, y, g.pw - 16, cb - 3,
          "It downloads over WiFi and restarts into it. What you have now "
@@ -267,6 +271,7 @@ void drawBoardTab(TFT_eSPI& t, const Geom& g) {
 
     row(t, g, y, "Build", OtaCore::buildName());
     y += LINE;
+    const int limit = g.py + g.ph - 3;
 
     snprintf(buf, sizeof buf, "%s  %s", OtaCore::runningSlot(), OtaCore::runningVersion());
     row(t, g, y, "This slot", buf);
@@ -275,28 +280,17 @@ void drawBoardTab(TFT_eSPI& t, const Geom& g) {
     const char* other = OtaCore::otherVersion();
     row(t, g, y, "Other slot", other && other[0] ? other : "nothing to go back to");
     y += LINE;
+    if (y + 16 > limit) return;
 
     uptimeText(buf, sizeof buf, millis());
     row(t, g, y, "Up", buf);
     y += LINE;
-
-#if defined(GPS_SUPPORT) && defined(GPS_RX_PIN)
-    // A compact status in BOARD, separate from the full GNSS diagnostic
-    // screen. No UI/SD/radio state is mutated by this read-only snapshot.
-    const GpsRuntime::Status gps = GpsRuntime::status(millis());
-    if (gps.fresh)
-        snprintf(buf, sizeof buf, "FIX  %u used / %u view",
-                 (unsigned)gps.fix.used, (unsigned)gps.sky.view);
-    else
-        snprintf(buf, sizeof buf, "%s",
-                 gps.fix.valid ? "STALE" : "NO FIX");
-    row(t, g, y, "GPS", buf);
-    y += LINE;
-#endif
+    if (y + 16 > limit) return;
 
     snprintf(buf, sizeof buf, "%lu KB free", (unsigned long)(ESP.getFreeHeap() / 1024));
     row(t, g, y, "Memory", buf);
     y += LINE;
+    if (y + 16 > limit) return;
 
     snprintf(buf, sizeof buf, "%lu KB in one piece",
              (unsigned long)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024));
@@ -347,10 +341,8 @@ void uiSysPropsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool 
         const int tx = g.x + 4 + i * g.tabW;
         const bool on = (i == s_tab);
         raised(t, tx, on ? g.tabY - 2 : g.tabY, g.tabW, on ? TAB_H + 4 : TAB_H);
-        Theme::drawButtonLabel(t,tx,g.tabY+(on?0:2),g.tabW,TAB_H,
-                               TAB_NAME[i],on?NAVY:Theme::W95_DKSHADOW,
-                               Theme::W95_FACE);
-        t.setTextFont(2); t.setTextSize(1);
+        bold(t, tx + (g.tabW - boldWidth(t, TAB_NAME[i])) / 2, g.tabY + (on ? 1 : 3),
+             TAB_NAME[i], on ? NAVY : Theme::W95_DKSHADOW);
     }
 
     sunken(t, g.px, g.py, g.pw, g.ph);
@@ -377,6 +369,22 @@ void uiSysPropsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool 
     Theme::bubbleFontOff(t);
 }
 
+uint8_t uiSysPropsStops(TFT_eSPI& t, int16_t* xs, int16_t* ys, uint8_t cap) {
+    const Geom g = geom(t);
+    const Buttons b = buttons(t, g);
+    Theme::bubbleFontOff(t);
+    uint8_t n = 0;
+    auto add = [&](int x, int y) { if (n < cap) { xs[n] = (int16_t)x; ys[n] = (int16_t)y; n++; } };
+    if (s_tab == TAB_UPDATE) {
+        add(b.updX + b.updW / 2, g.btnY + BTN_H / 2);
+        add(b.laterX + b.laterW / 2, g.btnY + BTN_H / 2);
+    } else {
+        add(b.closeX + b.closeW / 2, g.btnY + BTN_H / 2);
+    }
+    for (uint8_t i = 0; i < TAB_N; i++) add(g.x + 4 + i * g.tabW + g.tabW / 2, g.tabY + TAB_H / 2);
+    return n;
+}
+
 SysPropsHit uiSysPropsTouch(TFT_eSPI& t, int x, int y) {
     const Geom g = geom(t);
     const Buttons b = buttons(t, g);
@@ -397,7 +405,7 @@ SysPropsHit uiSysPropsTouch(TFT_eSPI& t, int x, int y) {
         if (in(x, y, b.updX, g.btnY, b.updW, BTN_H))     return SysPropsHit::UPDATE_NOW;
         // The checkbox, and its words: a label you can tap is the difference
         // between a setting people find and one they do not.
-        if (in(x, y, g.px + 8, checkboxY(g), g.pw - 16, 16)) { Settings::toggleUpdateCheck(); return SysPropsHit::NONE; }
+        if (!Theme::compact() && in(x, y, g.px + 8, checkboxY(g), g.pw - 16, 16)) { Settings::toggleUpdateCheck(); return SysPropsHit::NONE; }
     } else if (in(x, y, b.closeX, g.btnY, b.closeW, BTN_H)) {
         return SysPropsHit::CLOSE;
     }

@@ -1,7 +1,8 @@
+// SquachWatch-CYD — SD FILES (fork extra, ported onto upstream v1.51.1).
 #include "ui_sd_browser.h"
 #include "sd_log.h"
 #include "theme.h"
-#include <SD.h>
+#include "sd_card_backend.h"
 #include <Arduino.h>
 #include <stdio.h>
 #include <string.h>
@@ -53,7 +54,7 @@ bool list() {
     CardGuard guard(logger);
     if (!guard.locked) { error = true; return false; }
     if (!logger->ready()) return false;
-    File d = SD.open(folder);
+    File d = SQW_CARD.open(folder);
     if (!d || !d.isDirectory()) {
         if (d) d.close();
         logger->browseFault();
@@ -83,7 +84,7 @@ void loadPreview() {
     if (!logger || !logger->ready()) return;
     CardGuard guard(logger);
     if (!guard.locked) { error = true; return; }
-    File f = SD.open(chosen, FILE_READ);
+    File f = SQW_CARD.open(chosen, FILE_READ);
     if (!f || f.isDirectory()) {
         if (f) f.close(); error = true; logger->browseFault(); return;
     }
@@ -117,22 +118,24 @@ void smallLine(TFT_eSPI& t, int x, int y, const char* s, uint16_t c) {
     t.setTextWrap(true);
 }
 void line(TFT_eSPI& t, int x, int y, const char* s, uint16_t color) {
-    t.setTextFont(1); t.setTextSize(2);
+    t.setTextFont(1); t.setTextSize(2); t.setTextWrap(false);
     t.setTextColor(color, Theme::BG);
     t.setCursor(x, y); t.print(s);
+    // Do not wrap text across the narrow sprite's logical rows.
+    t.setTextWrap(true);
 }
 // Include the full 30-pixel BACK button and a small margin above it.
 // Other action buttons end at h-36 or higher, so h-33 cannot steal them.
 bool bottom(int y, int h) { return y >= h - 33; }
 } // namespace
 
-void begin(SdLog& sd) {
+bool begin(SdLog& sd) {
     logger = &sd; sd.browseBegin();
     strcpy(folder, "/");
     offset = 0; preview = askDelete = false; previewShift = 0;
     wipeStage = wipeResult = 0;
     chosen[0] = 0; error = false;
-    list();
+    return list();
 }
 void end() { if (logger) logger->browseEnd(); logger = nullptr; }
 bool reloadMountedCard() {
@@ -145,9 +148,10 @@ bool reloadMountedCard() {
     return list();
 }
 
-void draw(TFT_eSPI& t) {
-    const int w = t.width(), h = t.height();
-    t.fillScreen(Theme::BG);
+void draw(TFT_eSPI& t, int physicalW, int physicalH) {
+    const int w = physicalW > 0 ? physicalW : t.width();
+    const int h = physicalH > 0 ? physicalH : t.height();
+    t.fillRect(0, 0, w, h, Theme::BG);
     Theme::drawTitleBar(t, "SD FILES");
     line(t, 7, 26, wipeStage ? "WIPE SD" : preview ? "FILE VIEW" : "SD FILES", Theme::CYAN);
     if (wipeResult) {
@@ -172,12 +176,6 @@ void draw(TFT_eSPI& t) {
             snprintf(attempts, sizeof attempts, "ATTEMPTS: %lu",
                      (unsigned long)logger->mountAttempts());
             line(t, 8, 103, attempts, Theme::CYAN);
-            if (logger->probeFailures()) {
-                char probe[40];
-                snprintf(probe, sizeof probe, "CMD0 FAILS: %lu",
-                         (unsigned long)logger->probeFailures());
-                line(t, 8, 126, probe, Theme::AMBER);
-            }
         }
         line(t, 8, h - 59, "NO WIPE", Theme::AMBER);
         line(t, w / 2, h - 59, "RESCAN >", Theme::CYAN);
@@ -211,9 +209,14 @@ void draw(TFT_eSPI& t) {
     } else {
         line(t, 8, 48, folder, Theme::AMBER);
         const int rows = (h - 116) / 22 < 5 ? (h - 116) / 22 : 5;
+        // Match the rotated *panel* width. Long SD names must never
+        // wrap into later physical rows while one band is rendering.
+        const int fit = (w - 16) / 12 - 2;
+        const int nameChars = fit < 1 ? 1 : (fit > 31 ? 31 : fit);
         for (int i = 0; i < rows && i < count; i++) {
             char label[41];
-            snprintf(label, sizeof label, "%s %.31s", entries[i].dir ? ">" : "-", entries[i].name);
+            snprintf(label, sizeof label, "%c %.*s",
+                     entries[i].dir ? '>' : '-', nameChars, entries[i].name);
             line(t, 8, 70 + 22 * i, label, entries[i].dir ? Theme::CYAN : Theme::WHITE);
         }
         if (error) line(t, 8, 73, "READ ERROR", Theme::RED);
@@ -267,8 +270,8 @@ bool tap(int x, int y, int w, int h) {
             if (x >= w / 2 && chosen[0]) {
                 CardGuard guard(logger);
                 if (!guard.locked || !logger->ready()) error = true;
-                else if (!SD.remove(chosen)) { error = true; logger->browseFault(); }
-                else { preview = false; offset = 0; }
+                else if (!SQW_CARD.remove(chosen)) { error = true; logger->browseFault(); }
+                else { logger->discardQueuedFile(chosen); preview = false; offset = 0; }
             }
             askDelete = false;
             list();

@@ -14,6 +14,7 @@
 //   M <x> <y>   move while held
 //   U           release
 //   S [n]       step n loop() iterations (default 1), then emit a frame
+//   J           hear the last T device again (same address)
 //   T <n|type>  inject a synthetic detection: a profile index from Y, or a
 //               type name for that type's first profile ("T AIRTAG")
 //   Y           every profile: one "DETS <json>" line on stdout
@@ -36,6 +37,7 @@
 #include <vector>
 
 #include <TFT_eSPI.h>
+#include "ui_clear.h"
 #include "state.h"
 #include "detection.h"
 #include "sim_touch.h"
@@ -97,6 +99,11 @@ static const char* stateName(AppState s) {
         case AppState::LOG: return "LOG";
         case AppState::SETTINGS: return "SETTINGS";
         case AppState::DIARY: return "DIARY";
+        case AppState::CRYPTID_GUIDE: return "CRYPTID_GUIDE";
+        case AppState::ALERT_RULES:   return "ALERT_RULES";
+        case AppState::WATCH_LIST:    return "WATCH_LIST";
+        case AppState::HUNT_LIST:     return "HUNT_LIST";
+        case AppState::SD_FILES:      return "SD_FILES";
         case AppState::OUTFIT: return "OUTFIT";
         case AppState::RAWSCAN: return "RAWSCAN";
         case AppState::WATCH_ALERT: return "WATCH_ALERT";
@@ -104,7 +111,6 @@ static const char* stateName(AppState s) {
         case AppState::HUNT: return "HUNT";
         case AppState::COLOR_CHECK: return "COLOR_CHECK";
         case AppState::DETECTION_FILTER: return "DETECTION_FILTER";
-        case AppState::ALERT_RULES: return "ALERT_RULES";
         case AppState::MESH_MENU: return "MESH_MENU";
         case AppState::MESH_WARN: return "MESH_WARN";
         case AppState::BEACON_WARN: return "BEACON_WARN";
@@ -116,7 +122,7 @@ static const char* stateName(AppState s) {
         case AppState::WIFI_PASS: return "WIFI_PASS";
         case AppState::MESH_PHRASE: return "MESH_PHRASE";
         case AppState::MESH_COMPOSE: return "MESH_COMPOSE";
-        default: return "?";
+        default: { static char b[8]; snprintf(b, sizeof b, "#%u", (unsigned)s); return b; }
     }
 }
 
@@ -164,11 +170,17 @@ static const SimDetectionProfile* parseProfile(const char* s) {
 // so animation speed matches hardware when the GUI steps at ~30fps.
 static const uint32_t STEP_MS = 33;
 
+static Detection s_lastInjected;
+static bool      s_haveInjected = false;
+
 int main() {
     SimClock::virtualTime = true;
     // SQUACHSIM_ROTATE=1: rotation really turns the screen (see the shim).
     TFT_eSPI::rotates = getenv("SQUACHSIM_ROTATE") != nullptr;
     setup();
+    // SQUACHSIM_BATT=<pct>: a battery for the lava lamp, as main_sim does.
+    if (getenv("SQUACHSIM_BATT")) uiClearSetBatterySource([](uint8_t& pct, bool& chg) {
+        pct = (uint8_t)atoi(getenv("SQUACHSIM_BATT")); chg = false; return true; });
 
     char line[128];
     while (fgets(line, sizeof(line), stdin)) {
@@ -203,10 +215,28 @@ int main() {
                 Detection d;
                 simMakeDetection(d, *p, millis(), rssi, serial++);
                 engine.postBle(d);
+                s_lastInjected = d;
+                s_haveInjected = true;
                 fprintf(stderr, "[detect] %s (%s) %s %ddBm\n",
                         detectionTypeName(p->type), p->label, d.name, d.rssi);
             } else {
                 fprintf(stderr, "[detect] unknown profile: %s\n", arg);
+            }
+        } else if (cmd == 'J') {
+            // The last T device heard again: same address, so it merges
+            // into its row (MIN REPEATS, cooldowns) instead of a new one.
+            if (s_haveInjected) {
+                Detection d = s_lastInjected;
+                d.firstSeen = d.lastSeen = millis();
+                engine.postBle(d);
+                fprintf(stderr, "[detect] again %s\n", detectionTypeName(d.type));
+            }
+        } else if (cmd == 'W' || cmd == 'H') {
+            // The last T device onto the WATCH (W) or HUNT (H) list, so the
+            // title-area pills can be checked without driving the menus.
+            if (s_haveInjected) {
+                if (cmd == 'W') engine.watchBle(s_lastInjected.mac, s_lastInjected.name);
+                else            engine.huntBle(s_lastInjected.mac, s_lastInjected.name);
             }
         } else if (cmd == 'P') {
             MeshSim::command(line + 1);
