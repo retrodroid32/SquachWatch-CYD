@@ -33,22 +33,6 @@ static void put16(uint8_t* p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFF); p[1] = (uint8_t)((v >> 8) & 0xFF);
 }
 
-static uint16_t wifiBeacon(uint8_t* out, const uint8_t* msg) {
-    memset(out, 0, 96);
-    out[0] = 0x80; // 802.11 management Beacon subtype
-    uint16_t i = 36;  // management header + fixed beacon fields
-    out[i++] = 0xDD;  // vendor-specific IE
-    out[i++] = 33;    // OUI/type + counter + pack header + one 25-byte message
-    out[i++] = 0xFA; out[i++] = 0x0B; out[i++] = 0xBC;
-    out[i++] = 0x0D;  // ASTM/OpenDroneID OUI type
-    out[i++] = 0x01;  // service message counter
-    out[i++] = 0xF2;  // Message Pack, protocol version 2
-    out[i++] = 25;    // SingleMessageSize
-    out[i++] = 1;     // one message
-    memcpy(out + i, msg, 25); i = (uint16_t)(i + 25);
-    return i;
-}
-
 int main() {
     RemoteId::Info info;
     uint8_t m[25];
@@ -59,7 +43,6 @@ int main() {
     m[1] = (uint8_t)(0x1 << 4) | 0x2;     // IDType 1 high, UAType 2 low
     memcpy(m + 2, "SQUACH1234567890ABCD", 20);
     frame(m);
-    ck("BLE transport recognized", RemoteId::isBluetoothLegacy(adv, advLen));
     ck("decoded", RemoteId::merge(adv, advLen, info, 1000));
     ck("haveBasic set", info.haveBasic);
     ck("serial", strcmp(info.serial, "SQUACH1234567890ABCD") == 0);
@@ -114,104 +97,8 @@ int main() {
     badapp[0] = 1 + 2 + 1 + 1 + 25; badapp[1] = 0x16;
     badapp[2] = 0xFA; badapp[3] = 0xFF; badapp[4] = 0x0E; badapp[5] = 0x01;
     ck("wrong application code", !RemoteId::merge(badapp, 31, fresh, 1));
-    ck("wrong application code is not BLE Remote ID",
-       !RemoteId::isBluetoothLegacy(badapp, 31));
     ck("nothing written by any reject",
        !fresh.haveBasic && !fresh.haveLoc && !fresh.haveOperator);
-
-    suite("Wi-Fi Beacon Remote ID transport");
-    memset(m, 0, sizeof(m));
-    m[0] = (uint8_t)(0x0 << 4) | 0x2;
-    memcpy(m + 2, "WIFIRID1234567890ABCD", 20);
-    uint8_t wifi[96];
-    uint16_t wifiLen = wifiBeacon(wifi, m);
-    ck("ASTM vendor IE recognized", RemoteId::isWifiBeacon(wifi, wifiLen));
-    const uint8_t* packView = nullptr;
-    uint16_t packSize = 0;
-    ck("Wi-Fi pack extracted", RemoteId::wifiBeaconPack(wifi, wifiLen, packView, packSize));
-    ck("one message size", packSize == 28);
-    RemoteId::Info wifiInfo;
-    ck("Wi-Fi pack decoded", RemoteId::mergeWifiPack(packView, packSize, wifiInfo, 6000));
-    ck("Wi-Fi pack updates Basic ID", wifiInfo.haveBasic);
-    ck("Wi-Fi Basic ID matches captured record",
-       strcmp(wifiInfo.serial, "WIFIRID1234567890ABC") == 0);
-    uint8_t nonBeacon[96];
-    memcpy(nonBeacon, wifi, wifiLen);
-    nonBeacon[0] = 0x50;  // management probe response, not Beacon
-    ck("Wi-Fi packet rejects non-beacon subtype",
-       !RemoteId::isWifiBeacon(nonBeacon, wifiLen));
-    ck("Wi-Fi pack updates timestamp", wifiInfo.at == 6000);
-    ck("short pack rejected", !RemoteId::mergeWifiPack(packView, (uint16_t)(packSize - 1), wifiInfo, 6001));
-    uint8_t wrongOui[96];
-    memcpy(wrongOui, wifi, wifiLen);
-    wrongOui[38] = 0xFB;
-    ck("wrong OUI rejected", !RemoteId::isWifiBeacon(wrongOui, wifiLen));
-    uint8_t wrongPack[96];
-    memcpy(wrongPack, wifi, wifiLen);
-    wrongPack[43] = 0x02;  // pack byte 0: not Message Pack type 0xF
-    ck("non-message-pack vendor IE rejected", !RemoteId::isWifiBeacon(wrongPack, wifiLen));
-    ck("truncated vendor IE rejected", !RemoteId::isWifiBeacon(wifi, (uint16_t)(wifiLen - 10)));
-
-    // Two-message Wi-Fi pack: Basic ID followed by valid Location.
-    uint8_t two[128] = {0};
-    memcpy(two, wifi, wifiLen);
-    two[37] = (uint8_t)(33 + 25);
-    two[45] = 2;
-    uint8_t locMsg[25] = {};
-    locMsg[0] = 0x12;
-    put32(locMsg + 5, 394321234);
-    put32(locMsg + 9, -862123456);
-    put16(locMsg + 15, 2400);
-    memcpy(two + wifiLen, locMsg, 25);
-    const uint8_t* twoPack = nullptr;
-    uint16_t twoLen = 0;
-    ck("two-message Wi-Fi pack accepted",
-       RemoteId::wifiBeaconPack(two, (uint16_t)(wifiLen + 25), twoPack, twoLen));
-    RemoteId::Info twoInfo;
-    ck("two-message pack decoded", RemoteId::mergeWifiPack(twoPack, twoLen, twoInfo, 7000));
-    ck("two-message Basic ID present", twoInfo.haveBasic);
-    ck("two-message location present", twoInfo.haveLoc);
-    ck("Wi-Fi lat decoded", fabsf(twoInfo.lat - 39.4321234f) < 0.0002f);
-    ck("Wi-Fi lon decoded", fabsf(twoInfo.lon - (-86.2123456f)) < 0.0002f);
-    ck("two-message pack truncated is rejected",
-       !RemoteId::mergeWifiPack(twoPack, (uint16_t)(twoLen - 1), twoInfo, 7001));
-
-    uint8_t parrot[96];
-    memcpy(parrot, wifi, wifiLen);
-    parrot[38] = 0x90; parrot[39] = 0x3A; parrot[40] = 0xE6;
-    ck("Parrot Remote ID beacon recognized", RemoteId::isWifiBeacon(parrot, wifiLen));
-
-    suite("Packed BLE Remote ID");
-    uint8_t packedMsg[25];
-    memset(packedMsg, 0, sizeof(packedMsg));
-    packedMsg[0] = (uint8_t)(0x0 << 4) | 0x2;
-    packedMsg[1] = 0x2;
-    memcpy(packedMsg + 2, "PACKED1234567890ABCDE", 20);
-    uint8_t packedAdv[64] = {0};
-    uint8_t pi = 0;
-    packedAdv[pi++] = (uint8_t)(1 + 2 + 1 + 1 + 3 + 25);
-    packedAdv[pi++] = 0x16;
-    packedAdv[pi++] = 0xFA; packedAdv[pi++] = 0xFF;
-    packedAdv[pi++] = 0x0D; packedAdv[pi++] = 0x01;
-    packedAdv[pi++] = 0xF2; packedAdv[pi++] = 25; packedAdv[pi++] = 1;
-    memcpy(packedAdv + pi, packedMsg, 25); pi = (uint8_t)(pi + 25);
-    RemoteId::Info packedInfo;
-    ck("packed BLE transport recognized", RemoteId::isBluetoothLegacy(packedAdv, pi));
-    ck("packed BLE decoded", RemoteId::merge(packedAdv, pi, packedInfo, 4000));
-    ck("packed Basic ID decoded", packedInfo.haveBasic);
-
-    suite("Wi-Fi NAN Remote ID");
-    uint8_t nan[64] = {0};
-    nan[0] = 0xD0;
-    const uint8_t nanDest[6] = {0x51,0x6F,0x9A,0x01,0x00,0x00};
-    memcpy(nan + 4, nanDest, 6);
-    nan[24] = 0x04; nan[25] = 0x09;
-    nan[26] = 0x50; nan[27] = 0x6F; nan[28] = 0x9A; nan[29] = 0x13;
-    const uint8_t serviceId[6] = {0x88,0x69,0x19,0x9D,0x92,0x09};
-    memcpy(nan + 36, serviceId, 6);
-    ck("OpenDroneID NAN action recognized", RemoteId::isWifiNanAction(nan, 42));
-    nan[36] ^= 0x01;
-    ck("wrong NAN service hash rejected", !RemoteId::isWifiNanAction(nan, 42));
 
     suite("Zero coordinates are not a fix");
     memset(m, 0, sizeof(m));
@@ -220,6 +107,84 @@ int main() {
     RemoteId::Info z;
     RemoteId::merge(adv, advLen, z, 1);
     ck("0,0 refused — it is a real place off Africa", !z.haveLoc);
+
+    suite("present(): the only place a real drone puts it");
+    // The standard advert: service data and nothing else, all 31 bytes.
+    uint8_t real[31];
+    real[0] = 30; real[1] = 0x16; real[2] = 0xFA; real[3] = 0xFF; real[4] = 0x0D; real[5] = 0x07;
+    memset(real + 6, 0, 25); real[6] = (uint8_t)(0x0 << 4) | 0x2;
+    ck("a bare Remote ID advert is Remote ID", RemoteId::present(real, 31));
+    ck("with a Flags structure first, too", RemoteId::present(adv, advLen));
+    uint8_t listOnly[4] = { 3, 0x03, 0xFA, 0xFF };        // 0xFFFA as a service UUID, no data
+    ck("a UUID list naming 0xFFFA is not", !RemoteId::present(listOnly, 4));
+    uint8_t other[8] = { 7, 0x16, 0x6F, 0xFD, 1, 2, 3, 4 }; // someone else's service data
+    ck("other service data is not", !RemoteId::present(other, 8));
+
+    suite("mergeBeacon(): the WiFi Beacon form");
+    // SSID element, then the vendor element: OUI FA:0B:BC, type 0x0D, a
+    // counter, and a pack of two messages (Basic ID and Location).
+    uint8_t ies[96]; uint16_t n = 0;
+    ies[n++] = 0; ies[n++] = 4; memcpy(ies + n, "RID1", 4); n += 4;
+    ies[n++] = 221; ies[n++] = (uint8_t)(3 + 1 + 1 + 3 + 2 * 25);
+    ies[n++] = 0xFA; ies[n++] = 0x0B; ies[n++] = 0xBC; ies[n++] = 0x0D; ies[n++] = 0x05;
+    ies[n++] = (uint8_t)(0xF << 4) | 0x2; ies[n++] = 25; ies[n++] = 2;
+    memset(ies + n, 0, 50);
+    ies[n] = (uint8_t)(0x0 << 4) | 0x2; ies[n + 1] = 0x12; memcpy(ies + n + 2, "BEACONDRONE-7", 13);
+    ies[n + 25] = (uint8_t)(0x1 << 4) | 0x2;
+    put32(ies + n + 25 + 5, (int32_t)(51.5 * 10000000.0)); put32(ies + n + 25 + 9, (int32_t)(-0.12 * 10000000.0));
+    n += 50;
+    RemoteId::Info b;
+    ck("found past the SSID element", RemoteId::mergeBeacon(ies, n, b, 1));
+    ck("serial from the pack's Basic ID", b.haveBasic && strcmp(b.serial, "BEACONDRONE-7") == 0);
+    ckf("location from the pack's second message", b.lat, 51.5f, 0.00002f);
+    RemoteId::Info c;
+    ck("a pack claiming nine messages reads only the two it holds",
+       (ies[8 + 7] = 9, RemoteId::mergeBeacon(ies, n, c, 1)) && c.haveBasic && c.haveLoc);
+    RemoteId::Info d2;
+    ck("an element cut short by the frame is refused", !RemoteId::mergeBeacon(ies, (uint16_t)(n - 10), d2, 1));
+    uint8_t wps[9] = { 221, 7, 0x00, 0x50, 0xF2, 0x04, 0x10, 0x4A, 0x00 };   // an ordinary WPS element
+    RemoteId::Info e2;
+    ck("another vendor's element is not", !RemoteId::mergeBeacon(wps, 9, e2, 1));
+
+    suite("fork extras: Parrot beacons, packed BLE, NAN");
+    {
+        // The same pack under Parrot's OUI and no 0x0D type byte check.
+        uint8_t pies[96]; memcpy(pies, ies, n);
+        pies[6 + 2] = 0x90; pies[6 + 3] = 0x3A; pies[6 + 4] = 0xE6; pies[6 + 5] = 0x00;
+        pies[8 + 7] = 2;
+        RemoteId::Info p;
+        ck("Parrot's OUI is read too", RemoteId::mergeBeacon(pies, n, p, 1) && p.haveBasic && p.haveLoc);
+
+        // A Message Pack of Basic ID + Location in BLE service data.
+        uint8_t ble[80]; uint8_t k = 0;
+        ble[k++] = (uint8_t)(1 + 2 + 1 + 1 + 3 + 50); ble[k++] = 0x16; ble[k++] = 0xFA; ble[k++] = 0xFF;
+        ble[k++] = 0x0D; ble[k++] = 0x01;
+        ble[k++] = (uint8_t)(0xF << 4) | 0x2; ble[k++] = 25; ble[k++] = 2;
+        memset(ble + k, 0, 50);
+        ble[k] = (uint8_t)(0x0 << 4) | 0x2; ble[k + 1] = 0x12; memcpy(ble + k + 2, "PACKEDBLE-1", 11);
+        ble[k + 25] = (uint8_t)(0x1 << 4) | 0x2;
+        put32(ble + k + 25 + 5, (int32_t)(10.0 * 10000000.0)); put32(ble + k + 25 + 9, (int32_t)(20.0 * 10000000.0));
+        k += 50;
+        RemoteId::Info q;
+        ck("a packed BLE advert merges every message", RemoteId::merge(ble, k, q, 1) && q.haveBasic && q.haveLoc &&
+                                                       strcmp(q.serial, "PACKEDBLE-1") == 0);
+        RemoteId::Info q2;
+        ble[8] = 5;   // claims five messages, holds two
+        ck("a pack claiming more than it holds is refused", !RemoteId::merge(ble, k, q2, 1));
+
+        uint8_t nan[64] = {0};
+        nan[0] = 0xD0;
+        const uint8_t dest[6] = {0x51, 0x6F, 0x9A, 0x01, 0x00, 0x00};
+        memcpy(nan + 4, dest, 6);
+        nan[24] = 0x04; nan[25] = 0x09; nan[26] = 0x50; nan[27] = 0x6F; nan[28] = 0x9A; nan[29] = 0x13;
+        const uint8_t sid[6] = {0x88, 0x69, 0x19, 0x9D, 0x92, 0x09};
+        memcpy(nan + 40, sid, 6);
+        ck("a NAN Remote ID action frame is recognised", RemoteId::isWifiNanAction(nan, 64));
+        nan[45] = 0;
+        ck("without the service hash it is not", !RemoteId::isWifiNanAction(nan, 64));
+        nan[45] = 0x09; nan[0] = 0x80;
+        ck("a beacon is not an action frame", !RemoteId::isWifiNanAction(nan, 64));
+    }
 
     return report();
 }

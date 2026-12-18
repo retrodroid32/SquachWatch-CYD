@@ -1,10 +1,2 @@
-CATEGORY-PILLS-CLOCK-DUALCOUNT-R3
-# LAB PR #226 — 2026-11-13; based on validated code commit edc0e5fd.
-# v1.41 clickable category roster, corrected no-trust timestamp UP+,
-# green radio-fresh active / blue unique-detection-records since boot.
-# Grouped TRACKER/CAMERA/HACKER counts match the roster's types.
-# GitHub Build #43485289268 passed all jobs on edc0e5fd.
-# Request-file-only commit triggers exact-commit PR Build then LAB build
-# and release firmware; CI gate MUST verify exact SHA before publishing.
-# Firmware 2.8 ST7789 and 3.2 ST7798; all required OTA slot guards unchanged.
-# LAB only. No production GitHub Release, v-tag, master merge, or PR merge.
+V151-TRIAL-29
+DIAGNOSTICS pages on every screen ([ n/N > ] button left of BACK); on upstream v1.54.1

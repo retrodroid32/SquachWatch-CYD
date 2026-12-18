@@ -58,9 +58,11 @@ namespace IgnoreList {
     // millis() deadline (and reset on reboot). ALWAYS is persisted in NVS
     // until the user explicitly un-snoozes it. All choices keep detecting,
     // counting and logging. ALWAYS_ALERT policy bypasses snooze.
-    enum class SnoozeDuration : uint8_t { MIN_10, MIN_30, HOUR_1, ALWAYS, HOUR_4 };
+    enum class SnoozeDuration : uint8_t { MIN_10, MIN_30, HOUR_1, HOUR_4, ALWAYS };
     static const uint8_t SNOOZE_MAX = 32;
     bool snooze(const uint8_t* mac, SnoozeDuration duration);
+    // One hour: the short form upstream's callers use.
+    void snooze(const uint8_t* mac);
     bool unsnooze(const uint8_t* mac);
     bool snoozed(const uint8_t* mac);
     uint8_t snoozeCount();

@@ -4,6 +4,7 @@
 #include <NimBLEDevice.h>
 #include <string.h>
 #include "security.h"
+#include "detection.h"   // DetectionEngine::bleUp
 
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "unknown"
@@ -14,7 +15,7 @@
 
 using OtaCore::Fail;
 
-#if defined(CONFIG_BT_NIMBLE_ROLE_PERIPHERAL)
+#if CONFIG_BT_NIMBLE_ROLE_PERIPHERAL   // nimconfig.h defines it 1 or 0, never leaves it undefined
 
 namespace OtaBle {
 namespace {
@@ -274,6 +275,7 @@ bool begin() {
     s_fail = Fail::NONE;
     if (!available())       { s_fail = Fail::WRITE_ERROR; return false; }
     if (Security::locked()) { s_fail = Fail::LOCKED;      return false; }
+    if (!DetectionEngine::bleUp()) { s_fail = Fail::RADIO_BUSY; return false; }   // a boot without the stack (#175)
 
     // Detection asked the host task to stop scanning. NimBLE will not register
     // a GATT server while a scan runs, so wait for that to land.
@@ -294,6 +296,7 @@ bool begin() {
         s_data = svc->createCharacteristic(DATA_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR, 512);
         s_ctrl->setCallbacks(&s_ctrlCb);
         s_data->setCallbacks(&s_dataCb);
+        svc->start();
         s_server->start();
 
         const NimBLEAddress a = NimBLEDevice::getAddress();
@@ -397,7 +400,7 @@ uint32_t    pairingCode()   { return s_code; }
 
 }  // namespace OtaBle
 
-#else  // no Bluetooth server compiled in (cyd35)
+#else  // no Bluetooth server compiled in: the CYDs, see nimble_flags_cyd in platformio.ini
 
 namespace OtaBle {
 bool        available()     { return false; }

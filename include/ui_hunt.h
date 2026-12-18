@@ -13,28 +13,22 @@ void uiHuntInit(TFT_eSPI& t);
 // `advance` is false on the second of the 3.5"'s two band passes -- the
 // same frame drawn again -- so anything that steps by the call rather
 // than by the clock must sit still for it. Other boards draw once.
-// The renderer can pass a half-height sprite on the CYD32. Always accept
-// the physical screen dimensions separately from t.width()/t.height() so
-// footer drawing and tft-based hit testing use one coordinate system.
-void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
-                bool advance = true, int screenW = 0, int screenH = 0);
-void uiHuntListTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
-                    int screenW = 0, int screenH = 0);
+void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool advance = true);
 bool uiHuntHitBack(int x, int y, int screenW, int screenH);
-// STOP ends the hunt outright (DetectionEngine::clearHunt); BACK leaves the
-// target set. main.cpp owns navigation and returns either exit to the screen
-// that launched HUNT when that context is known.
+// STOP: ends the hunt outright (DetectionEngine::clearHunt) and returns to
+// CLEAR. BACK leaves the target set, so the two are not the same exit.
 bool uiHuntHitStop(int x, int y, int screenW, int screenH);
-// Toggle an alternate session history chart, without changing the target.
-bool uiHuntHitGraph(int x, int y, int screenW, int screenH);
-void uiHuntToggleGraph();
-
-// When no single target is active, HUNT MODE becomes the ranked selected-
-// targets list. The hit returns the DetectionEngine storage index to activate.
-int  uiHuntListHitTarget(TFT_eSPI& t, int x, int y, int screenW, int screenH);
-bool uiHuntListHitBack(int x, int y, int screenW, int screenH);
-void uiHuntListScroll(int delta);
 // True while the gauge is showing CAUGHT: the signal has sat at
 // arm's-length strength for two samples running. The status light reads
 // it so the catch shows from the back of the board too.
 bool uiHuntCaught();
+
+// GRAPH swaps the gauge for the session's signal history (fork extra).
+bool uiHuntHitGraph(int x, int y, int screenW, int screenH);
+void uiHuntToggleGraph();
+
+// HUNT TARGETS (fork extra): every target on the HUNT list, live first.
+void uiHuntListTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int screenW = 0, int screenH = 0);
+int  uiHuntListHitTarget(TFT_eSPI& t, int x, int y, int screenW, int screenH);   // list index, or -1
+bool uiHuntListHitBack(int x, int y, int screenW, int screenH);
+void uiHuntListScroll(int delta);

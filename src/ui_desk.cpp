@@ -1,6 +1,6 @@
 // SquachWatch-CYD — desk mode. See ui_desk.h.
 #include "ui_desk.h"
-#include "ui_fit.h"
+#include "pet.h"
 #include "clock.h"
 #include "theme.h"
 #include "privacy.h"
@@ -35,7 +35,7 @@ void sayFocus(const char* l, uint32_t now) { s_line = l; s_lineUntil = now + 600
 Detection s_alert       = {};
 uint32_t  s_alertAt     = 0;
 bool      s_alertOn     = false;   // rather than testing s_alertAt, which can be 0
-int       s_cardX = 0, s_cardY = 0, s_cardW = 98;
+int       s_cardX = 0, s_cardY = 0, s_cardW = 98, s_cardH = 40;
 constexpr int      CARD_W = 98, CARD_H = 40;
 constexpr uint32_t CARD_MS = 9000;
 constexpr uint32_t FOCUS_MS = 25u * 60u * 1000u;
@@ -151,7 +151,7 @@ bool uiDeskAlertUp(uint32_t now) { return s_alertOn && now - s_alertAt < CARD_MS
 const Detection* uiDeskAlertDetection() { return &s_alert; }
 bool uiDeskHitAlert(int x, int y, uint32_t now) {
     return uiDeskAlertUp(now) && x >= s_cardX - 4 && x <= s_cardX + s_cardW + 4 &&
-           y >= s_cardY - 4 && y <= s_cardY + CARD_H + 4;
+           y >= s_cardY - 4 && y <= s_cardY + s_cardH + 4;
 }
 
 
@@ -201,9 +201,9 @@ constexpr uint16_t XP_CLOSE = 0xD2A6;    // #D65434
 // Three lines: a full 48-character message needs them on a portrait screen,
 // and wrapText runs the last row long rather than dropping words.
 static uint8_t messageLines(TFT_eSPI& t, char rows[][48]) {
-    Theme::xpTileFontOn(t);
+    Theme::bubbleFontOn(t);
     const uint8_t n = Theme::wrapText(t, MeshTalk::lineText(MeshTalk::inbox()), XP_W - 8 - 14, rows, 3);
-    Theme::xpTileFontOff(t);
+    Theme::bubbleFontOff(t);
     return n;
 }
 
@@ -212,7 +212,7 @@ static uint8_t messageLines(TFT_eSPI& t, char rows[][48]) {
 static int messageBoxH(TFT_eSPI& t) {
     char rows[3][48];
     const uint8_t n = messageLines(t, rows);
-    return XP_TITLE + 6 + n * (Theme::xpTileTextH() + 1) + 10 + 2;
+    return XP_TITLE + 6 + n * (Theme::bubbleTextH() + 1) + 10 + 2;
 }
 
 // The box drops out from behind the clock's plate when a message lands and
@@ -248,7 +248,7 @@ static void drawMessageBox(TFT_eSPI& t, int restTop, float p, uint32_t now) {
     const int bh = messageBoxH(t);
     const int bx = XP_LEFT, bw = XP_W;
     const int by = restTop - (int)((1.0f - p) * (float)(bh + 8));
-    Theme::xpTileFontOff(t);
+    Theme::bubbleFontOff(t);
     t.fillRoundRect(bx, by, bw, bh, 4, XP_BLUE);
     // The title bar: two blues for the XP sheen, then MESSAGE and the button.
     t.fillRect(bx + 1, by + 2, bw - 2, 3, XP_LIGHT);
@@ -278,14 +278,14 @@ static void drawMessageBox(TFT_eSPI& t, int restTop, float p, uint32_t now) {
     }
     char rows[3][48];
     const uint8_t n = messageLines(t, rows);
-    Theme::xpTileFontOn(t);
-    const int lineH = Theme::xpTileTextH() + 1;
+    Theme::bubbleFontOn(t);
+    const int lineH = Theme::bubbleTextH() + 1;
     t.setTextColor(Theme::BLACK, XP_BODY);
     for (uint8_t i = 0; i < n; i++) {
-        t.setCursor(bx + 8, cy0 + 4 + i * lineH + Theme::xpTileAscent());
+        t.setCursor(bx + 8, cy0 + 4 + i * lineH + Theme::bubbleAscent());
         t.print(rows[i]);
     }
-    Theme::xpTileFontOff(t);
+    Theme::bubbleFontOff(t);
     // The time, bottom right of the body, in the orange of a film camera.
     t.setTextSize(1);
     t.setTextColor(XP_CLOSE, XP_BODY);
@@ -314,7 +314,9 @@ static void drawPolaroid(TFT_eSPI& t, int top, float p, uint32_t now) {
         const bool known = Mesh::peerLook(m.mac, look);
         Squachy::setOutfitPreview(known ? (int8_t)look.outfit : 0);
         Squachy::setShadesPreview(known ? (int8_t)look.shade  : 0);
+        Squachy::setAuraPreview(known && look.aura ? 1 : 0);
         Squachy::drawWaving(t, px + pw / 2, py + ph - 2, now, 0.5f, nullptr, false, 0, true, 34);
+        Squachy::setAuraPreview(-1);
         Squachy::setShadesPreview(-1);
         Squachy::setOutfitPreview(-1);
     }
@@ -335,6 +337,57 @@ static void drawPolaroid(TFT_eSPI& t, int top, float p, uint32_t now) {
 }
 #endif
 
+// The big alert: most of the screen, between the title bar and the buttons,
+// for the same nine seconds. The icon on the left, the type, the name and the
+// signal beside it, large enough to read from across a desk.
+static void drawAlertBig(TFT_eSPI& t, int barY, uint32_t now) {
+    const Detection& d = s_alert;
+    const uint16_t c = Theme::colorFor(d.type);
+    s_cardX = 8;
+    s_cardY = Theme::TITLE_ICON_BAND_H + 2;
+    s_cardW = t.width() - 16;
+    s_cardH = barY - 6 - s_cardY;
+    const int x = s_cardX, y = s_cardY, cw = s_cardW, ch = s_cardH;
+    const bool lit = (now - s_alertAt > 2000) || ((now / 250) & 1);
+    const uint16_t edge = lit ? c : Theme::W95_SHADOW;
+    t.fillRoundRect(x, y, cw, ch, 6, Theme::BG);
+    t.drawRoundRect(x, y, cw, ch, 6, edge);
+    t.drawRoundRect(x + 1, y + 1, cw - 2, ch - 2, 5, edge);
+    // Stacked and centred: the icon on top, then the type, the name and the
+    // signal. Some icons (the drone's rotors, META's glasses) reach well past
+    // their half-size sideways, so centring is what keeps them inside the box,
+    // and the name gets the card's whole width.
+    const int s = ch >= 200 ? 30 : ch >= 150 ? 24 : 18;      // the icon's half-size
+    const int inner = cw - 20;                               // text width inside the border
+    const int sz = inner >= 11 * 18 ? 3 : 2;                 // the type's size
+    const int cpl = inner / 12;                              // size-2 characters per line
+    char ty[16], who[24], pv[40], sig[16];
+    snprintf(ty, sizeof ty, "%.11s", detectionTypeName(d.type));
+    snprintf(who, sizeof who, "%.*s", cpl > 23 ? 23 : cpl,
+             d.name[0] ? Privacy::name(d.name, pv, sizeof pv) : vendorText(d));
+    snprintf(sig, sizeof sig, "%d dBm", d.rssi);
+    const int blockH = 2 * s + 12 + sz * 8 + 8 + 16 + 6 + 16;
+    int yy = y + (ch - 12 - blockH) / 2;
+    const int cx = x + cw / 2;
+    Theme::drawTypeIcon(t, d.type, cx, yy + s, s);
+    yy += 2 * s + 12;
+    t.setTextSize(sz);
+    t.setTextColor(c, Theme::BG);
+    t.setCursor(cx - t.textWidth(ty) / 2, yy); t.print(ty);
+    yy += sz * 8 + 8;
+    t.setTextSize(2);
+    t.setTextColor(Theme::WHITE, Theme::BG);
+    t.setCursor(cx - t.textWidth(who) / 2, yy); t.print(who);
+    yy += 16 + 6;
+    t.setTextColor(Theme::CYAN, Theme::BG);
+    t.setCursor(cx - t.textWidth(sig) / 2, yy); t.print(sig);
+    t.setTextSize(1);
+    const char* hint = "TAP TO OPEN";
+    t.setTextColor(Theme::W95_SHADOW, Theme::BG);
+    t.setCursor(x + (cw - t.textWidth(hint)) / 2, y + ch - 12);
+    t.print(hint);
+}
+
 // compact: the narrow version that fits beside the clock's plate at the
 // top right, for when the message box has the bottom of the screen.
 static void drawAlertCard(TFT_eSPI& t, int barY, uint32_t now, bool compact, int leftX) {
@@ -344,7 +397,9 @@ static void drawAlertCard(TFT_eSPI& t, int barY, uint32_t now, bool compact, int
     // Bottom left, just above the buttons: out of the way of his bubble,
     // which lives at the top over the clock. He is the one thing on this
     // screen that can stand being partly covered for nine seconds.
+    if (Settings::deskAlertBig() && !compact) { drawAlertBig(t, barY, now); return; }
     s_cardW = compact ? 72 : CARD_W;
+    s_cardH = CARD_H;
     s_cardX = compact ? t.width() - s_cardW - 4 : leftX;
     s_cardY = compact ? 18 : barY - CARD_H - 4;
     const int x = s_cardX, y = s_cardY;
@@ -365,14 +420,13 @@ static void drawAlertCard(TFT_eSPI& t, int barY, uint32_t now, bool compact, int
         t.setCursor(right - t.textWidth(s), ty);
         t.print(s);
     };
-    const int glyphs = compact ? 7 : 11;
     char ty[13];
-    UiFit::fitHead(ty, sizeof ty, detectionTypeName(d.type), glyphs);
+    snprintf(ty, sizeof ty, compact ? "%.7s" : "%.11s", detectionTypeName(d.type));
     printRight(ty, y + 4, c);
     // The device's own name where it has one, else the vendor; what fits.
     char who[13];
     char pv[40];
-    UiFit::fitHead(who, sizeof who, d.name[0] ? Privacy::name(d.name, pv, sizeof pv) : vendorText(d), glyphs);
+    snprintf(who, sizeof who, compact ? "%.7s" : "%.11s", d.name[0] ? Privacy::name(d.name, pv, sizeof pv) : vendorText(d));
     printRight(who, y + 15, Theme::WHITE);
     char sig[16];
     snprintf(sig, sizeof sig, "%d dBm", d.rssi);
@@ -423,7 +477,7 @@ void uiDeskTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
         }
     }
 
-    // The time: four digits, a colon, and the half of the day. Sized to the
+    // The time is laid out for either 12- or 24-hour format, sized to the
     // screen's width so the portrait rotation keeps the same look.
     bool pm = false;
     char tm[8];
@@ -431,23 +485,43 @@ void uiDeskTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
     Clock::formatTime(tm, sizeof tm, twelveHour, &pm);
     const bool set = Clock::trusted();
     // SIZE scales every measurement of the clock together. LARGE is held back
-    // wherever it would not fit across the screen with its AM/PM and plate.
-    static const float CLOCK_K[3] = { 0.78f, 1.0f, 1.3f };
-    float k = CLOCK_K[Settings::clockSize() < 3 ? Settings::clockSize() : 1];
+    // wherever it would not fit across the screen with its selected format.
+    static const float CLOCK_K[4] = { 0.78f, 1.0f, 1.3f, 1.875f };
+    float k = CLOCK_K[Settings::clockSize() < 4 ? Settings::clockSize() : 1];
+    // X-LARGE asks for 1.875x medium and takes as much of it as the screen
+    // allows without crowding Squachy: the digits may not run into the title
+    // bar's corner icons, or leave him under 76 px. Where dropping the plate
+    // to just under the icon row (17 px) buys a clearly bigger clock, it drops;
+    // where it would not, it stays up. Narrow and portrait screens keep 1.5x.
+    const bool xl = Settings::clockSize() == 3 && w >= 300 && !(h * 5 > w * 8);
+    bool lowered = false;
+    if (Settings::clockSize() == 3 && !xl) k = 1.5f;
     const bool bangers = Settings::clockFont() == 1;
     // A backdrop gets a few more pixels of plate round the time, so the
     // digits are framed by it rather than sitting on its edge.
     const int  backdrop = running ? 0 : Settings::clockBackdrop();
     const int  pad = backdrop ? 5 : 0;
     {
-        // The widest the plate gets: a two-digit hour with AM/PM beside it,
-        // its air and its padding. It has to fit between the corner
+        // The widest clock label: a two-digit hour, optional AM/PM, its air
+        // and its padding. It has to fit between the corner
         // icons, since it reaches up into their row; a size that would not
         // is held back to one that does, so nothing ends up on the border.
         const float scaled = 4.0f * 30.0f + 3.0f * 6.0f + 10.0f + (twelveHour ? 14.0f : 0.0f);
         const float fixedW = 8.0f + 2.0f * (float)pad;
         const float room   = (float)(w - (2 * Theme::TITLE_ICON_W + 2));
-        if (k * scaled + fixedW > room) k = (room - fixedW) / scaled;
+        if (xl) {
+            const float want = k;
+            float kUp = (room - fixedW) / scaled;                       // plate up: between the icons
+            if (kUp > want) kUp = want;
+            float kLo = ((float)(w - 8) - fixedW) / scaled;             // plate down: the whole width
+            const float kv = (float)((bar.y - 2) - 76 - 25 - 43 - pad) / 42.0f;   // and Squachy's 76 px
+            if (kLo > want) kLo = want;
+            if (kLo > kv) kLo = kv;
+            if (kLo > kUp + 0.1f) { lowered = true; k = kLo; } else k = kUp;
+            if (k < 1.3f) k = 1.3f;
+        } else if (k * scaled + fixedW > room) {
+            k = (room - fixedW) / scaled;
+        }
     }
     const int dh = (int)(42.0f * k + 0.5f), dw = (int)(30.0f * k + 0.5f);
     const int th = (int)(7.0f * k + 0.5f) < 3 ? 3 : (int)(7.0f * k + 0.5f);
@@ -465,7 +539,7 @@ void uiDeskTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
     // "10:01" centred by its cells sat visibly right of the date, in a plate
     // with a gap down one side and none down the other.
     const int digitsW = n * dw + (n - 1) * gap + colonW;
-    const int AMPM_W  = twelveHour ? 14 : 0;                    // 2 px of air and "AM" at 12
+    const int AMPM_W  = twelveHour ? 14 : 0;    // 2 px of air and "AM" at 12
     int   bInkTop = 0, bInkH = 1;
     float bScale  = 1.0f;
     if (bangers) {
@@ -487,8 +561,27 @@ void uiDeskTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
     // The plate sits high -- 3 px under the top edge, digits from 26 -- so
     // the room under it is Squachy's, with a little air between his bubble
     // and the clock's foot rather than the overlap the first cut had.
-    const int plateTop = 3;
-    const int y = 26 + pad;
+    //
+    // Past 8:5 tall -- the phone app, upright; no board is that shape -- the
+    // main screen's rule applies: Squachy stands a fifth of the way up at a
+    // board's size, and the clock is centred in the sky above his bubble
+    // instead of pinned to the top edge, where his band used to reach up
+    // into the plate.
+    // He is three quarters of the width tall here, a little under the main
+    // screen's size, because on the desk the clock is the point. The plate is
+    // centred in the sky above him less two fifths of the width, the room a
+    // lit aura's flames take above his crest (they are allowed past his band).
+    const bool tall    = h * 5 > w * 8;
+    const int  tallFeet = h * 4 / 5;
+    const int  tallTop  = tallFeet - w * 3 / 4;
+    int yBase = lowered ? 43 : 26;
+    if (tall) {
+        const int skyBottom = tallTop - w * 2 / 5;
+        const int c = (16 + skyBottom) / 2 - (dh - 18) / 2;
+        if (c > yBase) yBase = c;
+    }
+    const int y = yBase + pad;
+    const int plateTop = y - 23 - pad;
     const uint16_t on  = set ? Theme::VAPOR_PINK : Theme::W95_SHADOW;
 
     // The message box, first, so the plate drawn over it hides whatever
@@ -547,6 +640,9 @@ void uiDeskTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
     }
     t.setTextSize(1);
     Theme::drawTitleBar(t, ">> DESK <<");
+    // Mothman, when he is the pet, hangs off the plate's right-hand end; not
+    // while the focus timer runs, which is the desk asking for no company.
+    if (!running && !Settings::boringMode()) Pet::drawMothmanPerch(t, px + pw - 19, plateBottom, now);
 
     // Bangers draws into the same cells the segments use, so the plate, the
     // AM/PM and everything measured off them stay where they are. Each digit
@@ -587,7 +683,7 @@ void uiDeskTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
         }
         x += gap;
     }
-    // In 24-hour mode, suppress AM/PM and its reserved width.
+    // AM / PM beside the last digit, at its foot.
     if (twelveHour) {
         const uint16_t ac = set ? Theme::VAPOR_YELLOW : Theme::W95_SHADOW;
         const char* half = set ? (pm ? "PM" : "AM") : "--";
@@ -630,9 +726,10 @@ void uiDeskTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
     const bool side  = msgOn && (w - (XP_LEFT + XP_W)) >= 80;
     // 25 under the plate's foot: his bubble rises 16 above his top, which
     // leaves 4 px of air between bubble and plate.
-    const int  top   = (msgOn && !side) ? plateBottom + 4 + boxH + 18 : y + dh + 25;
+    int        top   = (msgOn && !side) ? plateBottom + 4 + boxH + 18 : y + dh + 25;
+    if (tall && tallTop > top) top = tallTop;
     const int  cx    = side ? XP_LEFT + XP_W + (w - XP_LEFT - XP_W) / 2 : w / 2;
-    const int  feet  = bar.y - 2;
+    const int  feet  = tall ? tallFeet : bar.y - 2;
     // Beside the box his bubble would lie across it, so it waits.
     Squachy::holdBubble(side);
 #if SQUACH_MESH
@@ -709,7 +806,7 @@ void uiDeskTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
     char lbl[16];
     timerLabel(lbl, sizeof lbl, now);
     Theme::drawButton(t, tx, ty, tw, tth, lbl, s_timer != Timer::IDLE);
-    Theme::drawButton(t, bx, ty, bw, tth, "BACK", false);
+    Theme::drawButton(t, bx, ty, bw, tth, "MODE", false);   // on to TERMINAL MODE
     {
         int gx, gy, gs;
         gearRect(w, h, gx, gy, gs);
@@ -755,6 +852,24 @@ bool uiDeskHitSettings(int x, int y, int screenW, int screenH) {
     int gx, gy, gs;
     gearRect(screenW, screenH, gx, gy, gs);
     return x >= gx && x <= gx + gs && y >= gy && y <= gy + gs;
+}
+
+uint8_t uiDeskStops(int screenW, int screenH, uint32_t now, int16_t* xs, int16_t* ys, uint8_t cap) {
+    uint8_t n = 0;
+    auto add = [&](int x, int y) { if (n < cap) { xs[n] = (int16_t)x; ys[n] = (int16_t)y; n++; } };
+#if SQUACH_MESH
+    if (s_msgX1 > s_msgX0) add((s_msgX0 + s_msgX1) / 2, (s_msgY0 + s_msgY1) / 2);
+#endif
+    if (uiDeskAlertUp(now)) add(s_cardX + s_cardW / 2, s_cardY + s_cardH / 2);
+    int tx, ty, tw, th, bx, bw;
+    timerRects(screenW, screenH, tx, ty, tw, th, bx, bw);
+    add(tx + tw / 2, ty + th / 2);                 // FOCUS
+    add(bx + bw / 2, ty + th / 2);                 // BACK
+    int gx, gy, gs;
+    gearRect(screenW, screenH, gx, gy, gs);
+    add(gx + gs / 2, gy + gs / 2);                 // the gear: settings
+    if (s_plateW > 0) add(s_plateX + s_plateW - s_plateW / 10, s_plateY + s_plateH / 2);   // the clock's look
+    return n;
 }
 
 bool uiDeskHitBack(int x, int y, int screenW, int screenH) {

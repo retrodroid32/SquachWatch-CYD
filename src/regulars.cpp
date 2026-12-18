@@ -35,36 +35,14 @@ bool     s_dirty   = false;
 uint32_t s_changed = 0;
 bool     s_began   = false;
 Preferences s_prefs;
-
-// Callback-safe handoff. A repeated MAC already waiting is coalesced, because
-// Regulars counts at most once per local day anyway.
-struct Pending {
-    uint8_t mac[6];
-    uint8_t type;
-};
-static const uint8_t PENDING_CAP = 32;
-Pending s_pending[PENDING_CAP];
-uint8_t s_pendingN = 0;
-#if defined(ESP32) || defined(ARDUINO_ARCH_ESP32)
-portMUX_TYPE s_pendingMux = portMUX_INITIALIZER_UNLOCKED;
-inline void pendingLock()   { portENTER_CRITICAL(&s_pendingMux); }
-inline void pendingUnlock() { portEXIT_CRITICAL(&s_pendingMux); }
-#else
-// Native tests/emulator are single-threaded and deliberately do not carry
-// FreeRTOS. Device builds take the real ESP32 critical section above.
-inline void pendingLock()   {}
-inline void pendingUnlock() {}
-#endif
-
 const char* NS  = "regulars";
 const char* KEY = "tab";
 
 int find(const uint8_t* mac) {
     for (uint8_t i = 0; i < CAP; i++)
         if (s_t[i].lastDay && memcmp(s_t[i].mac, mac, 6) == 0) return i;
-    // Regulars learned before BLE MAC normalization were persisted in native
-    // NimBLE byte order. Find either form; noteOnDay() rewrites a legacy match
-    // into canonical order without changing the assigned neighbour name.
+    // Kept backwards before v1.25.0 when it was a Bluetooth address (issue
+    // #22); noteOnDay() turns a match found this way round the right way.
     for (uint8_t i = 0; i < CAP; i++) {
         if (!s_t[i].lastDay) continue;
         bool same = true;
@@ -115,6 +93,7 @@ void noteOnDay(const uint8_t* mac, DetectionType type, uint32_t day) {
         s_t[i].type    = (uint8_t)type;
         s_t[i].nameIdx = pickName(mac);
     } else if (memcmp(s_t[i].mac, mac, 6) != 0) {
+        // Found the old way round: keep the name, store the address forwards.
         memcpy(s_t[i].mac, mac, 6);
         s_dirty = true;
         s_changed = millis();
@@ -128,38 +107,11 @@ void noteOnDay(const uint8_t* mac, DetectionType type, uint32_t day) {
 }
 
 void note(const uint8_t* mac, DetectionType type) {
-    if (!mac) return;
-    pendingLock();
-    for (uint8_t i = 0; i < s_pendingN; i++) {
-        if (s_pending[i].type == (uint8_t)type &&
-            memcmp(s_pending[i].mac, mac, 6) == 0) {
-            pendingUnlock();
-            return;
-        }
-    }
-    if (s_pendingN < PENDING_CAP) {
-        memcpy(s_pending[s_pendingN].mac, mac, 6);
-        s_pending[s_pendingN].type = (uint8_t)type;
-        s_pendingN++;
-    }
-    pendingUnlock();
+    if (!Clock::trusted()) return;
+    noteOnDay(mac, type, Clock::localDay());
 }
 
 void tick(uint32_t now) {
-    Pending take[PENDING_CAP];
-    uint8_t n = 0;
-    pendingLock();
-    n = s_pendingN;
-    if (n) memcpy(take, s_pending, (size_t)n * sizeof(Pending));
-    s_pendingN = 0;
-    pendingUnlock();
-
-    if (Clock::trusted()) {
-        const uint32_t day = Clock::localDay();
-        for (uint8_t i = 0; i < n; i++)
-            noteOnDay(take[i].mac, (DetectionType)take[i].type, day);
-    }
-
     if (!s_began || !s_dirty || now - s_changed < 10000u) return;
     s_dirty = false;
     s_prefs.putBytes(KEY, s_t, sizeof s_t);
