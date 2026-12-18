@@ -1,18 +1,18 @@
 {
-  "name": "SquachWatch-CYD (Freenove ESP32-S3 2.8\")",
+  "name": "SquachWatch-CYD (3.2\" CYD, ST7798)",
   "version": "0.0.0",
   "funding_url": "https://talkingsasquach.com",
   "new_install_prompt_erase": true,
   "builds": [
     {
-      "chipFamily": "ESP32-S3",
+      "chipFamily": "ESP32",
       "parts": [
         {
-          "path": "esp32s3-bootloader.bin",
-          "offset": 0
+          "path": "esp32-bootloader.bin",
+          "offset": 4096
         },
         {
-          "path": "twatch-s3-partitions.bin",
+          "path": "esp32-partitions.bin",
           "offset": 32768
         },
         {
@@ -20,7 +20,7 @@
           "offset": 57344
         },
         {
-          "path": "freenove-s3-firmware.bin",
+          "path": "cyd32-st7798-firmware.bin",
           "offset": 65536
         }
       ]

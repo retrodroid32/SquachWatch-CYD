@@ -708,6 +708,11 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         t.setCursor((w - sw) / 2, bodyTop + bodyH / 3 + 35);
         t.print(sub);
 
+        // Own the whole strip below the list, not just the buttons (fork fix,
+        // v1.22.1): MORE INFO and the confirm panel draw their buttons here,
+        // and on a full-frame display nothing else repaints it, so closing
+        // them left their BACK and GOT IT beside the list's own buttons.
+        t.fillRect(0, bodyBottom, w, h - bodyBottom, Theme::BG);
         Theme::drawButtonBar(t, ButtonId::LOG, footer);
         if (infoPending)        Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
         else if (confirmPending) drawConfirmPanel(t, w, h, confirmLabel, confirmWatched, confirmHunted, confirmIgnored);
@@ -789,6 +794,11 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
             t.print(status);
         }
         Theme::drawScrollbar(t, w - 4, bodyTop, bodyH, count, max, g_scroll);
+        // Own the whole strip below the list, not just the buttons (fork fix,
+        // v1.22.1): MORE INFO and the confirm panel draw their buttons here,
+        // and on a full-frame display nothing else repaints it, so closing
+        // them left their BACK and GOT IT beside the list's own buttons.
+        t.fillRect(0, bodyBottom, w, h - bodyBottom, Theme::BG);
         Theme::drawButtonBar(t, ButtonId::LOG, footer);
         if (infoPending) Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
         return;

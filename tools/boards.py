@@ -209,7 +209,7 @@ def cmd_chips():
 # committed: a QR encoder on the board would cost the classic CYDs flash they
 # do not have, and each build compiles in only its own ~140-byte code.
 QR_FILE = os.path.join(ROOT, "include", "board_qr.h")
-QR_BASE = "https://squachwatch.com/?board="
+QR_BASE = "https://retrodroid32.github.io/SquachWatch-CYD/?board="   # fork: its own flasher
 
 
 def qr_name(env):

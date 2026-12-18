@@ -1,18 +1,18 @@
 {
-  "name": "SquachWatch-CYD (2.8\" CYD, ILI9341)",
+  "name": "SquachWatch-CYD (Freenove ESP32-S3 3.5\", 40 MHz screen)",
   "version": "0.0.0",
   "funding_url": "https://talkingsasquach.com",
   "new_install_prompt_erase": true,
   "builds": [
     {
-      "chipFamily": "ESP32",
+      "chipFamily": "ESP32-S3",
       "parts": [
         {
-          "path": "esp32-bootloader.bin",
-          "offset": 4096
+          "path": "esp32s3-bootloader.bin",
+          "offset": 0
         },
         {
-          "path": "cyd-ili9341-next-partitions.bin",
+          "path": "twatch-s3-partitions.bin",
           "offset": 32768
         },
         {
@@ -20,12 +20,8 @@
           "offset": 57344
         },
         {
-          "path": "cyd-ili9341-next-updater.bin",
+          "path": "freenove-s3-35-40-firmware.bin",
           "offset": 65536
-        },
-        {
-          "path": "cyd-ili9341-next-firmware.bin",
-          "offset": 1114112
         }
       ]
     }
