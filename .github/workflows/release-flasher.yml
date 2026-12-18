@@ -798,21 +798,16 @@ jobs:
           } > _site/versions.json
           cat _site/versions.json
 
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+      # Fork: this repo's github-pages environment deploys only from master,
+      # so a tag run cannot deploy Pages itself (v1.23.0's deploy job was
+      # refused: "Tag v1.23.0 is not allowed to deploy to github-pages").
+      # Like the lab job, it hands the site to master's publish-pages.yml as
+      # `pages-site`; that workflow deploys it once this run succeeds.
+      - name: Hand the site to publish-pages.yml
+        if: ${{ inputs.dry_run != true }}
+        uses: actions/upload-artifact@v4
         with:
+          name: pages-site
           path: _site
-
-  # Its own job so a dry run (and a branch, which the github-pages environment
-  # refuses) can do everything up to here.
-  deploy:
-    needs: [preflight, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' && inputs.dry_run != true }}
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          include-hidden-files: true
+          retention-days: 7
