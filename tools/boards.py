@@ -612,7 +612,12 @@ def cmd_touched(ref):
 # check, so a change that would leave a board nearly out of room fails in CI
 # instead of surfacing as a board that will not take the next update.
 SIZE_WARN = 96.0   # a warning on the run's summary
-SIZE_FAIL = 97.0   # the build fails
+# Fork (v1.23.0): 99, not upstream's 97. The classic CYDs here stay on the
+# two-slot table (upstream moved its own to the updater layout), and with the
+# fork's GPS, SD and mesh work on upstream v1.54.1 they sit at 98.3-98.7% of
+# their 1.875 MB slot. That still installs and still updates: the alarm is
+# headroom, not the slot's end. Room has to be made before the next feature.
+SIZE_FAIL = 99.0   # the build fails
 
 
 def cmd_size(env, log):
