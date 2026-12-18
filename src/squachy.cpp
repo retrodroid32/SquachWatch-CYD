@@ -1165,6 +1165,7 @@ enum class OutfitId : uint8_t {
     STRIPES,
     MOTH_HOOD,
     RED_WINGS,
+    BLACK_HOODIE,   // fork: from SquachEmit (retrodroid32), worn from the start
     COUNT
 };
 
@@ -1220,6 +1221,9 @@ static const OutfitDef OUTFITS[] = {
     { "STRIPES",        OUTFIT_BY_EVENT },
     { "MOTH HOOD",      OUTFIT_BY_EVENT },
     { "RED WINGS",      OUTFIT_BY_EVENT },
+    // Fork: the BLACK HOODIE from retrodroid32's SquachEmit (its R14.20-22
+    // art, redrawn on this body). Open from the start, like UNICORN.
+    { "BLACK HOODIE",   0 },
 };
 static const uint8_t OUTFITS_N = sizeof(OUTFITS) / sizeof(OUTFITS[0]);
 static_assert(OUTFITS_N == (uint8_t)OutfitId::COUNT, "OUTFITS must match OutfitId");
@@ -2786,7 +2790,17 @@ const char* takeDayLine() {
 }
 
 
-void announce(const char* text) { if (text && text[0]) say(text, 6000); }
+// Copied, not pointed at: the bubble keeps the pointer for six seconds, and
+// main.cpp's first-catch line (s_firstLine) is cleared the moment after it
+// is announced -- so the bubble came up empty, a pink box with nothing in it
+// (a thin sliver on the 2.8", a tall narrow one on the 3.5"). Fork fix.
+void announce(const char* text) {
+    if (!text || !text[0]) return;
+    static char s_announced[96];
+    strncpy(s_announced, text, sizeof s_announced - 1);
+    s_announced[sizeof s_announced - 1] = 0;
+    say(s_announced, 6000);
+}
 
 void unlockPet() {
     ensurePrefsLoaded();
@@ -6391,6 +6405,15 @@ static void auraFront(TFT_eSPI& t, int cx2, int hy, int ground, uint32_t now, Mo
 // own: this is our Squachy, not a visitor: the cuff's ring is where the
 // chain goes, and only ours wears the chain.
 static void ankleCuff(TFT_eSPI& t, float scale, bool own);
+// BLACK HOODIE's cloth (fork, from SquachEmit). Not true black: on the 8-bit
+// panels everything that dark collapses to one black and the hood, pocket
+// and strings vanish, so a charcoal navy with a lighter trim.
+static const uint16_t HD_INK    = 0x0863;   // (10, 12, 24)  outline
+static const uint16_t HD_FABRIC = 0x296B;   // (43, 46, 88)
+static const uint16_t HD_SHADE  = 0x10C8;   // (23, 26, 68)
+static const uint16_t HD_TRIM   = 0x5B12;   // (93, 97, 144)
+static const uint16_t HD_PALE   = 0xBF3D;   // (188, 228, 232) drawstrings
+
 static void prisonStripes(TFT_eSPI& t, int cx2, int hy, float scale, uint16_t furMain, uint16_t furLight, bool own) {
     auto S = [scale](int v) { return (int)(v * scale); };
     // From the shoulders down -- or from his hands, when they are up in the
@@ -7111,7 +7134,27 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     // The torso is also the largest flat area he has, and until now only three
     // outfits used it at all, which is most of why the hat-only ones read as
     // nothing from across a room.
-    if (outfitNow == OutfitId::SPACE) {
+    if (outfitNow == OutfitId::BLACK_HOODIE) {
+        // Pullover: outlined body, dark side seams, a kangaroo pocket, two
+        // drawstrings and a ribbed hem -- all inside the torso's own bounds.
+        const int th = torsoHalf();
+        const int top = hy + S(23);
+        const int one = S(1) > 0 ? S(1) : 1;
+        t.fillRoundRect(cx2 - S(th) - 1, top - 1, S(2 * th) + 2, S(18) + 2, S(5), HD_INK);
+        t.fillRoundRect(cx2 - S(th), top, S(2 * th), S(18), S(5), HD_FABRIC);
+        t.fillRect(cx2 - S(th) + S(1), hy + S(31), S(2), S(7), HD_SHADE);
+        t.fillRect(cx2 + S(th) - S(3), hy + S(31), S(2), S(7), HD_SHADE);
+        t.fillRoundRect(cx2 - S(10), hy + S(32), S(20), S(7), S(2), HD_INK);
+        t.fillRoundRect(cx2 - S(9), hy + S(33), S(18), S(5), S(2), HD_SHADE);
+        t.drawFastHLine(cx2 - S(6), hy + S(34), S(12), HD_TRIM);
+        t.drawLine(cx2 - S(8), hy + S(35), cx2 - S(10), hy + S(37), HD_TRIM);
+        t.drawLine(cx2 + S(8), hy + S(35), cx2 + S(10), hy + S(37), HD_TRIM);
+        t.drawFastHLine(cx2 - S(th) + S(3), hy + S(39), S(2 * th) - S(6), HD_TRIM);
+        t.drawFastVLine(cx2 - S(3), hy + S(25), S(7), HD_PALE);
+        t.drawFastVLine(cx2 + S(3), hy + S(25), S(8), HD_PALE);
+        t.fillCircle(cx2 - S(3), hy + S(32), one, HD_TRIM);
+        t.fillCircle(cx2 + S(3), hy + S(33), one, HD_TRIM);
+    } else if (outfitNow == OutfitId::SPACE) {
         t.fillRoundRect(cx2 - S(torsoHalf()), hy + S(23), S(2 * torsoHalf()), S(18), S(5), (uint16_t)0xE71D);
         t.fillRect(cx2 - S(torsoHalf()), hy + S(30), S(2 * torsoHalf()), S(2), (uint16_t)0x6BB0);
         t.fillRoundRect(cx2 - S(5), hy + S(33), S(10), S(6), 2, (uint16_t)0x2967);
@@ -7209,7 +7252,8 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         keyW(x0, y0, x1, y1, ww);
         // YZZERD's fur goes back to his own at the neck, but a few poses draw
         // an arm after the head, over his face. Those are still sleeves.
-        wideLine(t, x0, y0, x1, y1, ww, outfitNow == OutfitId::YZZERD ? YZ_SLEEVE : furLight);
+        wideLine(t, x0, y0, x1, y1, ww, outfitNow == OutfitId::YZZERD ? YZ_SLEEVE
+                                       : outfitNow == OutfitId::BLACK_HOODIE ? HD_FABRIC : furLight);
     };
 
     // The resting pose's equivalent: the hanging roundrects are drawn
@@ -7224,6 +7268,12 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     // Seeded, so a branch that leaves one arm hanging (WAVE, and the
     // pointing SHOCKED poses) still reports that arm correctly.
     restArms(0, 0);
+
+    // BLACK HOODIE: the arms below are its sleeves. The longhand branches
+    // paint in furLight, so it is the cloth until the cuffs go on after
+    // them, and his own fur again for the hands and everything after.
+    const uint16_t handFur = furLight;
+    if (outfitNow == OutfitId::BLACK_HOODIE) furLight = HD_FABRIC;
 
     // Arms — long, ape-like, hanging past the waist. Depend on mood; a
     // SHOCKED reaction further varies pose by what triggered it. Static
@@ -7494,6 +7544,28 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         t.fillRoundRect(cx2 - S(18), hy + S(22) + armSwingL, S(8), S(22), S(3), furLight);
         keyRR(cx2 + S(10), hy + S(22) + armSwingR, S(8), S(22), S(3));
         t.fillRoundRect(cx2 + S(10), hy + S(22) + armSwingR, S(8), S(22), S(3), furLight);
+    }
+
+    if (outfitNow == OutfitId::BLACK_HOODIE) {
+        furLight = handFur;
+        // A dark cuff and a fur hand at the end of each sleeve, along the
+        // line the arm was actually drawn on (s_arm*), so posed arms get
+        // them too.
+        auto cuffHand = [&](int x0, int y0, int x1, int y1) {
+            const int cx = x0 + 80 * (x1 - x0) / 100, cy = y0 + 80 * (y1 - y0) / 100;
+            const int ex = x0 + 92 * (x1 - x0) / 100, ey = y0 + 92 * (y1 - y0) / 100;
+            wideLine(t, cx, cy, ex, ey, S(8), HD_SHADE);
+            wideLine(t, ex, ey, x1, y1, S(7), handFur);
+            t.fillCircle(x1, y1, S(3) > 1 ? S(3) : 1, handFur);
+        };
+        cuffHand(s_armL0x, s_armL0y, s_armL1x, s_armL1y);
+        cuffHand(s_armR0x, s_armR0y, s_armR1x, s_armR1y);
+        // The hood, behind his head and following its bob (the same anchor
+        // as the head, hh below), never across his face.
+        const int hhLive = hy + s_headDrop + actHead;
+        t.fillRoundRect(cx2 - S(19), hhLive - S(2), S(38), S(29), S(9), HD_INK);
+        t.fillRoundRect(cx2 - S(18), hhLive - S(1), S(36), S(27), S(8), HD_FABRIC);
+        t.drawRoundRect(cx2 - S(17), hhLive, S(34), S(25), S(8), HD_TRIM);
     }
 
     // ---- PARKA's hood shell ----------------------------------------------
