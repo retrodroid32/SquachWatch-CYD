@@ -119,6 +119,13 @@ jobs:
           mkdir -p _site
           gh run download "$SOURCE_RUN_ID" \
             -R "$GITHUB_REPOSITORY" -n pages-site -D _site
+          # A release site (v1.23.0 on) has no boards.json of its own: the
+          # release workflow is upstream's. The lab job's mirror_pages.py reads
+          # the live one to find the released manifests and signatures, so
+          # write it from the manifests the site actually carries.
+          if [[ ! -s _site/boards.json ]]; then
+            python3 tools/site_boards_json.py _site
+          fi
           test -s _site/index.html
           test -s _site/boards.json
           test -s _site/versions.json
