@@ -8,7 +8,8 @@ this. It only ever ADDS files whose names start with "lab-" or
 Every released file and the public picker stay exactly as they were live.
 
 With --page, the fork's own flasher page (web-flasher/index.html) replaces
-the live one, its board list pointed at this build's lab manifests.
+the live one. Its board list stays on the released manifests (the plain URL
+installs the public release); ?lab=1 swaps each for this build's lab one.
 
 Each lab board carries its own bootloader, partition table and otadata
 under lab- names, so a lab install never borrows a released board's files.
@@ -47,16 +48,22 @@ PAGE_MAP = {
 
 
 def install_page(site: Path, page: Path, ids: list[str]) -> None:
+    """The fork's page, still listing the RELEASED manifests: the plain URL
+    installs the public release. Its labMap block gets release -> lab, which
+    the page applies only on ?lab=1."""
     html = page.read_text(encoding="utf-8")
+    lab_map = {}
     for rel, lab_id in PAGE_MAP.items():
         if lab_id not in ids:
             raise SystemExit(f"the page lists {rel} but this build made no {lab_id}")
-        html = html.replace("'./" + rel + "'", "'./manifest-lab-" + lab_id + ".json'")
-        html = html.replace('"./' + rel + '"', '"./manifest-lab-' + lab_id + '.json"')
-    import re
-    left = sorted(set(re.findall(r"\./manifest-(?!lab-)[a-z0-9-]+\.json", html)))
-    if left:
-        raise SystemExit(f"the page still points at released manifests: {left}")
+        if not (site / rel).is_file():
+            raise SystemExit(f"the live site has no {rel}: the plain page would list a board it cannot install")
+        lab_map["./" + rel] = "./manifest-lab-" + lab_id + ".json"
+    empty = '<script type="application/json" id="labMap">{}</script>'
+    if html.count(empty) != 1:
+        raise SystemExit("the page has no empty labMap block; refusing to publish it")
+    html = html.replace(empty, '<script type="application/json" id="labMap">'
+                        + json.dumps(lab_map) + "</script>")
     (site / "index.html").write_text(html, encoding="utf-8")
 
 

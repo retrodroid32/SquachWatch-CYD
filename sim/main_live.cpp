@@ -43,6 +43,7 @@
 #include "sim_touch.h"
 #include "sim_detections.h"
 #include "meshsim.h"
+#include "december.h"
 
 // Defined by the firmware's main.cpp, which this target compiles.
 void setup();
@@ -177,6 +178,9 @@ int main() {
     SimClock::virtualTime = true;
     // SQUACHSIM_ROTATE=1: rotation really turns the screen (see the shim).
     TFT_eSPI::rotates = getenv("SQUACHSIM_ROTATE") != nullptr;
+    // SQUACHSIM_XMAS=2 keeps the December look off (1 forces it on), so a
+    // README clip rendered in December does not put a Santa hat on him.
+    if (const char* xm = getenv("SQUACHSIM_XMAS")) December::setForce((uint8_t)atoi(xm));
     setup();
     // SQUACHSIM_BATT=<pct>: a battery for the lava lamp, as main_sim does.
     if (getenv("SQUACHSIM_BATT")) uiClearSetBatterySource([](uint8_t& pct, bool& chg) {
