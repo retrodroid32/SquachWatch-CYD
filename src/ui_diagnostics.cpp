@@ -37,8 +37,29 @@ bool uiDiagnosticsHitBack(int x, int y, int screenW, int screenH) {
 // A compact screen (240x135) shows the report a page at a time: lines are
 // laid out as usual, shifted up by the page, and the ones outside the body
 // are not drawn. A tap on the body turns the page.
+//
+// Fork (2026-12-18): every screen pages once the report is taller than the
+// body -- the SD, settings-storage and wardrive lines ran the 320x240 boards
+// under the BACK button and off the bottom. Off a compact screen a tap on
+// the body stays the touch test, so there the page turns on a [ MORE ]
+// button left of BACK instead.
 static int s_page = 0, s_pages = 1, s_clipTop = 0, s_clipBottom = 32767, s_off = 0;
 void uiDiagnosticsNextPage() { s_page = (s_page + 1) % (s_pages > 0 ? s_pages : 1); }
+
+static void moreButtonRect(int screenW, int screenH, int& x, int& y, int& w, int& h) {
+    int bx, by, bw, bh;
+    backButtonRect(screenW, screenH, bx, by, bw, bh);
+    w = 84; h = bh; y = by;
+    x = bx - 8 - w;
+    if (x < 2) x = 2;
+}
+
+bool uiDiagnosticsHitMore(int x, int y, int screenW, int screenH) {
+    if (s_pages < 2) return false;
+    int bx, by, bw, bh;
+    moreButtonRect(screenW, screenH, bx, by, bw, bh);
+    return x >= bx && x <= bx + bw && y >= by && y <= by + bh;
+}
 
 static int drawLine(TFT_eSPI& t, int y, uint16_t labelColor, const char* label, const char* fmt, ...) {
     const int fh = t.fontHeight();
@@ -74,7 +95,7 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
     t.setTextSize(1);
     t.setTextWrap(false);
     int y = bodyTop + 2;
-    const bool paged = Theme::compact();
+    const bool paged = true;   // see s_page above
     const int pageH = (bodyBottom - bodyTop - 2) / (t.fontHeight() + 2) * (t.fontHeight() + 2);
     s_clipTop = paged ? bodyTop : 0;
     s_clipBottom = paged ? bodyBottom : 32767;
@@ -317,11 +338,18 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
         s_pages = (y - bodyTop - 2 + pageH - 1) / pageH;
         if (s_pages < 1) s_pages = 1;
         if (s_page >= s_pages) s_page = 0;
-        char pg[12];
-        snprintf(pg, sizeof pg, "%d/%d", s_page + 1, s_pages);
-        t.setTextColor(Theme::W95_SHADOW, Theme::BG);
-        t.setCursor(6, bar.y + (bar.h - t.fontHeight()) / 2);
-        t.print(pg);
+        char pg[16];
+        if (Theme::compact()) {
+            snprintf(pg, sizeof pg, "%d/%d", s_page + 1, s_pages);
+            t.setTextColor(Theme::W95_SHADOW, Theme::BG);
+            t.setCursor(6, bar.y + (bar.h - t.fontHeight()) / 2);
+            t.print(pg);
+        } else if (s_pages > 1) {
+            snprintf(pg, sizeof pg, "[ %d/%d > ]", s_page + 1, s_pages);
+            int mx, my, mw, mh;
+            moreButtonRect(w, h, mx, my, mw, mh);
+            Theme::drawButton(t, mx, my, mw, mh, pg, false);
+        }
     }
     s_clipTop = 0; s_clipBottom = 32767; s_off = 0;
     int bx, by, bw, bh;
