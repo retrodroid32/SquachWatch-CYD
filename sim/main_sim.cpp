@@ -949,6 +949,7 @@ int main(int argc, char** argv) {
             info.largestBlock = 110000;
             info.resetReason = "POWERON_RESET";
             info.boardName = "cyd";
+            info.sdDetail = "SD DEFERRED - LOW RAM 19K/17K";   // the longest SD line
             info.usingCapTouch = false;
             if (gps) {
                 const Gnss::Fix& f = Gnss::fix();
@@ -963,6 +964,11 @@ int main(int argc, char** argv) {
                 info.wdOn = true; info.wdState = 4;   // LOGGING
                 info.wdWritten = 42; info.wdSkipped = 310; info.wdDropped = 0;
                 info.wdFile = "/wigle-20261006-1200.csv";
+            }
+            {
+                static int turned = 0;
+                const char* dp = getenv("SQUACHSIM_DIAGPAGE");
+                if (dp && t > 0 && turned < atoi(dp)) { uiDiagnosticsNextPage(); turned++; }
             }
             uiDiagnosticsTick(frame, t, engine, info);
         }
@@ -1125,7 +1131,11 @@ int main(int argc, char** argv) {
         for (int8_t r : R) engine.checkWatchBle(tile, r);
         uiWatchAlertInit(frame);
     }
-    else if (screen == "diagnostics") uiDiagnosticsInit(frame);
+    else if (screen == "diagnostics") {
+        uiDiagnosticsInit(frame);
+        // SQUACHSIM_DIAGPAGE=N: the report's page N+1 (the first frame lays
+        // out the page count, so the turn is taken on every frame after it).
+    }
     else if (screen == "colorcheck") uiColorCheckInit(frame);
     else if (screen == "icons")      {}
     else if (screen == "boot")       uiBootInit(frame);

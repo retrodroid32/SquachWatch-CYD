@@ -14463,7 +14463,8 @@ void loop() {
                 uiDiagnosticsHitBack(tp.x, tp.y, tft.width(), tft.height())) {
                 lastTouch = now;
                 enterSettings();
-            } else if (touchJustDown && Theme::compact()) {
+            } else if (touchJustDown && (Theme::compact() ||
+                       uiDiagnosticsHitMore(tp.x, tp.y, tft.width(), tft.height()))) {
                 lastTouch = now;
                 uiDiagnosticsNextPage();
             }

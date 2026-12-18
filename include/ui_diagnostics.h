@@ -132,3 +132,6 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
 // The next page of the report, on a screen too short for all of it.
 void uiDiagnosticsNextPage();
 bool uiDiagnosticsHitBack(int x, int y, int screenW, int screenH);
+// The [ n/N > ] page button left of BACK (fork), when the report is more
+// than one page.
+bool uiDiagnosticsHitMore(int x, int y, int screenW, int screenH);
