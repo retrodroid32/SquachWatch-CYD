@@ -890,8 +890,9 @@ blue-to-gold flame behind him, and the AURA row appears.
 
 ## Every outfit
 
-Squachy has twenty-one costumes, picked in **Settings → APPEARANCE → OUTFIT**.
-TANOOKI and UNICORN are his from the start. Seven are earned by lifetime
+Squachy has twenty-two costumes, picked in **Settings → APPEARANCE → OUTFIT**.
+TANOOKI, UNICORN and, on this fork, the **BLACK HOODIE** (from
+[SquachEmit](https://github.com/retrodroid32/SquachEmit)) are his from the start. Seven are earned by lifetime
 catches: TINFOIL at 5, SHADOW at 15, PLUMBER BRO at 25, TALL BRO at 40, SPACE
 at 60, BLUE BLUR at 100 and CAPTAIN at 150. The other twelve are hidden behind
 things nobody tells you about, most of them on the background they belong
@@ -900,7 +901,7 @@ in the animation at the top of this page.
 
 <p align="center">
   <img src="docs/outfits.png" width="880"
-       alt="All twenty-one of Squachy's outfits, rendered by the firmware">
+       alt="All twenty-two of Squachy's outfits, rendered by the firmware">
 </p>
 
 No fabricated marketing shots, which was the promise here before there was
