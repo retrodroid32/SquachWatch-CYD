@@ -8318,7 +8318,10 @@ void setup() {
 // and prints the microseconds per call. The frame it scribbles on is
 // repainted on the very next pass, so nothing is visible.
 volatile bool g_benchPrimNow = false;
-#if defined(ARDUINO_ARCH_ESP32)   // the board only: the emulator's sprite has none of this
+// Fork: not on the old two-slot classic build (SQW_STEPPING_STONE), whose
+// slot is full -- the 3.2" CYD reached 99.2% on v1.55.1 -- and which nobody
+// benches drawing primitives on. PRIM there says so instead.
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SQW_STEPPING_STONE)
 template <typename F>
 static void primTime(const char* name, uint32_t n, F body) {
     const uint32_t t0 = micros();
@@ -10067,8 +10070,10 @@ void loop() {
 #endif
     // The bingo card: marks the radio task handed over, the week turning
     // over, and the one flash write that follows a batch of marks.
-#if defined(ARDUINO_ARCH_ESP32)
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SQW_STEPPING_STONE)
     if (g_benchPrimNow) { g_benchPrimNow = false; runPrimBench(); }
+#elif defined(ARDUINO_ARCH_ESP32)
+    if (g_benchPrimNow) { g_benchPrimNow = false; Serial.println("[prim] not in this build"); }
 #endif
     Bingo::tick(now);
     Dex::tick(now);
