@@ -7,10 +7,22 @@
     {
       "chipFamily": "ESP32",
       "parts": [
-        { "path": "esp32-bootloader.bin", "offset": 4096 },
-        { "path": "esp32-partitions.bin", "offset": 32768 },
-        { "path": "esp32-otadata.bin", "offset": 57344 },
-        { "path": "cyd32-st7798-firmware.bin", "offset": 65536 }
+        {
+          "path": "esp32-bootloader.bin",
+          "offset": 4096
+        },
+        {
+          "path": "esp32-partitions.bin",
+          "offset": 32768
+        },
+        {
+          "path": "esp32-otadata.bin",
+          "offset": 57344
+        },
+        {
+          "path": "cyd32-st7798-firmware.bin",
+          "offset": 65536
+        }
       ]
     }
   ]

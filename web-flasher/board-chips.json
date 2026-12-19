@@ -1,0 +1,30 @@
+{
+ "cyd": {
+  "chip": "esp32",
+  "flash": "4MB"
+ },
+ "cyd-ili9341": {
+  "chip": "esp32",
+  "flash": "4MB"
+ },
+ "cyd32-st7798": {
+  "chip": "esp32",
+  "flash": "4MB"
+ },
+ "freenove-s3-35": {
+  "chip": "esp32s3",
+  "flash": "16MB"
+ },
+ "freenove-s3-35-40": {
+  "chip": "esp32s3",
+  "flash": "16MB"
+ },
+ "freenove-s3-40mhz": {
+  "chip": "esp32s3",
+  "flash": "16MB"
+ },
+ "tdeck-plus": {
+  "chip": "esp32s3",
+  "flash": "16MB"
+ }
+}

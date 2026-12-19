@@ -111,38 +111,26 @@ const Entry ENTRY[ENTRIES] = {
       "Conferences. The back of a hoodie. Two tables over.",
       "A radio-attack tool is in the room. Act natural. I am a lamp.",
       "A pocket toy for attacking radios. It announces itself." },
-    { DetectionType::LISTENER, Rarity::COMMON, "LIST", "SPEAKER", "BOTH",
-      "A smart-speaker family: Sonos or HomePod, or a Google speaker during setup. Some models have no microphone. The listener category ships off until you enable it.",
-      "Homes, hotels and rentals. A desk or a shelf.",
-      "Someone said smart speaker. I heard everything. Allegedly.",
-      "Speaker brand radio. A microphone is possible, not certain." },
+    { DetectionType::LORAWAN, Rarity::UNCOMMON, "LWAN", "NETWORK", "LORA",
+      "A long-range radio network for things that report home twice an hour on one battery: meters, bins, parking bays. The card is whoever runs it, read off the front of every address.",
+      "Meter cupboards. Under streets. A mast you never noticed.",
+      "A network for water meters. They never write to me. I checked.",
+      "Quiet, slow and everywhere. Named for whoever runs it." },
+    { DetectionType::LISTENER, Rarity::UNCOMMON, "MIC", "LISTENER", "WIFI",
+      "A smart speaker: microphones that wait all day for their name. Sonos and HomePod can be told apart. An Echo or a Nest only while it is being set up.",
+      "Hotel rooms. Rentals. Every other kitchen counter.",
+      "It hears everything. I only hear radios. We are not the same.",
+      "A speaker on a shelf. It waits for its own name." },
 };
 
 Record   s_rec[ENTRIES];
+// fork_layout.cpp moves fork boards' records by this size and layout.
+static_assert(sizeof(Record) == 12 && offsetof(Record, bestRssi) == 8, "Dex::Record layout changed");
 bool     s_newBest[ENTRIES];
 bool     s_dirty   = false;
 uint32_t s_changed = 0;
 bool     s_began   = false;
 Preferences s_prefs;
-
-// Radio/Wi-Fi callbacks hand sightings to loop() without touching the DEX
-// table, the clock, or Preferences. Counts preserve repeated sightings; the
-// strongest RSSI seen before the next loop pass is enough for "closest".
-struct Pending {
-    uint16_t count;
-    int8_t bestRssi;
-};
-Pending s_pending[ENTRIES];
-#if defined(ESP32) || defined(ARDUINO_ARCH_ESP32)
-portMUX_TYPE s_pendingMux = portMUX_INITIALIZER_UNLOCKED;
-inline void pendingLock()   { portENTER_CRITICAL(&s_pendingMux); }
-inline void pendingUnlock() { portEXIT_CRITICAL(&s_pendingMux); }
-#else
-// Native tests/emulator are single-threaded and deliberately do not carry
-// FreeRTOS. Device builds take the real ESP32 critical section above.
-inline void pendingLock()   {}
-inline void pendingUnlock() {}
-#endif
 
 const char* NS  = "dex";
 const char* KEY = "rec";
@@ -156,11 +144,8 @@ const Entry& entry(DetectionType t) {
 
 }  // namespace
 
-DetectionType typeAt(uint8_t i) { return (DetectionType)(i + 1); }
-uint8_t indexOf(DetectionType t) {
-    const uint8_t v = (uint8_t)t;
-    return (v >= 1 && v < (uint8_t)DetectionType::COUNT) ? (uint8_t)(v - 1) : ENTRIES;
-}
+DetectionType typeAt(uint8_t i) { return catalogueAt(i); }
+uint8_t indexOf(DetectionType t) { return catalogueIndex(t); }
 
 Rarity rarity(DetectionType t)       { return entry(t).rarity; }
 const char* rarityName(Rarity r) {
@@ -181,12 +166,7 @@ const char* hint(DetectionType t)      { return entry(t).hint; }
 const char* radio(DetectionType t)     { return entry(t).radio; }
 
 void begin() {
-    for (uint8_t i = 0; i < ENTRIES; i++) {
-        emptyRecord(s_rec[i]);
-        s_newBest[i] = false;
-        s_pending[i].count = 0;
-        s_pending[i].bestRssi = -128;
-    }
+    for (uint8_t i = 0; i < ENTRIES; i++) { emptyRecord(s_rec[i]); s_newBest[i] = false; }
     s_prefs.begin(NS, false);
     // A short read means the type list has grown since it was written; take
     // what is there and leave the rest empty.
@@ -199,63 +179,26 @@ void begin() {
 void note(DetectionType t, int8_t rssi) {
     const uint8_t i = indexOf(t);
     if (i >= ENTRIES) return;
-#if defined(ESP32) || defined(ARDUINO_ARCH_ESP32)
-    pendingLock();
-    Pending& p = s_pending[i];
-    if (p.count < 0xFFFF) p.count++;
-    if (rssi > p.bestRssi) p.bestRssi = rssi;
-    pendingUnlock();
-#else
-    // Native tests/emulator have no radio task, and historical host tests
-    // intentionally inspect the record immediately after note(). Keep that
-    // single-thread behavior while the device build uses the deferred handoff.
-    Record& rec = s_rec[i];
+    Record& r = s_rec[i];
+    // Only a clock that has been set gives a date worth keeping; a sighting
+    // before that still updates the signal, which needs no clock.
     if (Clock::trusted()) {
         const uint32_t e = Clock::nowEpoch();
-        if (!rec.firstEpoch) rec.firstEpoch = e;
-        rec.lastEpoch = e;
-        if (Clock::night() && rec.night < 0xFFFF) rec.night++;
+        if (!r.firstEpoch) r.firstEpoch = e;
+        r.lastEpoch = e;
+        if (Clock::night() && r.night < 0xFFFF) r.night++;
     }
-    if (rssi > rec.bestRssi) {
-        if (rec.bestRssi > -128) s_newBest[i] = true;
-        rec.bestRssi = rssi;
+    if (rssi > r.bestRssi) {
+        if (r.bestRssi > -128) s_newBest[i] = true;   // an improvement, not a first
+        r.bestRssi = rssi;
     }
     s_dirty = true;
     s_changed = millis();
-#endif
 }
 
+// Ten seconds after the last change, not on every sighting: a beacon that
+// bobs in and out of range would otherwise write flash all afternoon.
 void tick(uint32_t now) {
-    Pending take[ENTRIES];
-    pendingLock();
-    memcpy(take, s_pending, sizeof take);
-    for (uint8_t i = 0; i < ENTRIES; i++) {
-        s_pending[i].count = 0;
-        s_pending[i].bestRssi = -128;
-    }
-    pendingUnlock();
-
-    for (uint8_t i = 0; i < ENTRIES; i++) {
-        if (!take[i].count) continue;
-        Record& r = s_rec[i];
-        if (Clock::trusted()) {
-            const uint32_t e = Clock::nowEpoch();
-            if (!r.firstEpoch) r.firstEpoch = e;
-            r.lastEpoch = e;
-            if (Clock::night()) {
-                const uint32_t n = (uint32_t)r.night + take[i].count;
-                r.night = (uint16_t)(n > 0xFFFF ? 0xFFFF : n);
-            }
-        }
-        if (take[i].bestRssi > r.bestRssi) {
-            if (r.bestRssi > -128) s_newBest[i] = true;
-            r.bestRssi = take[i].bestRssi;
-        }
-        s_dirty = true;
-        s_changed = now;
-    }
-
-    // Ten seconds after the last applied change, not on every sighting.
     if (!s_began || !s_dirty || now - s_changed < 10000) return;
     s_dirty = false;
     s_prefs.putBytes(KEY, s_rec, sizeof s_rec);

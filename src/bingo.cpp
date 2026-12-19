@@ -24,17 +24,7 @@ uint8_t  s_bestFil = 0;        // most squares on one card
 
 // Sightings the radio task has handed over, one bit a type. Never written to
 // flash from there -- tick() does that from loop().
-uint32_t s_pending = 0;
-#if defined(ESP32) || defined(ARDUINO_ARCH_ESP32)
-portMUX_TYPE s_pendingMux = portMUX_INITIALIZER_UNLOCKED;
-inline void pendingLock()   { portENTER_CRITICAL(&s_pendingMux); }
-inline void pendingUnlock() { portEXIT_CRITICAL(&s_pendingMux); }
-#else
-// Native tests/emulator are single-threaded and deliberately do not carry
-// FreeRTOS. Device builds take the real ESP32 critical section above.
-inline void pendingLock()   {}
-inline void pendingUnlock() {}
-#endif
+volatile uint32_t s_pending = 0;
 bool     s_dirty   = false;
 uint32_t s_saveAt  = 0;
 
@@ -68,14 +58,14 @@ void save() {
 
 uint32_t weekOfDay(uint32_t day) { return day / 7u; }
 
-// A card: sixteen of the seventeen types, so exactly one sits out. The one
-// that sits out is picked from the types this board has never seen, which is
+// A card: sixteen of the nineteen types, so three sit out. The ones that sit
+// out are picked from the types this board has never seen, which is
 // what keeps a card winnable somewhere quiet -- a card that keeps every rare
 // type is a card nobody finishes.
 void deal(const DetectionEngine* eng) {
     uint8_t pool[(uint8_t)DetectionType::COUNT];
     uint8_t n = 0;
-    for (uint8_t t = 1; t < (uint8_t)DetectionType::COUNT; t++) pool[n++] = t;
+    for (uint8_t i = 0; i < CATALOGUE_N; i++) pool[n++] = (uint8_t)catalogueAt(i);   // MY ALERTS is nobody else's card
 
     if (n > CELLS) {
         // Drop (n - CELLS) of them, preferring ones never seen here.
@@ -104,11 +94,9 @@ void deal(const DetectionEngine* eng) {
 
 // Marks that came in from the radio task, and the lines they finish.
 void applyPending() {
-    pendingLock();
     const uint32_t bits = s_pending;
-    s_pending = 0;
-    pendingUnlock();
     if (!bits) return;
+    s_pending = 0;
     const uint8_t day = Clock::trusted() ? (uint8_t)(Clock::weekday() + 1) : 1;
     for (uint8_t i = 0; i < CELLS; i++) {
         if (s_day[i] || !s_card[i]) continue;
@@ -198,10 +186,7 @@ void tick(uint32_t now) {
 
 void note(DetectionType t) {
     const uint8_t i = (uint8_t)t;
-    if (!i || i >= 32) return;
-    pendingLock();
-    s_pending |= (1u << i);
-    pendingUnlock();
+    if (i && i < 32) s_pending |= (1u << i);
 }
 
 DetectionType typeAt(uint8_t i) {

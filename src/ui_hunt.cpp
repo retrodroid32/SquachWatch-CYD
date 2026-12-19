@@ -1,61 +1,51 @@
 // SquachWatch-CYD — HUNT MODE screen implementation
 #include "ui_hunt.h"
-#include "hunt_signal.h"
-#include "hunt_history.h"
 #include "theme.h"
 #include "privacy.h"
 #include "squachy.h"
+#include "hunt_signal.h"
+#include "hunt_history.h"
 #include "ui_fit.h"
 #include <Arduino.h>
-#include <string.h>
-
-// The experimental ILI9341 80MHz variant has a particularly tight OTA
-// reserve. Disable only transition SERIAL traces for that variant; this
-// never gates sampling, HUNT state, live RSSI, graph, or on-screen status.
-#ifndef SQW_HUNT_RSSI_DEBUG
-// The classic 2.8 CYD variants have less than 1 KiB of free OTA margin.
-// This optional transition trace is not part of classification, LOG,
-// watch/hunt state, or the live on-screen RSSI readout. It can be enabled
-// in a dedicated diagnostic LAB build without risking OTA publication.
-#if defined(CYD) && !defined(CYD32)
-#define SQW_HUNT_RSSI_DEBUG 0
-#else
-#define SQW_HUNT_RSSI_DEBUG 1
-#endif
-#endif
 
 // -100..-30 dBm covers "barely there" to "right next to it" for both
 // BLE and WiFi -- same clamp range ui_watchalert.cpp's sparkline uses,
 // so a reading means the same thing on both screens.
 static const int RSSI_LO = -100, RSSI_HI = -30;
 
-// The HUNT footer uses the same *three-slot* layout and five-step button
-// font geometry as the global SCAN/LOG/DESK bar. One shared rect definition
-// drives BOTH draw and hit tests, including after screen rotation.
-enum HuntFooterSlot : uint8_t { HUNT_BACK = 0, HUNT_GRAPH = 1, HUNT_STOP = 2 };
-static __attribute__((noinline)) void huntFooterRect(HuntFooterSlot slot, int screenW, int screenH,
-                           int& x, int& y, int& w, int& h) {
+// The footer uses the global bar's three slots: BACK leaves the screen with
+// the hunt still on the list, GRAPH (fork extra) swaps the gauge for the
+// session's signal history, and STOP takes this target off the list. One
+// rect definition serves drawing and hit tests, in every rotation.
+enum HuntSlot : uint8_t { HUNT_BACK = 0, HUNT_GRAPH = 1, HUNT_STOP = 2 };
+static void slotRect(HuntSlot slot, int screenW, int screenH, int& x, int& y, int& w, int& h) {
     const Theme::ButtonBarGeom g = Theme::computeButtonBar(screenW, screenH);
-    x = g.x[slot];
-    y = g.y;
-    w = g.w[slot];
-    h = g.h;
+    x = g.x[slot]; y = g.y; w = g.w[slot]; h = g.h;
 }
-// Shared (rather than inlined three times): cuts duplicate 2.8 firmware
-// geometry code while keeping exactly the same physical hit rectangle.
-static __attribute__((noinline)) bool hitHuntFooter(HuntFooterSlot slot, int x, int y,
-                          int screenW, int screenH) {
+static void backButtonRect(int screenW, int screenH, int& x, int& y, int& w, int& h) {
+    slotRect(HUNT_BACK, screenW, screenH, x, y, w, h);
+}
+static void stopButtonRect(int screenW, int screenH, int& x, int& y, int& w, int& h) {
+    slotRect(HUNT_STOP, screenW, screenH, x, y, w, h);
+}
+
+// The session's signal history (hunt_history.h) and whether it is on show.
+static HuntHistory::Tracker s_history;
+static bool s_graphMode = false;
+bool uiHuntHitGraph(int x, int y, int screenW, int screenH) {
     int bx, by, bw, bh;
-    huntFooterRect(slot, screenW, screenH, bx, by, bw, bh);
-    return x >= bx && x < bx + bw && y >= by && y < by + bh;
+    slotRect(HUNT_GRAPH, screenW, screenH, bx, by, bw, bh);
+    return x >= bx && x <= bx + bw && y >= by && y <= by + bh;
 }
+void uiHuntToggleGraph() { s_graphMode = !s_graphMode; }
 
 // Tracks quip-worthy transitions across ticks -- see the trend block
 // in uiHuntTick(). Reset on every fresh entry to the screen so a new
 // hunt always gets its own STARTED line and a clean slate for
 // warmer/colder/hot instead of carrying over whatever the last target
 // left behind.
-static RssiTrend s_lastTrend    = RssiTrend::UNKNOWN;
+enum class TrendState : uint8_t { NONE, WARMER, COLDER, STEADY };
+static TrendState s_lastTrend    = TrendState::NONE;
 static bool       s_hotFired     = false;
 static bool       s_everHot      = false;  // gates STALLED -- no point razzing someone who already found it
 static bool       s_gotFirstSignal = false;
@@ -73,33 +63,10 @@ static const int8_t   CAUGHT_DBM  = -48;
 static const uint32_t CAUGHT_HOLD = 5000;
 static uint32_t s_caughtUntil = 0;
 static bool     s_caughtFired = false;
-static bool     s_gaugeStarted = false;
-#if SQW_HUNT_RSSI_DEBUG
-static bool s_prevSignalLive = false;  // transition-only serial diagnostic
-#endif
-
-// Alternate HUNT history view. No dynamic allocations, NVS settings or
-// radio callbacks: all observations come from the coherent snapshot below.
-static HuntHistory::Tracker s_history;
-static bool s_graphMode = false;
-
-bool uiHuntHitGraph(int x, int y, int screenW, int screenH) {
-    return hitHuntFooter(HUNT_GRAPH, x, y, screenW, screenH);
-}
-
-void uiHuntToggleGraph() { s_graphMode = !s_graphMode; }
-
-
-// HUNT list view. The stored target array keeps selection order; this index
-// array is rebuilt by RSSI every frame so the actual records never move while
-// a radio callback may be updating them.
-static uint8_t s_listOrder[DetectionEngine::HUNT_TARGET_CAP] = {0};
-static uint8_t s_listCount = 0;
-static uint8_t s_listScroll = 0;
 
 void uiHuntInit(TFT_eSPI& t) {
     t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
-    s_lastTrend       = RssiTrend::UNKNOWN;
+    s_lastTrend       = TrendState::NONE;
     s_hotFired        = false;
     s_everHot         = false;
     s_gotFirstSignal  = false;
@@ -107,23 +74,23 @@ void uiHuntInit(TFT_eSPI& t) {
     s_stalledFired    = false;
     s_caughtUntil     = 0;
     s_caughtFired     = false;
-    s_gaugeStarted    = false;
-#if SQW_HUNT_RSSI_DEBUG
-    s_prevSignalLive = false;
-#endif
     s_history.reset();
     s_graphMode       = false;
-    s_listScroll      = 0;
+    Squachy::huntReaction(Squachy::HuntMoment::STARTED);
 }
 
 bool uiHuntHitBack(int x, int y, int screenW, int screenH) {
-    return hitHuntFooter(HUNT_BACK, x, y, screenW, screenH);
+    int bx, by, bw, bh;
+    backButtonRect(screenW, screenH, bx, by, bw, bh);
+    return x >= bx && x <= bx + bw && y >= by && y <= by + bh;
 }
 
 bool uiHuntCaught() { return (int32_t)(s_caughtUntil - millis()) > 0; }
 
 bool uiHuntHitStop(int x, int y, int screenW, int screenH) {
-    return hitHuntFooter(HUNT_STOP, x, y, screenW, screenH);
+    int bx, by, bw, bh;
+    stopButtonRect(screenW, screenH, bx, by, bw, bh);
+    return x >= bx && x <= bx + bw && y >= by && y <= by + bh;
 }
 
 // Semicircle strength gauge -- sweeps left (weak) to right (strong)
@@ -161,6 +128,26 @@ static void drawGauge(TFT_eSPI& t, int cx, int cy, int r, float frac, uint16_t n
     t.drawLine(cx + 1, cy, nx + 1, ny, needleColor);
     t.fillCircle(cx, cy, 4, needleColor);
 }
+
+static void drawButtons(TFT_eSPI& t, int w, int h, bool ask) {
+    int bx, by, bw, bh;
+    backButtonRect(w, h, bx, by, bw, bh);
+    Theme::drawButton(t, bx, by, bw, bh, ask ? "[ NO ]" : "[ BACK ]", false);
+    if (!ask) {
+        slotRect(HUNT_GRAPH, w, h, bx, by, bw, bh);
+        Theme::drawButton(t, bx, by, bw, bh, s_graphMode ? "[ GAUGE ]" : "[ GRAPH ]", s_graphMode);
+    }
+    stopButtonRect(w, h, bx, by, bw, bh);
+    Theme::drawButton(t, bx, by, bw, bh, ask ? "[ YES ]" : "[ STOP ]", false);
+}
+
+// ---- HUNT TARGETS (fork extra) ------------------------------------------
+// Every HUNT target, live ones first by signal (insertion sort: eight rows at
+// most, and stable, so equal readings do not swap places), then the ones out
+// of range. A tap puts one on the gauge.
+static uint8_t s_listOrder[DetectionEngine::HUNT_TARGET_CAP] = {0};
+static uint8_t s_listCount = 0;
+static uint8_t s_listScroll = 0;
 
 static void huntListGeom(TFT_eSPI& t, int w, int h,
                          int& top, int& bottom, int& rowH, int& visible) {
@@ -224,13 +211,8 @@ static void drawHuntTrend(TFT_eSPI& t, int x, int y,
 
 static void drawHuntList(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
                          int screenW, int screenH) {
-#if defined(CYD) && !defined(CYD32)
-    const int w = t.width(), h = t.height();
-    (void)screenW; (void)screenH;
-#else
     const int w = screenW > 0 ? screenW : t.width();
     const int h = screenH > 0 ? screenH : t.height();
-#endif
 
     // This roster owns the whole screen. drawTitleBar() deliberately does not
     // erase its band because normal screens paint their background first.
@@ -269,7 +251,8 @@ static void drawHuntList(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
 
         char fitted[28];
         t.setTextSize(2);
-        UiFit::fitMid(fitted, sizeof fitted, info.label,
+        char pv[40];
+        UiFit::fitMid(fitted, sizeof fitted, Privacy::name(info.label, pv, sizeof pv),
                       UiFit::chars(w - 104, 2));
         t.setTextColor(Theme::WHITE, Theme::BG);
         t.setCursor(8, y + 1);
@@ -330,9 +313,7 @@ void uiHuntListTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     drawHuntList(t, now, eng, screenW, screenH);
 }
 
-// A second view of the SAME active HUNT target, not a replacement for
-// the live gauge. Old points remain visible as history when the radio goes
-// quiet, but a missing signal is drawn as a GAP, never an invented 0 dBm.
+// GRAPH (fork extra): the session so far, gaps where it was not heard.
 static void drawHuntHistory(TFT_eSPI& t, const HuntHistory::Tracker& hist,
                             int w, int labelY, int bodyBottom,
                             bool live, bool wifi, uint8_t channel,
@@ -401,84 +382,97 @@ static void drawHuntHistory(TFT_eSPI& t, const HuntHistory::Tracker& hist,
     } else t.print("BLE");
 }
 
-void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
-                bool advance, int screenW, int screenH) {
-    // Only CYD32 and banded renderers need the explicitly supplied
-    // logical panel coordinates. Classic CYD uses full-frame sprites and
-    // retains its smaller original coordinate path.
-#if defined(CYD) && !defined(CYD32)
-    const int w = t.width(), h = t.height();
-    (void)screenW; (void)screenH;
-#else
-    const int w = screenW > 0 ? screenW : t.width();
-    const int h = screenH > 0 ? screenH : t.height();
-#endif
-
-    if (!s_gaugeStarted) {
-        s_gaugeStarted = true;
-        Squachy::huntReaction(Squachy::HuntMoment::STARTED);
-    }
-
-    Theme::drawTitleBar(t, ">> HUNT MODE <<");
+void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool advance) {
+    int w = t.width(), h = t.height();
 
     Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
     int bodyTop = 16, bodyBottom = bar.y - 4;
+
+    // The top band from the background first, as every other screen with
+    // this bar does: Squachy's bubble reaches up over it, and the body clear
+    // below starts under it, so each bubble's edges stayed there and piled up
+    // (#77).
+    t.fillRect(0, 0, w, bodyTop, Theme::BG);
+    Theme::drawTitleBar(t, ">> HUNT MODE <<");
+
+    // A phone that went quiet and a new address of its kind that turned up
+    // (DetectionEngine::checkHuntSwap): the gauge and Squachy give way to the
+    // question, and the bar's buttons answer it -- NO where BACK is, so a
+    // BACK key is the safe answer.
+    if (eng.huntSwapOffered()) {
+        t.fillRect(0, bodyTop, w, bar.y - bodyTop, Theme::BG);
+        char pv[40], l2[48], l3[32];
+        snprintf(l2, sizeof l2, "A new %s turned up", Privacy::name(eng.huntLabel(), pv, sizeof pv));
+        snprintf(l3, sizeof l3, "at %d dBm. Follow it?", (int)eng.huntSwapRssi());
+        const char* lines[4] = { "IT WENT QUIET.", "Phones change their ID.", l2, l3 };
+        Theme::bodyFontOn(t);
+        t.setTextWrap(false);
+        const int lh = t.fontHeight() + (Theme::compact() ? 1 : 4);
+        int y = bodyTop + ((bodyBottom - bodyTop) - 4 * lh) / 2;
+        for (int i = 0; i < 4; i++, y += lh) {
+            t.setTextColor(i == 0 ? Theme::AMBER : Theme::WHITE, Theme::BG);
+            t.setCursor((w - t.textWidth(lines[i])) / 2, y);
+            t.print(lines[i]);
+        }
+        Theme::bodyFontOff(t);
+        drawButtons(t, w, h, true);
+        return;
+    }
     t.fillRect(0, bodyTop, w, bodyBottom - bodyTop, Theme::BG);
 
     // Mini Squachy cameo, same reduced-header-strip reuse ui_rawscan.cpp
     // and ui_watchalert.cpp already use -- his normal idle tick, just
     // given a small box instead of the whole screen. scanningFx ties
     // his little "ping" animation to the hunting theme.
-    const int sqH = 44;
-    Squachy::tick(t, w / 2, bodyTop, sqH, now, advance, 0.6f, true);
+    // A compact screen (240x135) puts him in a column on the left and the
+    // gauge in the rest, centred in it, instead of one above the other.
+    const bool tiny = Theme::compact();
+    const int colX = tiny ? 70 : 0, colW = w - colX;
+    const int sqH = tiny ? bodyBottom - bodyTop - 6 : 44;
+#if defined(SQW_SMALL)
+    // His bubble gets a band of its own across the top (over the title),
+    // and the name and gauge start under it: at the band's usual place it
+    // sat on both.
+    const int BAND = 27;
+    Squachy::setBubbleSinkTo(BAND);
+    Squachy::tick(t, 36, bodyTop, sqH, now, advance, 0.6f, true);
+    Squachy::setBubbleSinkTo(-1);
+#else
+    Squachy::tick(t, tiny ? 36 : w / 2, bodyTop, sqH, now, advance, 0.6f, true);
+#endif
 
-    t.setTextSize(1);
+    Theme::bodyFontOn(t);
     t.setTextWrap(false);
     t.setTextColor(Theme::CYAN, Theme::BG);
-    int labelY = bodyTop + sqH + 2;
+#if defined(SQW_SMALL)
+    int labelY = BAND + 1;
+#else
+    int labelY = tiny ? bodyTop + 2 : bodyTop + sqH + 2;
+#endif
     char pv[40];
     const char* label = Privacy::name(eng.huntLabel(), pv, sizeof pv);
     int lw = t.textWidth(label);
-    int maxLw = w - 16;
-    t.setCursor((w - (lw < maxLw ? lw : maxLw)) / 2, labelY);
+    int maxLw = colW - 16;
+    t.setCursor(colX + (colW - (lw < maxLw ? lw : maxLw)) / 2, labelY);
+#if defined(SQW_SMALL)
+    // A two-line bubble reaches past the band: the name waits it out
+    // rather than printing through his words.
+    int bbx, bby, bbw, bbh;
+    if (!(Squachy::ownBubble(bbx, bby, bbw, bbh) && bby + bbh > labelY))
+#endif
     t.print(label);
 
-    // One atomic snapshot of target, count, chronological RSSI, timestamp
-    // and radio type. The NimBLE host task can publish new observations
-    // while this frame is being rendered. Separate getters once mixed a
-    // new timestamp with an old count and caused false 0% flashes.
-    DetectionEngine::HuntSignalSnapshot signal;
-    const bool haveTarget = eng.huntSignalSnapshot(signal);
-    const uint32_t huntNow = millis();  // never reuse a loop-start timestamp
-    const bool live = haveTarget &&
-        HuntSignal::fresh(signal.samples, signal.lastSeenMs, huntNow,
-                          signal.kind == DetectionEngine::WatchKind::WIFI);
-    const uint8_t storedRssiN = haveTarget ? signal.samples : 0;
-    const uint8_t rssiN = live ? storedRssiN : 0;
-    if (advance) s_history.tick(huntNow, haveTarget && storedRssiN > 0,
-                               live, rssiN ? signal.rssi[rssiN - 1] : -127,
-                               haveTarget ? signal.lastSeenMs : 0);
-#if SQW_HUNT_RSSI_DEBUG
-    if (live != s_prevSignalLive) {
-        Serial.printf("[hunt-rssi] radio=%s live=%u samples=%u age=%ld ms channel=%u\n",
-                      signal.kind == DetectionEngine::WatchKind::WIFI ? "WIFI" : "BLE",
-                      (unsigned)live, (unsigned)storedRssiN,
-                      (long)(haveTarget ? HuntSignal::ageMs(signal.lastSeenMs, huntNow) : -1),
-                      (unsigned)signal.channel);
-        s_prevSignalLive = live;
-    }
-#endif
-    // History is kept for the HUNT roster but must NEVER drive a live
-    // needle, numeric reading, trend or CAUGHT badge after signal loss.
-    if (!live) {
-        s_hotFired = false;
-        s_caughtUntil = 0;
-        s_caughtFired = false;
-        s_lastTrend = RssiTrend::UNKNOWN;
-    }
+    // One coherent read of the target's readings for the whole frame, and
+    // whether it is actually being heard now (fork extra): a target that has
+    // gone reads NO SIGNAL with the needle down, not its last strength.
+    HuntTargets::Snapshot snap;
+    eng.huntSignalSnapshot(snap);
+    const bool live = eng.huntSignalFresh(now);
+    uint8_t rssiN = live ? snap.samples : 0;
+    s_history.tick(now, snap.samples > 0, live, snap.samples ? snap.rssi[snap.samples - 1] : 0, snap.lastSeenMs);
 
     // First-ever sample for this target -- fires once, well before
-    // there's enough history for a warmer/colder trend (needs 3+).
+    // there's enough history for a warmer/colder trend (needs 2+).
     if (rssiN > 0 && !s_gotFirstSignal) {
         s_gotFirstSignal = true;
         Squachy::huntReaction(Squachy::HuntMoment::FIRST_SIGNAL);
@@ -492,19 +486,35 @@ void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
         Squachy::huntReaction(Squachy::HuntMoment::STALLED);
     }
 
-    int textBlockH = 36;
-    int gaugeTop = labelY + 12;
+    if (s_graphMode) {
+        drawHuntHistory(t, s_history, w, labelY, bodyBottom, live, snap.kind == TargetKind::WIFI,
+                        snap.channel, now, uiHuntCaught());
+        drawButtons(t, w, h, false);
+        return;
+    }
+
+    // Taller on the large panels: a size-3 readout over a body-font trend.
+#if defined(SQW_SMALL)
+    int textBlockH = 29;   // readout + trend, clear of the buttons
+#else
+    int textBlockH = tiny ? 26 : Theme::large() ? 52 : 36;
+#endif
+    int gaugeTop = labelY + t.fontHeight() + 4;
     int gaugeBottom = bodyBottom - textBlockH;
     int r = gaugeBottom - gaugeTop;
-    int maxRw = (w - 40) / 2;
+    int maxRw = (colW - 40) / 2;
     if (r > maxRw) r = maxRw;
+#if defined(SQW_SMALL)
+    if (r < 24) r = 24;
+#else
     if (r < 30) r = 30;
-    int cx = w / 2, cy = gaugeBottom;
+#endif
+    int cx = colX + colW / 2, cy = gaugeBottom;
 
     float frac = 0.0f;
     int8_t latestRssi = RSSI_LO;
     if (rssiN > 0) {
-        latestRssi = signal.rssi[rssiN - 1];
+        latestRssi = snap.rssi[rssiN - 1];
         int v = latestRssi;
         if (v < RSSI_LO) v = RSSI_LO;
         if (v > RSSI_HI) v = RSSI_HI;
@@ -513,7 +523,7 @@ void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     uint16_t needleColor = (frac < 0.5f)
         ? Theme::blend(Theme::RED, Theme::AMBER, (uint16_t)(frac * 2.0f * 256))
         : Theme::blend(Theme::AMBER, Theme::GREEN, (uint16_t)((frac - 0.5f) * 2.0f * 256));
-    if (!s_graphMode) drawGauge(t, cx, cy, r, frac, needleColor);
+    drawGauge(t, cx, cy, r, frac, needleColor);
 
     // Fires once per visit to "basically on top of it" territory, not
     // every tick it stays there -- re-arms if the signal drops back out
@@ -525,8 +535,8 @@ void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
         s_hotFired = false;
     }
     // The catch: this sample and the one before both at arm's length.
-    if (rssiN >= 2 && latestRssi >= CAUGHT_DBM && signal.rssi[rssiN - 2] >= CAUGHT_DBM) {
-        s_caughtUntil = huntNow + CAUGHT_HOLD;
+    if (rssiN >= 2 && latestRssi >= CAUGHT_DBM && snap.rssi[rssiN - 2] >= CAUGHT_DBM) {
+        s_caughtUntil = now + CAUGHT_HOLD;
         if (!s_caughtFired) {
             s_caughtFired = true;
             Squachy::huntReaction(Squachy::HuntMoment::HOT);
@@ -536,88 +546,59 @@ void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     }
     const bool caught = uiHuntCaught();
 
-    // Numeric readout + the shared v1.21 RSSI trend. HUNT keeps a longer
-    // fixed history than a Detection, but classifies the newest up-to-eight
-    // cadence samples with the same 3-sample / +/-6 dB rule used by LOG.
-    // The playful HUNT wording stays intentionally different from the compact
-    // LOG arrows even though the underlying meaning is now identical.
+    // Numeric readout + warmer/colder trend, compared against a sample
+    // from ~6 ticks (roughly 12s) back so a single noisy reading can't
+    // flip it -- a hard deadband on top of that for the same reason.
     char rbuf[16];
     if (rssiN > 0) snprintf(rbuf, sizeof(rbuf), "%d dBm", (int)latestRssi);
-    else {
-        strncpy(rbuf, HuntSignal::absentReadout(storedRssiN > 0), sizeof(rbuf) - 1);
-        rbuf[sizeof(rbuf) - 1] = 0;
-    }
-    t.setTextSize(2);
+    else           snprintf(rbuf, sizeof(rbuf), "%s", HuntSignal::absentReadout(snap.samples > 0));
+    t.setTextFont(1); t.setTextSize(Theme::upSize(2));
     int rw = t.textWidth(rbuf);
     t.setTextColor(Theme::WHITE, Theme::BG);
-    t.setCursor((w - rw) / 2, cy + 8);
-    if (!caught && !s_graphMode) t.print(rbuf);
+    const int readY = tiny ? cy + 4 : cy + 8;
+    t.setCursor(colX + (colW - rw) / 2, readY);
+    if (!caught) t.print(rbuf);
     // fontHeight() no-arg reads back the size-2 metrics just set above
     // -- fontHeight(int) takes a FONT INDEX, not a size multiplier, and
     // would silently query the wrong thing here.
     int readoutH = t.fontHeight();
 
-    const char* trend = HuntSignal::absentStatus(storedRssiN > 0);
-    uint16_t trendColor = Theme::WHITE;
-    const uint8_t trendCount = rssiN > 8 ? 8 : rssiN;
-    const uint8_t trendStart = (uint8_t)(rssiN - trendCount);
-    const RssiTrend cur = trendCount
-        ? classifyRssiTrend((int)signal.rssi[trendStart], (int)latestRssi, trendCount)
-        : RssiTrend::UNKNOWN;
-    if (cur == RssiTrend::APPROACHING) {
-        trend = "WARMER";
-        trendColor = Theme::GREEN;
-    } else if (cur == RssiTrend::MOVING_AWAY) {
-        trend = "COLDER";
-        trendColor = Theme::RED;
-    } else if (cur == RssiTrend::STEADY) {
-        trend = "STEADY";
-        trendColor = Theme::CYAN;
-    }
-
-    // Only on an actual change -- not every tick the trend still reads the
-    // same way, or he'd never shut up.
-    if (cur != RssiTrend::UNKNOWN && cur != s_lastTrend) {
-        if (cur == RssiTrend::APPROACHING)
-            Squachy::huntReaction(Squachy::HuntMoment::WARMER);
-        else if (cur == RssiTrend::MOVING_AWAY)
-            Squachy::huntReaction(Squachy::HuntMoment::COLDER);
-        s_lastTrend = cur;
+    const char* trend = HuntSignal::absentStatus(snap.samples > 0);
+    uint16_t trendColor = snap.samples > 0 && !live ? Theme::AMBER : Theme::WHITE;
+    if (rssiN >= 2) {
+        uint8_t backIdx = (rssiN > 6) ? (rssiN - 6) : 0;
+        int delta = (int)latestRssi - (int)snap.rssi[backIdx];
+        TrendState cur;
+        if (delta > 3)       { trend = "GETTING WARMER";  trendColor = Theme::GREEN; cur = TrendState::WARMER; }
+        else if (delta < -3) { trend = "GETTING COLDER";  trendColor = Theme::RED;   cur = TrendState::COLDER; }
+        else                 { trend = "HOLDING STEADY";  trendColor = Theme::CYAN;  cur = TrendState::STEADY; }
+        // Only on an actual change -- not every tick the trend still
+        // reads the same way, or he'd never shut up.
+        if (cur != s_lastTrend) {
+            if (cur == TrendState::WARMER) Squachy::huntReaction(Squachy::HuntMoment::WARMER);
+            else if (cur == TrendState::COLDER) Squachy::huntReaction(Squachy::HuntMoment::COLDER);
+            s_lastTrend = cur;
+        }
     }
     // Caught: the word takes the readout's row, in a green box the eye cannot
     // miss from across a table, and the number moves down to the trend line.
     if (caught) {
         t.setTextSize(2);
         const int cw2 = t.textWidth("CAUGHT!") + 16, ch2 = t.fontHeight() + 4;
-        const int cx2 = (w - cw2) / 2, cy2 = cy + 6;
-        if (!s_graphMode) {
-            t.fillRect(cx2, cy2, cw2, ch2, Theme::GREEN);
-            t.setTextColor(Theme::BLACK, Theme::GREEN);
-            t.setCursor(cx2 + 8, cy2 + 2);
-            t.print("CAUGHT!");
-        }
+        const int cx2 = colX + (colW - cw2) / 2, cy2 = readY - 2;
+        t.fillRect(cx2, cy2, cw2, ch2, Theme::GREEN);
+        t.setTextColor(Theme::BLACK, Theme::GREEN);
+        t.setCursor(cx2 + 8, cy2 + 2);
+        t.print("CAUGHT!");
         trend = rbuf;
         trendColor = Theme::GREEN;
     }
-    if (s_graphMode) {
-        drawHuntHistory(t, s_history, w, labelY, bodyBottom, live,
-                        haveTarget && signal.kind == DetectionEngine::WatchKind::WIFI,
-                        haveTarget ? signal.channel : 0, huntNow, caught);
-    } else {
-        t.setTextSize(1);
-        int tw = t.textWidth(trend);
-        t.setTextColor(trendColor, Theme::BG);
-        t.setCursor((w - tw) / 2, cy + 8 + readoutH + 2);
-        t.print(trend);
-    }
+    Theme::bodyFontOn(t);
+    int tw = t.textWidth(trend);
+    t.setTextColor(trendColor, Theme::BG);
+    t.setCursor(colX + (colW - tw) / 2, readY + readoutH + (tiny ? 1 : 2));
+    t.print(trend);
+    Theme::bodyFontOff(t);
 
-    // Button style, size and hit geometry all match the firmware's standard
-    // footer. Short unbracketed labels fit even 240px portrait at size 5/5.
-    int bx, by, bw, bh;
-    huntFooterRect(HUNT_BACK, w, h, bx, by, bw, bh);
-    Theme::drawButton(t, bx, by, bw, bh, "BACK", false);
-    huntFooterRect(HUNT_GRAPH, w, h, bx, by, bw, bh);
-    Theme::drawButton(t, bx, by, bw, bh, s_graphMode ? "GAUGE" : "GRAPH", false);
-    huntFooterRect(HUNT_STOP, w, h, bx, by, bw, bh);
-    Theme::drawButton(t, bx, by, bw, bh, "STOP", false);
+    drawButtons(t, w, h, false);
 }

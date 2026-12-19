@@ -1,2 +1,2 @@
-FREENOVE35-R16.0-LOG-DRAIN
-Increase bounded LOG drain from 4 to 16 lines per loop, retain zero timeout and actual snapshot records, preserve R15.0.1 classification guard and upstream device information updates. Full CI and LAB requested. Physical observation-window validation pending.
+V151-TRIAL-31
+2.8" CYD: SD card at 20 MHz (4 MHz fallback) for ALLEY CAT lag; otherwise TRIAL-30

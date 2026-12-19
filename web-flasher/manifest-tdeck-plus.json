@@ -1,17 +1,18 @@
 {
-  "name": "SquachWatch T-Deck Plus (experimental hardware R2)",
+  "name": "SquachWatch-CYD (LilyGo T-Deck Plus)",
   "version": "0.0.0",
-  "new_install_prompt_erase": false,
+  "funding_url": "https://talkingsasquach.com",
+  "new_install_prompt_erase": true,
   "builds": [
     {
       "chipFamily": "ESP32-S3",
       "parts": [
         {
-          "path": "tdeck-plus-bootloader.bin",
+          "path": "esp32s3-bootloader.bin",
           "offset": 0
         },
         {
-          "path": "tdeck-plus-partitions.bin",
+          "path": "twatch-s3-partitions.bin",
           "offset": 32768
         },
         {

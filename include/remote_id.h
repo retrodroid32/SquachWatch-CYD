@@ -7,14 +7,15 @@
 // the reason this file exists. Everything else on this device tells you a
 // thing is nearby; this tells you where the person holding it is.
 //
-// Scope, honestly: this decodes the Bluetooth LEGACY form only, which is
-// AD type 0x16 service data under UUID 0xFFFA carrying one message per
-// advertisement. It does not decode Bluetooth 5 Long Range, and it cannot:
-// the ESP32-WROOM in this board is BLE 4.2 and Espressif document that it
-// has no hardware support for Coded PHY or extended advertising, which is
-// where the second half of the drones are. Nor does it decode the WiFi
-// Beacon form, which packs several messages together -- that would need
-// the promiscuous path rather than the NimBLE one, and is a separate job.
+// Scope, honestly: this decodes the Bluetooth LEGACY form, which is AD type
+// 0x16 service data under UUID 0xFFFA carrying one message per
+// advertisement, and the WiFi Beacon form, a vendor element packing several
+// messages together (mergeBeacon). It does not decode Bluetooth 5 Long
+// Range, and it cannot: the ESP32-WROOM in this board is BLE 4.2 and
+// Espressif document that it has no hardware support for Coded PHY or
+// extended advertising, which is where the second half of the drones are.
+// The WiFi NAN form, which rides action frames, is only recognised
+// (isWifiNanAction), not decoded.
 //
 // Source for every offset and constant below: opendroneid-core-c, the
 // reference implementation of the standard.
@@ -54,19 +55,18 @@ const char* uaTypeName(uint8_t t);
 // caller keeps one Info per aircraft and feeds every advert through it.
 bool merge(const uint8_t* payload, uint8_t len, Info& out, uint32_t now);
 
-// Presence checks used by the detection engine before it decides which
-// DetectionType a frame belongs to. These validate the transport framing,
-// not just a magic number, so random 0xFFFA bytes or vendor IEs do not
-// become DRONE alerts.
-bool isBluetoothLegacy(const uint8_t* payload, uint8_t len);
-bool isWifiBeacon(const uint8_t* frame, uint16_t len);
-// Return a view into a validated Wi-Fi Beacon ASTM F3411 Message Pack.
-// Only valid while the captured frame remains owned by the caller.
-bool wifiBeaconPack(const uint8_t* frame, uint16_t len,
-                    const uint8_t*& pack, uint16_t& packLen);
-// Decode a bounded Wi-Fi Message Pack (1-9 x 25-byte records) using the
-// same Basic ID, Location and System parser already exercised for BLE.
-bool mergeWifiPack(const uint8_t* pack, uint16_t len, Info& out, uint32_t now);
+// Whether a legacy advert carries Remote ID at all. The service data is the
+// only place it can be: the 25-byte message fills the whole 31-byte advert,
+// so a real drone has no room left to list 0xFFFA as a service UUID too.
+bool present(const uint8_t* payload, uint8_t len);
+
+// The WiFi Beacon form: `ies` is a beacon's tagged parameters (everything
+// after the 12 fixed bytes). True when a Remote ID element was found, with
+// whatever it carried merged into `out`.
+bool mergeBeacon(const uint8_t* ies, uint16_t len, Info& out, uint32_t now);
+
+// A Wi-Fi NAN Remote ID frame (an Action frame to the NAN cluster address
+// carrying the OpenDroneID service hash). Presence only. Fork extra.
 bool isWifiNanAction(const uint8_t* frame, uint16_t len);
 
 void reset(Info& out);

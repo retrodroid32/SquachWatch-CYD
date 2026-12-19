@@ -1,16 +1,18 @@
 // SquachWatch-CYD — the black box
 //
 // What the board saw and how it last went down, kept across restarts without
-// an SD card. Classic CYD R5 uses the raw 48KB flash gap at
-// 0x3E4000-0x3F0000, outside the resized second OTA app slot. USB flash
-// must also install partitions.bin; firmware-only OTA cannot migrate it.
-// T-Watch retains its former 128KB ring. See partitions_ota.csv.
+// an SD card. It lives in the 128 KB the partition table leaves unassigned
+// between app1 and the core dump (0x3D0000-0x3F0000): no table change, so no
+// board needs a USB reinstall to have it. See partitions_ota.csv.
+// A board still on this fork's own table (app1 at 0x200000, over that
+// space) keeps the box in the fork's 48 KB at 0x3E4000-0x3F0000 instead:
+// the same records, so its history carries over (blackbox.cpp, place()).
 //
 // Two rings of 4 KB sectors, each sector a header and 63 records of 64 bytes:
 //   sectors 0-1   boots: one record a boot, with the crash details when the
 //                 boot was a crash -- about a hundred boots back
-//   sectors 2-11  classic CYD Events: about 630 stored sightings
-//   sectors 2-31  T-Watch S3 Events/battery: original layout unchanged
+//   sectors 2-31  detections: one record a sighting, first sight or back
+//                 after going quiet -- about 1,800 back
 // A full ring erases its oldest sector. Nothing here is trusted until its
 // header and checksum say it is ours: before v1.7.0 this space was SPIFFS,
 // so an old board arrives with somebody else's bytes in it.
@@ -44,10 +46,20 @@ struct __attribute__((packed)) DetRecord {
     uint8_t  crc;
 };
 static const uint8_t DET_AGAIN   = 0x01;   // came back after going quiet
-// BLE addresses are stored in canonical printed order from the normalization
-// change onward. Older BLE black-box rows (channel 0) lack this flag and are
-// reversed when read so LOG/WATCH/index consumers see one stable order.
+// The address is in printed order (v1.25.0 on, issue #22). A Bluetooth record
+// without it (channel 0) was kept backwards, and forEachDetection() turns it
+// round as it hands it on.
 static const uint8_t DET_PRINTED = 0x02;
+// Where it was: the GPS had a fresh position when it was noted -- a board's own
+// module, or a phone in the squad sending its own (gnss.h). The position takes
+// the last eight bytes of `name`, which is cut to eleven characters to make
+// room; a record without the flag keeps the whole twenty. detPosition() reads it.
+static const uint8_t DET_POS     = 0x04;
+bool detPosition(const DetRecord& r, int32_t& lat7, int32_t& lon7);
+// The newest position kept for this device, if any record of it has one: what
+// the LOG screen's long-press shows as "seen at". Reads the whole ring, so it
+// is for a tap, not for a frame.
+bool lastPosition(const uint8_t mac[6], uint8_t type, int32_t& lat7, int32_t& lon7);
 
 // One boot. When it followed a crash, the crash is in here too, from the
 // breadcrumb and the core dump summary (see crashReportInit() in main.cpp).
@@ -123,6 +135,10 @@ uint16_t bootNumber();
 void noteBoot(BootRecord& r);
 
 void noteDetection(const Detection& d, bool again);
+// The same, with the time and place given rather than read now: for the phone
+// app's emulator, which replays the phone's saved catches into its LOG when it
+// starts (sim/main_wasm.cpp, sw_log_catch). Nothing on a board calls it.
+void noteDetectionAt(const Detection& d, bool again, uint32_t epoch, bool hasPos, int32_t lat7, int32_t lon7);
 // LOG's CLR: a mark, not an erase. What came before it is not shown again,
 // and the ring wears it away like anything else.
 void markCleared();

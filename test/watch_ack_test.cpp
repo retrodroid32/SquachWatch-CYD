@@ -67,6 +67,12 @@ int main() {
     ck("snooze does not unwatch target", e.watchTargetCount()==2 && e.isWatched(A,true));
     ck("snoozed device leaves no badge", e.watchUnacknowledgedCount()==0);
     ck("manual unsnooze works", IgnoreList::unsnooze(A));
+    // The board holds a watched device's next card for 30 s after its last
+    // one (WatchTargets::COOLDOWN_MS); the sighting dropped by the snooze
+    // did not restart that wait.
+    e.postBle(sighting(A,-42));
+    ck("inside the cooldown, no second card", !e.watchHitPending());
+    SimClock::nowMs += WatchTargets::COOLDOWN_MS + 1;
     e.postBle(sighting(A,-42));
     ck("WATCH resumes after unsnooze", e.watchHitPending());
     ck("new alert gets own unread notice", e.watchUnacknowledgedCount()==1);

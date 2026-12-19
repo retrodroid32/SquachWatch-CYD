@@ -44,6 +44,9 @@ size_t field(const char* s, uint8_t len, char* out, size_t n) {
 uint16_t channelMhz(uint8_t ch) {
     if (ch >= 1 && ch <= 13) return (uint16_t)(2407 + 5 * ch);
     if (ch == 14) return 2484;
+#if SQW_WIFI_5G
+    if (ch >= 32 && ch <= 177) return (uint16_t)(5000 + 5 * ch);   // 5 GHz, for WiGLE's frequency column
+#endif
     return 0;
 }
 
@@ -64,11 +67,11 @@ void utcStamp(uint32_t epoch, char* out, size_t n) {
              (unsigned long)(sod / 3600), (unsigned long)(sod / 60 % 60), (unsigned long)(sod % 60));
 }
 
-size_t headerLines(char* out, size_t n, const char* version, const char* board, const char* model) {
+size_t headerLines(char* out, size_t n, const char* version, const char* board, const char* model, const char* brand) {
     const int w = snprintf(out, n,
-        "WigleWifi-1.6,appRelease=%s,model=%s,release=%s,device=SquachWatch,display=SquachWatch,board=%s,brand=LilyGo,star=Sol,body=3,subBody=0\n"
+        "WigleWifi-1.6,appRelease=%s,model=%s,release=%s,device=SquachWatch,display=SquachWatch,board=%s,brand=%s,star=Sol,body=3,subBody=0\n"
         "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type\n",
-        version, model, version, board);
+        version, model, version, board, brand);
     return (w > 0 && (size_t)w < n) ? (size_t)w : 0;
 }
 
@@ -95,5 +98,21 @@ size_t csvRow(const Record& r, char* out, size_t n) {
                            lat, lon, (int)r.altM, (unsigned)r.accM, mfgr, ble ? "BLE" : "WIFI");
     return (w > 0 && (size_t)w < n) ? (size_t)w : 0;
 }
+
+#if !defined(CYD_GPS) || defined(WD_FLASH)
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "sim"
+#endif
+// The flash store's boards, each with its own name in the file.
+size_t fileHeader(char* out, size_t n) {
+#if defined(WIO_TRACKER_L2_PRO)
+    return headerLines(out, n, FIRMWARE_VERSION, "wio-tracker-l2-pro", "Wio Tracker L2 Pro", "Seeed Studio");
+#elif defined(TDECK_PLUS)
+    return headerLines(out, n, FIRMWARE_VERSION, "tdeck-plus", "LilyGo T-Deck Plus", "LilyGo");
+#else
+    return headerLines(out, n, FIRMWARE_VERSION, "twatch-s3", "LilyGo T-Watch S3 Plus", "LilyGo");
+#endif
+}
+#endif
 
 }  // namespace Wardrive
