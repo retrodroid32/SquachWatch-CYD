@@ -128,6 +128,13 @@ jobs:
         run: make -C test
       - name: Web flasher SET TIME & ZONE order and reply parsing
         run: python3 test/flasher_clock_test.py
+      # The fork's Pages publishing (publish-pages.yml, on master): which LAB
+      # build may go live, the one-shot recovery gate and the REST deploy.
+      - name: LAB publication policy and Pages deploy
+        run: |
+          python3 tools/test_lab_publication_policy.py
+          python3 tools/test_verify_lab_pages_recovery.py
+          python3 tools/test_pages_rest_deploy.py
 
       # The Waveshare C5 3.5" FT6336 read path: a short I2C packet must be
       # rejected, not zero-filled into a fabricated on-panel coordinate. Its

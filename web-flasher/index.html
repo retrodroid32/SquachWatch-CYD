@@ -804,17 +804,18 @@
     <label class="board-picker-label" for="boardSelect">Or pick from the list:</label>
     <select class="board-select" id="boardSelect" aria-label="Board select">
       <!-- Only the boards this fork has working firmware for. The values are
-           the release manifest names; a LAB publish (tools/lab_site.py)
-           points each at that build's manifest-lab-*.json. -->
+           the release manifest names, and the plain page installs those.
+           With ?lab=1 the script below swaps each for the test build that a
+           LAB publish (tools/lab_site.py) left in the labMap block. -->
       <optgroup label="CHEAP YELLOW DISPLAYS (CYD)">
-      <option value="./manifest-cyd.json" data-cyd28="1" data-ocnote="This flasher has one build for this board." selected>2.8&quot; CYD &middot; ST7789 &mdash; ESP32-2432S028R, the usual screen</option>
-      <option value="./manifest-cyd-ili9341.json" data-cyd28="1" data-ocnote="This flasher has one build for this board.">2.8&quot; CYD &middot; ILI9341 &mdash; ESP32-2432S028R, older screen</option>
-      <option value="./manifest-cyd32-st7798.json" data-ocnote="This flasher has one build for this board.">3.2&quot; CYD &middot; resistive &mdash; ST7798 screen</option>
+      <option value="./manifest-cyd.json" data-keys="cyd 2432S028R 2.8 st7789 cheap yellow display sunton esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board." selected>2.8&quot; CYD &middot; ST7789 &mdash; ESP32-2432S028R, the usual screen</option>
+      <option value="./manifest-cyd-ili9341.json" data-keys="cyd 2432S028R 2.8 ili9341 cheap yellow display older esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board.">2.8&quot; CYD &middot; ILI9341 &mdash; ESP32-2432S028R, older screen</option>
+      <option value="./manifest-cyd32-st7798.json" data-keys="cyd 3.2 st7798 E32R32P resistive gps esp32" data-ocnote="This flasher has one build for this board.">3.2&quot; CYD &middot; resistive &mdash; ST7798 screen</option>
       </optgroup>
       <optgroup label="ESP32-S3 BOARDS">
-      <option value="./manifest-freenove-s3-40mhz.json" data-ocnote="40MHz only: at 80MHz this board's screen tears.">Freenove ESP32-S3 2.8&quot; &mdash; FNK0104</option>
-      <option value="./manifest-freenove-s3-35-40.json" data-fast="./manifest-freenove-s3-35.json" data-fastdefault="1" data-ocdesc="On by default. If the screen shows garbled or torn lines, untick it and flash again for the 40 MHz build.">Freenove ESP32-S3 3.5&quot; &mdash; FNK0104N</option>
-      <option value="./manifest-tdeck-plus.json" data-ocnote="The T-Deck's screen runs at 40MHz; there is no other build.">LilyGo T-Deck Plus &mdash; ESP32-S3, keyboard + GPS</option>
+      <option value="./manifest-freenove-s3-40mhz.json" data-keys="freenove FNK0104 2.8 esp32-s3 s3 40mhz" data-ocnote="40MHz only: at 80MHz this board's screen tears.">Freenove ESP32-S3 2.8&quot; &mdash; FNK0104</option>
+      <option value="./manifest-freenove-s3-35-40.json" data-keys="freenove FNK0104N 3.5 esp32-s3 s3" data-fast="./manifest-freenove-s3-35.json" data-fastdefault="1" data-ocdesc="On by default. If the screen shows garbled or torn lines, untick it and flash again for the 40 MHz build.">Freenove ESP32-S3 3.5&quot; &mdash; FNK0104N</option>
+      <option value="./manifest-tdeck-plus.json" data-keys="lilygo t-deck tdeck plus keyboard gps lora esp32-s3" data-ocnote="The T-Deck's screen runs at 40MHz; there is no other build.">LilyGo T-Deck Plus &mdash; ESP32-S3, keyboard + GPS</option>
       </optgroup>
     </select>
       </div>
@@ -983,7 +984,27 @@
 <footer>Stay squachy out there.</footer>
 
 <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<!-- Filled by a LAB publish (tools/lab_site.py): release manifest -> this
+     site's test-build manifest. Empty on a release. -->
+<script type="application/json" id="labMap">{}</script>
 <script>
+// Fork: the plain page installs the public release; ?lab=1 installs the test
+// build. Runs before anything reads the board list.
+var SQW_LAB = {};
+(function () {
+  if (!/(?:^|[?&])lab=1(?:&|$)/.test(window.location.search)) return;
+  var el = document.getElementById('labMap');
+  try { SQW_LAB = JSON.parse(el ? el.textContent : '{}') || {}; } catch (e) { SQW_LAB = {}; }
+  var sel = document.getElementById('boardSelect');
+  if (!sel) return;
+  Array.prototype.forEach.call(sel.options, function (o) {
+    if (SQW_LAB[o.value]) o.value = SQW_LAB[o.value];
+    if (o.dataset.fast && SQW_LAB[o.dataset.fast]) o.dataset.fast = SQW_LAB[o.dataset.fast];
+  });
+  var btn = document.getElementById('installBtn');
+  var m = btn && btn.getAttribute('manifest');
+  if (m && SQW_LAB[m]) btn.setAttribute('manifest', SQW_LAB[m]);
+})();
 (function () {
   var wrap = document.getElementById('squachyWrap');
   var sprite = document.getElementById('squachySprite');
@@ -1890,7 +1911,7 @@
               break;
             }
           }
-        } else if (CODES[i].v) { select.value = CODES[i].v; applySelection('board'); }
+        } else if (CODES[i].v) { select.value = SQW_LAB[CODES[i].v] || CODES[i].v; applySelection('board'); }
         else codeOut.className = 'board-code-answer warn';
         codeOut.textContent = CODES[i].say;
         return;

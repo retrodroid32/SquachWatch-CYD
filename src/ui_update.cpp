@@ -419,7 +419,7 @@ void drawMoveReady(TFT_eSPI& t) {
         : "This update moves the board to a roomier layout. About a minute. Settings stay.");
     y += 4;
     y = para(t, y, Theme::RED, "KEEP IT PLUGGED IN. For a tenth of a second it rewrites its storage map. "
-                               "Losing power at that exact moment means a USB reinstall at squachwatch.com.");
+                               "Losing power at that exact moment means a USB reinstall at " SQW_SITE_SHOWN ".");
     Theme::drawWin95Button(t, g.x, g.switchY, g.w, btnH(), "MOVE + UPDATE", false);
     backButton(t, "CANCEL");
 }
