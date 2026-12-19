@@ -292,6 +292,7 @@ static bool    s_updateCheck  = true;
 static bool    s_showWifiIcon = true;
 static bool    s_showSdIcon   = true;
 static uint8_t s_keyLight     = 0;    // KEYBOARD LIGHT: OFF, the keyboard chip's own start-up state
+static bool    s_newsFeed     = false;   // NEWS FEED: real headlines at boot, off from new
 static uint8_t s_timeZone     = 10;   // UTC in Clock's table
 static bool    s_tzChosen     = false;
 static const char* const LIGHT_IDLE_NAMES[]  = { "OFF", "BREATHE", "SOLID" };
@@ -868,6 +869,7 @@ void load() {
     s_showSdIcon   = s_prefs.getBool("sdIco", true);
     s_keyLight     = s_prefs.getUChar("kbdLight", 0);
     if (s_keyLight > 2) s_keyLight = 0;
+    s_newsFeed     = s_prefs.getBool("news", false);
     s_timeZone     = s_prefs.getUChar("tz", 10);
     s_tzChosen     = s_prefs.getBool("tzSet", false);
     if (s_timeZone >= Clock::zoneCount()) s_timeZone = 10;
@@ -950,6 +952,10 @@ void deskActive(bool on) {
     if (s_prefs.getBool("deskOn", false) != on) s_prefs.putBool("deskOn", on);
 }
 bool deskWanted() { return s_prefs.getBool("deskOn", false); }
+void signalActive(bool on) {
+    if (s_prefs.getBool("signalOn", false) != on) s_prefs.putBool("signalOn", on);
+}
+bool signalWanted() { return s_prefs.getBool("signalOn", false); }
 static void stepDeskBackground(int dir) {
     uint8_t b = (s_deskBg == 255) ? (uint8_t)s_background : s_deskBg;
     for (uint8_t i = 0; i < BACKGROUND_COUNT; i++) {
@@ -1267,6 +1273,12 @@ bool showSdIcon()           { return s_showSdIcon; }
 void toggleSdIcon()         { s_showSdIcon = !s_showSdIcon; s_prefs.putBool("sdIco", s_showSdIcon); }
 uint8_t keyLight()          { return s_keyLight; }
 void cycleKeyLight()        { s_keyLight = (uint8_t)((s_keyLight + 1) % 3); s_prefs.putUChar("kbdLight", s_keyLight); }
+#if defined(SQW_BENCH_NEWS)
+bool newsFeed()             { return true; }   // bench: the feed test, whatever the setting says
+#else
+bool newsFeed()             { return s_newsFeed; }
+#endif
+void toggleNewsFeed()       { s_newsFeed = !s_newsFeed; s_prefs.putBool("news", s_newsFeed); }
 uint8_t     timeZone()      { return s_timeZone; }
 const char* timeZoneName()  { return Clock::zoneName(s_timeZone); }
 bool        timeZoneChosen(){ return s_tzChosen; }

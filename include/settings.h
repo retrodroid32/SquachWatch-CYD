@@ -83,6 +83,10 @@ namespace Settings {
     // every drawing routine works unchanged.
     void       deskActive(bool on);   // also remembered, so a board switched off on the desk comes back to it
     bool       deskWanted();
+    // SIGNAL MODE (the show), remembered the same way: a board switched off
+    // on the show comes back to it.
+    void       signalActive(bool on);
+    bool       signalWanted();
     void       cycleDeskBackground();
     void       cyclePrevDeskBackground();
     // The desk's own pick, for the DESK MODE page's row -- background() only
@@ -586,6 +590,12 @@ namespace Settings {
     // 2 WHEN TYPING (on with a key, off a few seconds after the last).
     uint8_t     keyLight();
     void        cycleKeyLight();
+
+    // NEWS FEED: while the boot check is on the saved WiFi, also fetch real
+    // headlines for NEWSROOM from news.squachwatch.com (news_feed.h). Off
+    // from new: it is the board asking a server for something, if only that.
+    bool        newsFeed();
+    void        toggleNewsFeed();
 
     // TIME ZONE: an index into Clock's zone table, applied at load and on
     // every change. UTC until somebody picks one; timeZoneChosen() says

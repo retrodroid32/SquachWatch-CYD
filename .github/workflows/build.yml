@@ -39,6 +39,9 @@ jobs:
     with:
       set: ci
 
+  # (Upstream builds its Cardputer Zero Linux app here; not a board this
+  # fork ships, so not built.)
+
   # On a pull request: which of the maintainer's own boards to flash before
   # merging. A change to one board's own files is that board's owner's to
   # test (the test image above); a change to shared code reaches every
