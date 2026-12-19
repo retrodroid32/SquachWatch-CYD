@@ -94,6 +94,10 @@ jobs:
         run: |
           NM=$(ls ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-nm)
           $NM -S --size-sort -t d -C .pio/build/cyd/firmware.elf | awk '$3 ~ /^[bBdD]$/' | tail -60
+      - name: Flash per symbol, 3.2" CYD (largest 120)
+        run: |
+          NM=$(ls ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-nm)
+          $NM -S --size-sort -t d -C .pio/build/cyd32-st7798/firmware.elf | awk '$3 ~ /^[tTrRwW]$/' | tail -120
       - name: Package merged images
         if: always()
         run: |
