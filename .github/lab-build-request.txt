@@ -1,2 +1,2 @@
-V151-TRIAL-32
-upstream v1.55.1 merged (NEWSROOM on Freenoves/T-Deck); SCREEN CARE burn-in settings on POWER SAVER; CYD SD 20 MHz
+V151-TRIAL-33
+upstream v1.55.2 merged (classic CYD SD MISO fix); NEWSROOM, SCREEN CARE burn-in settings, CYD SD 20 MHz
