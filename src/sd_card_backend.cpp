@@ -4,10 +4,21 @@
 #include <SPI.h>
 #if defined(CYD35) || defined(NM_CYD_C5) || defined(TDECK_PLUS) || defined(WAVESHARE_C5) || defined(WS_C5_35)
 #include <TFT_eSPI.h>
+
 extern TFT_eSPI tft;
 #endif
 #if defined(CARDPUTER_ADV)
 extern SPIClass g_cardSpi;
+#endif
+// Upstream v1.55.2: the plain CYD's card wire (18/19/23) shares an SPI
+// engine with the screen, and TFT_eSPI's initDMA() (the updater intro's fast
+// push) routes MISO back to the screen's pin 12 -- the card goes deaf. This
+// puts MISO back on pin 19 once the card has had the bus.
+static bool g_ownBus = false;
+#if defined(SQUACHSIM) || !defined(ARDUINO_ARCH_ESP32)
+void sdBusRestore() { (void)g_ownBus; }
+#else
+void sdBusRestore() { if (g_ownBus) spiAttachMISO(SPI.bus(), 19); }
 #endif
 namespace SdCardBackend {
 bool mount(uint8_t files) {
@@ -48,6 +59,7 @@ bool mount(uint8_t files) {
     return SD.begin(CS, SPI, 4000000, "/sd", files);
 #else
     SPI.begin(18,19,23,CS);
+    g_ownBus = true;   // sdBusRestore() (sd_log.h, upstream v1.55.2)
     // 20 MHz first, as upstream v1.52.0 does: the card has this bus to
     // itself, and ALLEY CAT reads her ~60 KB alley off it every frame -- at
     // 4 MHz that was most of a frame and she crawled on the 2.8" CYD
