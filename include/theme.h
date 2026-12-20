@@ -131,6 +131,10 @@ namespace Theme {
     // button in the top-left corner, and the rotate button in the
     // top-right corner (unless hidden, see setRotateIconVisible()).
     void drawTitleBar(TFT_eSPI& t, const char* title);
+    // PIXEL SHIFT (fork, burn-in): the title-bar glyphs and every button are
+    // drawn this many pixels off their place (-1..1 each). main.cpp walks it
+    // round a small orbit; hit boxes stay put, a pixel is nothing to a thumb.
+    void setBurnShift(int dx, int dy);
     // Where the title bar's right-hand icons begin: the rotate button
     // and the padlock, whichever are showing right now. The screen width
     // when neither is. The watch's corner clock stands just left of it.
@@ -472,6 +476,14 @@ namespace Theme {
     // (cx, cy). It is drawn opaquely over whatever is already there and
     // erases nothing, so the caller owns the background.
     void drawTypeIcon(TFT_eSPI& t, DetectionType type, int cx, int cy, int s);
+
+    // A hacker gadget that is not a Flipper (all of HACKER draws as one in
+    // drawTypeIcon): gadgetOf() reads its title, 0 for none of these.
+    uint8_t gadgetOf(const char* title);
+    void drawGadgetIcon(TFT_eSPI& t, uint8_t gadget, int cx, int cy, int s);
+    // A catch's own picture: its gadget when it is one, else its type's icon.
+    uint8_t gadgetOf(const Detection& d);
+    void drawDetectionIcon(TFT_eSPI& t, const Detection& d, int cx, int cy, int s);
 
     // Animated pulsing border (call once per frame from a ui tick).
     void drawPulsingBorder(TFT_eSPI& t, uint32_t now, uint16_t a, uint16_t b,

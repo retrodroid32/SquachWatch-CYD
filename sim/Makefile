@@ -101,6 +101,7 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/ui_bingo.cpp \
             $(SRC)/dex.cpp \
             $(SRC)/regulars.cpp \
+            $(SRC)/show_memory.cpp \
             $(SRC)/places.cpp \
             $(SRC)/notices.cpp \
             $(SRC)/ui_dex.cpp \
@@ -124,6 +125,8 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/ui_colorcheck.cpp \
             $(SRC)/ui_diagnostics.cpp \
             $(SRC)/ui_desk.cpp \
+            $(SRC)/ui_signal.cpp \
+            $(SRC)/news_feed.cpp \
             $(SRC)/ui_zone.cpp \
             $(SRC)/ui_diary.cpp \
             $(SRC)/ui_hunt.cpp \

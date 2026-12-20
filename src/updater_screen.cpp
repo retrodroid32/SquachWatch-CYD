@@ -15,12 +15,92 @@
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include "updater_art.h"
+#if defined(SQW_SHARE_HEADS) && !defined(SQW_UPDATER)
+#include <esp_partition.h>
+#include <esp_idf_version.h>
+#include <Preferences.h>
+#endif
 
 namespace UpdScreen {
 namespace {
 
-using UpdArt::PICS;
 using UpdArt::Pic;
+Pic PICS[UpdArt::PIC_COUNT];   // the close-ups, pointed at their block by bindHeads()
+bool s_headsBound = false;
+
+#if defined(SQW_SHARE_HEADS) && !defined(SQW_UPDATER)
+// SquachWatch on the updater layout carries no close-ups of its own: the
+// updater has the same block in its flash (about 80 KB), so this finds it
+// there, checks it is byte for byte the block this build was made with, and
+// reads it in place. Its place is remembered, so the search is a one-off
+// after each new updater. Not found, or a different updater: no intro and no
+// broadcast, and the board starts the plain way.
+uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+bool headerOk(const uint8_t* h) {
+    return !memcmp(h, "SQWHEADS", 8) && rd32(h + 8) == UpdArt::HEADS_HASH && rd32(h + 12) == UpdArt::HEADS_SIZE;
+}
+const uint8_t* findShared() {
+    const esp_partition_t* part = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, "updater");
+    if (!part) { Serial.println("[upd] art: no updater partition"); return nullptr; }
+    uint32_t at = UINT32_MAX;
+    Preferences pr;
+    pr.begin("sqwart", true); const uint32_t cached = pr.getUInt("at", UINT32_MAX); pr.end();
+    uint8_t h[16];
+    if (cached != UINT32_MAX && cached + UpdArt::HEADS_SIZE <= part->size &&
+        esp_partition_read(part, cached, h, sizeof h) == ESP_OK && headerOk(h)) at = cached;
+    if (at == UINT32_MAX) {
+        const uint32_t t0 = millis();
+        uint8_t* buf = (uint8_t*)malloc(4096);
+        if (!buf) return nullptr;
+        for (uint32_t off = 0; off + 4096 <= part->size && at == UINT32_MAX; off += 4096) {
+            if (esp_partition_read(part, off, buf, 4096) != ESP_OK) break;
+            for (uint32_t k = 0; k < 4096; k += 16)
+                if (buf[k] == 'S' && headerOk(buf + k)) { at = off + k; break; }
+        }
+        free(buf);
+        Serial.printf("[upd] art: %s the updater's copy (%u ms)\n", at == UINT32_MAX ? "did not find" : "found", (unsigned)(millis() - t0));
+        if (at == UINT32_MAX) return nullptr;
+        pr.begin("sqwart", false); pr.putUInt("at", at); pr.end();
+    }
+    const uint32_t base = at & ~0xFFFFu;
+    const void* ptr = nullptr;
+#if ESP_IDF_VERSION_MAJOR >= 5
+    esp_partition_mmap_handle_t mh;
+#define MAP_DATA ESP_PARTITION_MMAP_DATA
+#define UNMAP esp_partition_munmap
+#else
+    spi_flash_mmap_handle_t mh;
+#define MAP_DATA SPI_FLASH_MMAP_DATA
+#define UNMAP spi_flash_munmap
+#endif
+    if (esp_partition_mmap(part, base, at - base + UpdArt::HEADS_SIZE, MAP_DATA, &ptr, &mh) != ESP_OK) {
+        Serial.println("[upd] art: could not map the updater's copy"); return nullptr;
+    }
+    const uint8_t* b = (const uint8_t*)ptr + (at - base);
+    uint32_t x = 0x811C9DC5;
+    for (uint32_t i = 16; i < UpdArt::HEADS_SIZE; i++) x = (x ^ b[i]) * 0x01000193u;
+    if (x != UpdArt::HEADS_HASH) {
+        UNMAP(mh);
+        pr.begin("sqwart", false); pr.remove("at"); pr.end();
+        Serial.println("[upd] art: the updater's copy does not match");
+        return nullptr;
+    }
+    return b;   // mapped for good: two flash pages, no RAM
+}
+#endif
+
+bool bindHeads() {
+    if (s_headsBound) return true;
+#if defined(SQW_SHARE_HEADS) && !defined(SQW_UPDATER)
+    const uint8_t* b = findShared();
+    if (!b) return false;
+#else
+    const uint8_t* b = UpdArt::HEADS_BLOB;
+#endif
+    UpdArt::bindHeads(b, PICS);
+    s_headsBound = true;
+    return true;
+}
 
 TFT_eSPI* s_tft = nullptr;
 // The picture is composed W x H and placed at OX, OY on a PW x PH panel. It is
@@ -85,7 +165,20 @@ char s_from[24] = "", s_to[24] = "";
 
 // The ESP32-P4 boards' TFT_eSPI has no DMA, and their panels never take the
 // direct path anyway (the Tab5 draws into the frame): plain pushes there.
-#if defined(CONFIG_IDF_TARGET_ESP32P4)
+// Plain pushes too on an ESP32-S3 whose panel has no MISO and sits on the
+// default SPI2 port: there TFT_eSPI's initDMA() hands the IDF driver the MOSI
+// pin as MISO as well, the pin is rewired, and every push after it goes
+// nowhere. The Cardputer ADV (no PSRAM, so the intro took this direct path)
+// showed a solid purple screen from 1.54.0, when the intro arrived (#224).
+// The boards that want DMA there move the panel to SPI3 with USE_HSPI_PORT.
+// (By here TFT_eSPI has already turned the -1 into the MOSI pin, so that is
+// what is tested.)
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(TFT_MISO) && defined(TFT_MOSI) && !defined(USE_HSPI_PORT)
+#if TFT_MISO < 0 || TFT_MISO == TFT_MOSI
+#define SQW_INTRO_NO_DMA 1
+#endif
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32P4) || defined(SQW_INTRO_NO_DMA)
 #define DMA_PUSH(x, y, w, h, p) s_tft->pushImage(x, y, w, h, p)
 #define DMA_WAIT()              do {} while (0)
 #define DMA_INIT(t)             do {} while (0)
@@ -653,8 +746,12 @@ void task(void*) {
 
 }  // namespace
 
+bool artReady() { return bindHeads(); }
+void forgetArt() { s_headsBound = false; }
+
 void begin(TFT_eSPI& tft, const char* from, const char* to) {
     s_tft = &tft;
+    bindHeads();
     fit(tft.width(), tft.height());
     snprintf(s_from, sizeof s_from, "%s", from ? from : "");
     snprintf(s_to, sizeof s_to, "%s", to ? to : "");
@@ -685,6 +782,7 @@ void setFrameTarget(uint8_t* fb, int fw, int fh) {
 // downloaded by SquachWatch itself (everything but the updater-layout CYDs):
 // drawn from the loop into the frame (setFrameTarget first), no task.
 bool beginInApp(TFT_eSPI& tft, uint8_t* lend, size_t len, const char* from, const char* to) {
+    if (!bindHeads()) return false;
     s_tft = &tft;
     fit(s_fb ? s_fbW : tft.width(), s_fb ? s_fbH : tft.height());
     const size_t strip = (size_t)W * SH * 2;
@@ -778,6 +876,7 @@ const Scene* s_rec = nullptr;
 int s_recN = 0;
 uint32_t s_recTotal = 0, s_recHome = 0;
 bool s_bootOn = false;
+bool s_showCut = false;   // the show's cut: no STARTING bar
 char s_bootLine[64] = "", s_ver[16] = "";
 const char* s_signoff = SIGNOFF[0];
 const char* s_quip = QUIPS[0];
@@ -905,7 +1004,8 @@ void bootFrame(uint32_t ms) {
     // the strip's layout: the title on the left, the version, steps and status stacked right
     const int pad = (int)lroundf(4 * k);
     const int rightH = 8 * big + pad + 8 * big;
-    const int lowerH = (int)(2 * k) + pad + max(s_mdBot - s_mdTop, rightH) + pad, ly = H - lowerH;
+    // the show's cut has no strip: its room goes to him, so the face punch-in fills the screen
+    const int lowerH = s_showCut ? (int)lroundf(4 * k) : (int)(2 * k) + pad + max(s_mdBot - s_mdTop, rightH) + pad, ly = H - lowerH;
     const int titleY = ly + (int)(2 * k) + pad - s_mdTop, row1 = ly + (int)(2 * k) + pad, row2 = row1 + 8 * big + pad;
     const int step = min(5, (int)(prog * 6));
 
@@ -962,8 +1062,9 @@ void bootFrame(uint32_t ms) {
         dashDir = right ? 1 : -1; dashX0 = (int)lroundf(x - 65); dashTop = (int)lroundf(foot - 110 - hop);
     } else if (sc.k == SK::CARD && sc.act == Act::PUNCH && at >= 50) {
         const Pic& P = PICS[UpdArt::CHEER0];
-        const float faceTop = P.fy - 48, faceBot = P.mx >= 0 ? P.my + P.mh + 14 : P.fy + 52;
-        const float S = (ly - areaTop) * 1.05f / (faceBot - faceTop);
+        // the boot crops in on his face; the show's cut keeps his whole head, hair to chin
+        const float faceTop = s_showCut ? 0.0f : P.fy - 48, faceBot = P.mx >= 0 ? P.my + P.mh + 14 : P.fy + 52;
+        const float S = (ly - areaTop) * (s_showCut ? 0.94f : 1.05f) / (faceBot - faceTop);
         const int shake = at < 260 ? (int)lround((rnd(ms / 30) - 0.5) * 8 * k) : 0;
         hx = (int)lroundf(W / 2.0f - P.fx * S) + shake;
         hy = (int)lroundf(areaTop + (ly - areaTop) / 2.0f - (faceTop + faceBot) / 2 * S) + shake / 2;
@@ -1077,7 +1178,7 @@ void bootFrame(uint32_t ms) {
                 osd = strip = true;
                 break;
         }
-        if (strip) {   // the strip along the bottom
+        if (strip && !s_showCut) {   // the strip along the bottom (not in the show's cut)
             fill(0, ly, W, lowerH, BLACK); fill(0, ly, W, (int)(2 * k), VPINK);
             word(8 * k, titleY, "SQUACHWATCH", false, 1.0f, VPINK);
             textR(W - (int)(8 * k), row1, s_ver, GREY, big);
@@ -1122,7 +1223,9 @@ void stutter(const char* s, char* out, size_t cap) {
 
 }  // namespace
 
+void setShowCut(bool on) { s_showCut = on; }
 bool beginBoot(TFT_eSPI& tft, uint8_t* lend, size_t len, bool full, const char* version) {
+    if (!bindHeads()) return false;
     s_tft = &tft;
     fit(tft.width(), tft.height());
     const size_t strip = (size_t)W * SH * 2;

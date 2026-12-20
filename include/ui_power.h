@@ -22,6 +22,11 @@ enum class PowerRow : uint8_t {
     IDLE_AFTER,
     CPU_CLOCK,
     WAKE_ON_ALERT,
+    // SCREEN CARE (fork): burn-in avoidance, not under LOW POWER.
+    PIXEL_SHIFT,
+    IDLE_DIM,
+    NIGHT_DIM,
+    SCREEN_WIPE,
 #if defined(TWATCH_S3)
     RADIO_DUTY,     // the watch only; also on the WATCH group in settings
 #endif

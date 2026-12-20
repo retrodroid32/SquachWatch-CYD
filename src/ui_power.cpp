@@ -66,6 +66,7 @@ static void rowContent(PowerRow r, char* valBuf, size_t valBufN,
         }
         case PowerRow::DIM_LEVEL:
             label = "DIM TO -  +";
+            dimmed = false;   // also how far DIM WHEN IDLE and NIGHT DIM go (fork)
             if (!Settings::dimLevel()) snprintf(valBuf, valBufN, "OFF");
             else snprintf(valBuf, valBufN, "%u%%", (unsigned)(Settings::dimLevel() * 100 / 255));
             value = valBuf;
@@ -92,6 +93,29 @@ static void rowContent(PowerRow r, char* valBuf, size_t valBufN,
         }
         case PowerRow::WAKE_ON_ALERT:
             label = "WAKE ON ALERT"; value = Settings::wakeOnAlert() ? "ON" : "OFF";
+            dimmed = false;   // the SCREEN CARE dims wake for alerts by it too
+            break;
+        // SCREEN CARE: they act whether LOW POWER is on or not.
+        case PowerRow::PIXEL_SHIFT:
+            label = "PIXEL SHIFT"; value = Settings::pixelShift() ? "ON" : "OFF";
+            dimmed = false;
+            break;
+        case PowerRow::IDLE_DIM: {
+            label = "DIM WHEN IDLE";
+            const uint16_t sec = Settings::idleDimSec();
+            if (!sec) snprintf(valBuf, valBufN, "OFF");
+            else      snprintf(valBuf, valBufN, "%umin", (unsigned)(sec / 60));
+            value = valBuf;
+            dimmed = false;
+            break;
+        }
+        case PowerRow::NIGHT_DIM:
+            label = "NIGHT DIM"; value = Settings::nightDimName();
+            dimmed = false;
+            break;
+        case PowerRow::SCREEN_WIPE:
+            label = "SCREEN WIPE"; value = Settings::screenWipeName();
+            dimmed = false;
             break;
 #if defined(TWATCH_S3)
         case PowerRow::RADIO_DUTY:

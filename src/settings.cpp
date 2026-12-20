@@ -212,6 +212,19 @@ static const uint8_t  IDLE_CPU_DEFAULT   = 2;   // no change asleep
 static uint8_t  s_bleIx        = BLE_LISTEN_DEFAULT;
 static uint8_t  s_idleCpuIx    = IDLE_CPU_DEFAULT;
 static bool     s_wakeOnAlert  = true;
+// SCREEN CARE (fork)
+static bool     s_pixelShift   = true;
+static uint8_t  s_idleDimIx    = 0;
+static uint8_t  s_nightDimIx   = 0;
+static uint8_t  s_screenWipe   = 0;
+static const uint16_t IDLE_DIMS[] = { 0, 120, 300, 600, 1800 };
+static const uint8_t  IDLE_DIMS_N = sizeof(IDLE_DIMS) / sizeof(IDLE_DIMS[0]);
+struct NightSpan { uint8_t from, to; const char* name; };
+static const NightSpan NIGHTS[] = {
+    { 0, 0, "OFF" }, { 22, 6, "10P-6A" }, { 23, 7, "11P-7A" }, { 0, 6, "12A-6A" }, { 1, 7, "1A-7A" },
+};
+static const uint8_t NIGHTS_N = sizeof(NIGHTS) / sizeof(NIGHTS[0]);
+static const char* const WIPE_NAMES[] = { "OFF", "HOURLY", "EVERY 4H", "3 AM" };
 static bool     s_quietTrack   = true;
 static bool     s_privacy      = false;
 static bool     s_sensing      = false;
@@ -292,6 +305,7 @@ static bool    s_updateCheck  = true;
 static bool    s_showWifiIcon = true;
 static bool    s_showSdIcon   = true;
 static uint8_t s_keyLight     = 0;    // KEYBOARD LIGHT: OFF, the keyboard chip's own start-up state
+static bool    s_newsFeed     = false;   // NEWS FEED: real headlines at boot, off from new
 static uint8_t s_timeZone     = 10;   // UTC in Clock's table
 static bool    s_tzChosen     = false;
 static const char* const LIGHT_IDLE_NAMES[]  = { "OFF", "BREATHE", "SOLID" };
@@ -460,6 +474,23 @@ void setWatchPlus() {
     s_watchPlus = true;
     s_prefs.putBool("wPlus", true);
 }
+bool pixelShift() { return s_pixelShift; }
+void togglePixelShift() { s_pixelShift = !s_pixelShift; s_prefs.putBool("scShift", s_pixelShift); }
+uint16_t idleDimSec() { return IDLE_DIMS[s_idleDimIx < IDLE_DIMS_N ? s_idleDimIx : 0]; }
+void cycleIdleDim() { s_idleDimIx = (uint8_t)((s_idleDimIx + 1) % IDLE_DIMS_N); s_prefs.putUChar("scIdleDim", s_idleDimIx); }
+uint8_t nightDimIx() { return s_nightDimIx < NIGHTS_N ? s_nightDimIx : 0; }
+void cycleNightDim() { s_nightDimIx = (uint8_t)((s_nightDimIx + 1) % NIGHTS_N); s_prefs.putUChar("scNight", s_nightDimIx); }
+const char* nightDimName() { return NIGHTS[nightDimIx()].name; }
+bool nightDimNow(uint8_t hour) {
+    const uint8_t i = nightDimIx();
+    if (!i) return false;
+    const NightSpan& n = NIGHTS[i];
+    return n.from < n.to ? (hour >= n.from && hour < n.to) : (hour >= n.from || hour < n.to);
+}
+uint8_t screenWipe() { return s_screenWipe < 4 ? s_screenWipe : 0; }
+void cycleScreenWipe() { s_screenWipe = (uint8_t)((s_screenWipe + 1) % 4); s_prefs.putUChar("scWipe", s_screenWipe); }
+const char* screenWipeName() { return WIPE_NAMES[screenWipe()]; }
+
 void toggleWakeOnAlert() {
     s_wakeOnAlert = !s_wakeOnAlert;
     s_prefs.putBool("pwrWake", s_wakeOnAlert);
@@ -790,6 +821,10 @@ void load() {
     if (s_bleIx > 2)     s_bleIx = BLE_LISTEN_DEFAULT;
     if (s_idleCpuIx > 2) s_idleCpuIx = IDLE_CPU_DEFAULT;
     s_wakeOnAlert  = s_prefs.getBool("pwrWake", true);
+    s_pixelShift   = s_prefs.getBool("scShift", true);
+    s_idleDimIx    = s_prefs.getUChar("scIdleDim", 0);
+    s_nightDimIx   = s_prefs.getUChar("scNight", 0);
+    s_screenWipe   = s_prefs.getUChar("scWipe", 0);
     s_quietTrack   = s_prefs.getBool("qTrack", true);
     s_privacy      = s_prefs.getBool("privacy", false);
     s_sensing      = s_prefs.getBool("sensing", false);
@@ -868,6 +903,7 @@ void load() {
     s_showSdIcon   = s_prefs.getBool("sdIco", true);
     s_keyLight     = s_prefs.getUChar("kbdLight", 0);
     if (s_keyLight > 2) s_keyLight = 0;
+    s_newsFeed     = s_prefs.getBool("news", false);
     s_timeZone     = s_prefs.getUChar("tz", 10);
     s_tzChosen     = s_prefs.getBool("tzSet", false);
     if (s_timeZone >= Clock::zoneCount()) s_timeZone = 10;
@@ -950,6 +986,10 @@ void deskActive(bool on) {
     if (s_prefs.getBool("deskOn", false) != on) s_prefs.putBool("deskOn", on);
 }
 bool deskWanted() { return s_prefs.getBool("deskOn", false); }
+void signalActive(bool on) {
+    if (s_prefs.getBool("signalOn", false) != on) s_prefs.putBool("signalOn", on);
+}
+bool signalWanted() { return s_prefs.getBool("signalOn", false); }
 static void stepDeskBackground(int dir) {
     uint8_t b = (s_deskBg == 255) ? (uint8_t)s_background : s_deskBg;
     for (uint8_t i = 0; i < BACKGROUND_COUNT; i++) {
@@ -1267,6 +1307,12 @@ bool showSdIcon()           { return s_showSdIcon; }
 void toggleSdIcon()         { s_showSdIcon = !s_showSdIcon; s_prefs.putBool("sdIco", s_showSdIcon); }
 uint8_t keyLight()          { return s_keyLight; }
 void cycleKeyLight()        { s_keyLight = (uint8_t)((s_keyLight + 1) % 3); s_prefs.putUChar("kbdLight", s_keyLight); }
+#if defined(SQW_BENCH_NEWS)
+bool newsFeed()             { return true; }   // bench: the feed test, whatever the setting says
+#else
+bool newsFeed()             { return s_newsFeed; }
+#endif
+void toggleNewsFeed()       { s_newsFeed = !s_newsFeed; s_prefs.putBool("news", s_newsFeed); }
 uint8_t     timeZone()      { return s_timeZone; }
 const char* timeZoneName()  { return Clock::zoneName(s_timeZone); }
 bool        timeZoneChosen(){ return s_tzChosen; }
