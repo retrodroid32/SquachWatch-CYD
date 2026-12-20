@@ -22,6 +22,7 @@ Just want to flash a board and go? **[Open the web flasher](https://squachwatch.
 - [Touch is off, the screen is white, the colours are wrong](#touch-is-off-the-screen-is-white-the-colours-are-wrong)
 - [GPS and LoRa](#gps-and-lora)
 - [What's with the Sasquach on the screen?](#whats-with-the-sasquach-on-the-screen)
+- [What's NEWSROOM?](#whats-newsroom)
 - [Is this legal?](#is-this-legal)
 - [Bugs, contributing and the license](#bugs-contributing-and-the-license)
 
@@ -48,7 +49,7 @@ Everything on the [web flasher](https://squachwatch.com/), with the names it use
 | 3.5" capacitive (ESP32-3248S035C) | Capacitive | Yes | 80 MHz only. Contributed by VV-B0Y. |
 | AWOK 2.4" (ESP32 Marauder v6.1) | Resistive | Yes | No rotate button; it stays in one orientation. |
 | RL Phantom 2.4" (ESP32-2432S024R) | Resistive | Yes | Only the resistive one (R). The capacitive one isn't on the flasher. |
-| Freenove ESP32-S3 2.8" (FNK0104) | Capacitive | Yes | The release notes name the FNK0104B, the touch version. |
+| Freenove ESP32-S3 2.8" (FNK0104) | Capacitive | Yes | The release notes name the FNK0104B, the touch version. Leave 80 MHz unticked: some of these screens flicker or tear at 80. |
 | Elecrow CrowPanel Advance 7.0 | Capacitive | BETA | Draws the small-screen layout doubled. Has a buzzer. Notes in [CROWPANEL7.md](CROWPANEL7.md). |
 | RockBase NM-CYD-C5 2.8" (ESP32-C5) | Resistive | Yes | The only board that scans 5 GHz WiFi too. Contributed by quietradio. Notes in [NM-CYD-C5.md](NM-CYD-C5.md). |
 | M5Stack StickS3 | None, two buttons | Yes | Tiny 1.14" screen, landscape only. Front click next, front hold select, side click back, side hold home. Shake and knock poke Squachy. Controls in [SMALL-BOARDS.md](SMALL-BOARDS.md). |
@@ -86,6 +87,8 @@ On first boot it'll walk you through a touch calibration, a colour check and a q
 
 Want to build from source instead? Grab [PlatformIO](https://platformio.org/) and follow [BUILD.md](BUILD.md).
 
+**Got a Cardputer Zero?** It isn't flashed: SquachWatch is a Linux app on it. Pick **M5Stack Cardputer Zero** on the flasher (under LINUX APP) to download it, then copy it over and `sudo apt install` it, as the page shows. **It needs a USB WiFi adapter that supports monitor mode** plugged into the Zero; the Zero's own WiFi can't do it, so without one SquachWatch only sees Bluetooth. Steps in the [README](../README.md#cardputer-zero).
+
 ## How do I update it?
 
 Go to **Settings > SYSTEM > UPDATE FIRMWARE**. The screen shows the version you're running and offers:
@@ -114,6 +117,7 @@ Yes, a little, and I'd rather you hear it from me. Older versions of this FAQ sa
 |---|---|---|
 | **Bluetooth scan requests.** To get a device's name, the scanner sometimes asks it for more ("active" scanning). It starts passive and only asks while the room is quiet enough. Like any Bluetooth scanner that asks, the board itself is briefly visible to anything listening for those requests. | While detecting | There's no menu switch for this. |
 | **A short WiFi visit at boot.** If you've saved a WiFi network, the board joins it for a few seconds at boot, asks squachwatch.com for the latest version of its build, sets its clock over the internet, and lets go before detection starts. | Every boot, only with a saved network | **UPDATE CHECK** to OFF (Settings > SYSTEM), or remove your networks under **WIFI NETWORKS**. |
+| **NEWSROOM headlines.** With NEWS FEED on, the same boot visit also asks news.squachwatch.com for about a dozen headlines (Hacker News, CISA, EFF, OWASP releases), cleaned up there first. Nothing is sent but the request. | Every boot, only with NEWS FEED on and a saved network | It's **off by default**. Settings > SYSTEM > **NEWS FEED**. |
 | **WiFi for an update you asked for.** | Only when you tap UPDATE OVER WIFI, or accept a squad update | Don't tap it. |
 | **A Bluetooth update server.** S3 boards only. | Only while the UPDATE OVER BLUETOOTH screen is open | Leave that screen. |
 | **SquachMesh adverts.** A Bluetooth advert every 1.5 seconds with a fixed address, your Squachy's name and outfit. Messages, heads-ups and squad updates ride on it. | Only with **TRANSMIT** on | It's **off by default**, behind a warning screen that literally says THIS MAKES YOU TRACKABLE. Settings > SQUACHMESH > TRANSMIT. |
@@ -279,7 +283,25 @@ That's Squachy. The detection is the *why*, Squachy is the *fun*. He reacts to w
 
 Other things hiding in Settings: the SQUACHY-DEX (a card per detection type with your record), BINGO, Squachy's diary, and DESK SETTINGS, for the desk clock that MODE opens.
 
-**Don't want him?** Use **TERMINAL MODE**: the **MODE** button on the main screen, twice (the desk, then terminal). On the StickS3 it's **Settings > BEHAVIOR > TERMINAL MODE**. It used to be called BORING MODE. It swaps him for a dashboard built for the tool itself: a LOG you can sort by time, kind, device or signal, an AIR graph, COUNTS by kind and the LATEST catch, with WATCH, HUNT, INFO and IGNORE a tap away. Detection is exactly the same, and it stays that way through restarts. MODE again brings him back.
+**Don't want him?** Use **TERMINAL MODE**: the **MODE** button on the main screen, twice (NEWSROOM, then terminal). A third press is the desk, and the desk's MODE comes back round to him. On the StickS3 it's **Settings > BEHAVIOR > TERMINAL MODE**. It used to be called BORING MODE. It swaps him for a dashboard built for the tool itself: a LOG you can sort by time, kind, device or signal, an AIR graph, COUNTS by kind and the LATEST catch, with WATCH, HUNT, INFO and IGNORE a tap away. Detection is exactly the same, and it stays that way through restarts. MODE again brings him back.
+
+## What's NEWSROOM?
+
+The first stop on **MODE**, straight from the main screen: the detection log as a late-night newscast. Every device in the room is a guest on the monitor, a serious catch is BREAKING NEWS, there are field reports, the signal weather, commercials, viewer mail from your squad and a band, and every third episode the cast goes to the movies. Detection is exactly the same as on any other screen. The [README](../README.md#newsroom) has the full tour.
+
+**It keeps interrupting with BREAKING NEWS.** It shouldn't, much: BREAKING only runs the first time the show sees a device, and again if a tracker starts following you. When it does, tap **YAH, I KNOW** in the ticker to snooze that device for an hour. Three or more at once share one ROUNDUP card.
+
+**It's 3 AM and the news turned into something weird.** That's **[sw] squachwatch**, the late-night block: white words on black, a call-in hour, a cooking show that sets itself on fire, infomercials for nothing. It runs 3 to 6 AM, and with no clock set, for twenty minutes about every two hours. **NEXT** goes back to the news, and the faint **[sw]** in the remote's bottom-left corner turns it on or off whenever you like.
+
+**Someone keeps hijacking the show.** That's the WE INTERRUPT THIS PROGRAM bit, about once an hour: one of the cast up close for a few seconds, then the show carries on. Tap to send it away early. It never cuts into movie night, BREAKING NEWS or [sw].
+
+**How do I skip something?** Tap any empty spot for the remote and press **NEXT**, or turn a segment off for good with the remote's segment keys. On the T-Deck, roll the trackball right.
+
+**How do I get back to the normal screen?** Hold anywhere for a second and a half. The **MODE** chip on the show steps on to TERMINAL MODE instead, then the desk, then Squachy.
+
+**Where do the real headlines come from?** Nowhere, until you turn on **NEWS FEED** in Settings > SYSTEM. Then, once per boot, the board asks news.squachwatch.com for about a dozen headlines (CISA, EFF, Hacker News, OWASP releases), cleaned up and with politics filtered out. See [Does it transmit anything?](#does-it-transmit-anything) for exactly what that request carries.
+
+**Why isn't it on my board?** On the StickS3, MODE is the keychain mode, so there's no show. A classic CYD still on the old two-slot layout needs its [MOVE + UPDATE](#how-do-i-update-it) first.
 
 ## Is this legal?
 

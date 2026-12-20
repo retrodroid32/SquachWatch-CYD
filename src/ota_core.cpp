@@ -232,7 +232,16 @@ static uint8_t  s_newsN = 0;
 static bool verParts(const char* s, unsigned v[3]) {
     if (!s) return false;
     if (*s == 'v' || *s == 'V') s++;
-    return sscanf(s, "%u.%u.%u", &v[0], &v[1], &v[2]) == 3;
+    // By hand, not sscanf: in the updater this was the only scanf, and
+    // dropping it took about 26 KB off that 1 MB program.
+    for (int i = 0; i < 3; i++) {
+        if (i && *s++ != '.') return false;
+        if (*s < '0' || *s > '9') return false;
+        unsigned n = 0;
+        while (*s >= '0' && *s <= '9') { n = n * 10 + (unsigned)(*s - '0'); s++; }
+        v[i] = n;
+    }
+    return true;
 }
 static bool verNewer(const char* a, const char* b) {   // a newer than b
     unsigned x[3], y[3];
@@ -741,6 +750,27 @@ const char* testVersionDecision(const char* version) {
     s_imgVer[0] = 0;
     return out;
 }
+
+void peekReset() {
+    lock();
+    s_tagMatch  = 0;
+    s_verTaking = false;
+    s_verFound  = false;
+    s_imgVer[0] = 0;
+    unlock();
+}
+bool peekFeed(const uint8_t* data, size_t len) {
+    lock();
+    scanVersion(data, len);
+    const bool found = s_verFound;
+    unlock();
+    return found;
+}
+Fail peekVerdict() {
+    if (!s_verFound) return Fail::TOO_OLD;   // no marker: v1.19.0 or older, which finish() refuses too
+    return verNewer(runningVersion(), s_imgVer) ? Fail::TOO_OLD : Fail::NONE;
+}
+const char* peekVersion() { return s_verFound ? s_imgVer : ""; }
 
 void abort() {
     lock();
