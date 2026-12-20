@@ -1,2 +1,2 @@
-V151-TRIAL-31
-2.8" CYD: SD card at 20 MHz (4 MHz fallback) for ALLEY CAT lag; otherwise TRIAL-30
+V151-TRIAL-32
+upstream v1.55.1 merged (NEWSROOM on Freenoves/T-Deck); SCREEN CARE burn-in settings on POWER SAVER; CYD SD 20 MHz
