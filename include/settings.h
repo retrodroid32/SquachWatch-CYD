@@ -326,6 +326,29 @@ namespace Settings {
     // worse than useless.
     bool       wakeOnAlert();
     void       toggleWakeOnAlert();
+
+    // ---- SCREEN CARE (fork): burn-in avoidance, on the POWER SAVER screen
+    // but not under its master switch -- these act whatever LOW POWER says.
+    // PIXEL SHIFT: the title-bar icons and every button drift a pixel around
+    // a small orbit every two minutes, so they never sit on the same pixels.
+    bool       pixelShift();
+    void       togglePixelShift();
+    // DIM WHEN IDLE: seconds of no touch before the backlight drops to
+    // dimLevel(), POWER SAVER or not. 0 = off. Alerts still wake it.
+    uint16_t   idleDimSec();
+    void       cycleIdleDim();
+    // NIGHT DIM: between these local hours (a trusted clock only) the screen
+    // dims after a minute without a touch. nightDimIx() 0 = off.
+    uint8_t    nightDimIx();
+    void       cycleNightDim();
+    const char* nightDimName();
+    bool       nightDimNow(uint8_t hour);
+    // SCREEN WIPE: a few seconds of full-screen colour, on the main screen or
+    // the desk, while nobody is using it. 0 = off, 1 = hourly, 2 = every 4
+    // hours, 3 = nightly at 3 AM (needs the clock).
+    uint8_t    screenWipe();
+    void       cycleScreenWipe();
+    const char* screenWipeName();
     // TAGS + RINGS on the watch: AirTags, Tiles, Samsung and Google tags and
     // Ring cameras are logged but never interrupt -- no card, no buzz, no
     // screen waking. On by default: a commute is fifty AirTags an hour.

@@ -4576,6 +4576,68 @@ static bool onRawScanScreen() {
 #endif
         ;
 }
+// ---- SCREEN CARE (fork) ----------------------------------------------------
+// See the note above loop()'s main switch. True while a wipe holds the screen.
+static inline void pushFrame(int x, int y);
+static void enterClear();
+static void enterDesk();
+static bool screenCareTick(uint32_t now, bool touchDown) {
+    // PIXEL SHIFT: the orbit.
+    {
+        static const int8_t ORBIT[9][2] = { {0,0},{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1} };
+        static uint8_t step = 0;
+        static uint32_t at = 0;
+        if (!Settings::pixelShift()) { if (step) { step = 0; Theme::setBurnShift(0, 0); } }
+        else if (now - at > 120000UL) {
+            at = now;
+            step = (uint8_t)((step + 1) % 9);
+            Theme::setBurnShift(ORBIT[step][0], ORBIT[step][1]);
+        }
+    }
+
+    // SCREEN WIPE.
+    static uint32_t wipeStart = 0;       // 0 = not wiping
+    static uint32_t lastWipe = 0;        // millis() of the last one
+    static uint32_t lastWipeDay = 0;     // the 3 AM one, by local day
+    static const uint32_t WIPE_MS = 6000;
+    const uint8_t mode = Settings::screenWipe();
+    const bool calm = (state == AppState::CLEAR || state == AppState::DESK) &&
+                      now - lastTouch > 60000UL;
+    if (!wipeStart) {
+        if (!mode || !calm) return false;
+        bool due = false;
+        if (mode == 1 || mode == 2) {
+            const uint32_t every = mode == 1 ? 3600000UL : 4UL * 3600000UL;
+            if (!lastWipe) lastWipe = now;            // first one a full period after boot
+            due = now - lastWipe >= every;
+        } else if (Clock::trusted() && Clock::hour() == 3 && Clock::localDay() != lastWipeDay) {
+            due = true;
+        }
+        if (!due) return false;
+        wipeStart = now;
+        if (wipeStart == 0) wipeStart = 1;
+        Serial.println("[screen] wipe");
+    }
+    const uint32_t e = now - wipeStart;
+    if (touchDown || e >= WIPE_MS || !(state == AppState::CLEAR || state == AppState::DESK)) {
+        wipeStart = 0;
+        lastWipe = now;
+        if (Clock::trusted()) lastWipeDay = Clock::localDay();
+        if (touchDown) lastTouch = now;
+        // Every row of the panel was painted over: the screen starts again.
+        FramePush::invalidate();
+        if (state == AppState::DESK) enterDesk(); else enterClear();
+        return false;
+    }
+    // Black, white, red, green, blue, then white again: every sub-pixel
+    // fully on and fully off, a second each.
+    static const uint16_t SWEEP[6] = { TFT_BLACK, TFT_WHITE, TFT_RED, TFT_GREEN, TFT_BLUE, TFT_WHITE };
+    TFT_eSPI& t = *canvas;
+    t.fillScreen(SWEEP[(e / 1000) % 6]);
+    if (canvas != &tft) pushFrame(0, 0);
+    return true;
+}
+
 static void enterClear() {
     s_logClearArmedAt = 0;          // a CLR armed on LOG does not outlive it
     if (s_logFromSignal) { s_logFromSignal = false; s_backToSignal = true; }   // out of the LOG the show opened: back to the show
@@ -11212,6 +11274,14 @@ void loop() {
 #if defined(BOOT_SIGNAL)
     if (s_showIntro && state != AppState::SIGNAL) showIntroEnd(now, false);   // left the show some other way
 #endif
+    // ---- SCREEN CARE (fork): burn-in avoidance ---------------------------
+    // PIXEL SHIFT walks the chrome round a nine-step orbit, a step every two
+    // minutes. SCREEN WIPE, when due, takes the screen for a few seconds of
+    // full-screen colour instead of this pass's frame (the radios keep going
+    // above) -- only on the main screen or the desk, never with an alert up,
+    // and only once nobody has touched it for a minute; a touch ends it.
+    if (screenCareTick(now, touchJustDown)) {
+    } else
     switch (state) {
         case AppState::BOOT: {
             bool introOver = false;
@@ -14271,6 +14341,13 @@ void loop() {
                             applyCpuClock();
                             break;
                         case PowerRow::WAKE_ON_ALERT: Settings::toggleWakeOnAlert(); break;
+                        case PowerRow::PIXEL_SHIFT:
+                            Settings::togglePixelShift();
+                            if (!Settings::pixelShift()) Theme::setBurnShift(0, 0);
+                            break;
+                        case PowerRow::IDLE_DIM:      Settings::cycleIdleDim(); break;
+                        case PowerRow::NIGHT_DIM:     Settings::cycleNightDim(); break;
+                        case PowerRow::SCREEN_WIPE:   Settings::cycleScreenWipe(); break;
 #if defined(TWATCH_S3)
                         case PowerRow::RADIO_DUTY:    Settings::cycleRadioDuty(); break;
 #endif
@@ -15075,6 +15152,17 @@ void loop() {
         // Desk mode is a clock; a clock that goes dark is not there.
         bool wantDim = timeoutSec && idleMs > (uint32_t)timeoutSec * 1000UL &&
                        !(Settings::wakeOnAlert() && alerting) && state != AppState::DESK;
+        // SCREEN CARE (fork, burn-in). DIM WHEN IDLE: the same dim, POWER
+        // SAVER or not, and on the desk too -- a clock face is the most
+        // static picture there is. NIGHT DIM: in its hours, after a minute
+        // without a touch (a trusted clock only). Alerts still wake both.
+        {
+            const bool alertUp = Settings::wakeOnAlert() && alerting;
+            const uint16_t idleDim = Settings::idleDimSec();
+            if (idleDim && idleMs > (uint32_t)idleDim * 1000UL && !alertUp) wantDim = true;
+            if (Settings::nightDimIx() && Clock::trusted() && Settings::nightDimNow(Clock::hour()) &&
+                idleMs > 60000UL && !alertUp) wantDim = true;
+        }
 #if defined(TWATCH_S3)
         // On the cable the watch stays lit; on battery the timeout always runs
         // (see Settings::screenTimeoutSec), unless it is set to NEVER.

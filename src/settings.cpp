@@ -212,6 +212,19 @@ static const uint8_t  IDLE_CPU_DEFAULT   = 2;   // no change asleep
 static uint8_t  s_bleIx        = BLE_LISTEN_DEFAULT;
 static uint8_t  s_idleCpuIx    = IDLE_CPU_DEFAULT;
 static bool     s_wakeOnAlert  = true;
+// SCREEN CARE (fork)
+static bool     s_pixelShift   = true;
+static uint8_t  s_idleDimIx    = 0;
+static uint8_t  s_nightDimIx   = 0;
+static uint8_t  s_screenWipe   = 0;
+static const uint16_t IDLE_DIMS[] = { 0, 120, 300, 600, 1800 };
+static const uint8_t  IDLE_DIMS_N = sizeof(IDLE_DIMS) / sizeof(IDLE_DIMS[0]);
+struct NightSpan { uint8_t from, to; const char* name; };
+static const NightSpan NIGHTS[] = {
+    { 0, 0, "OFF" }, { 22, 6, "10P-6A" }, { 23, 7, "11P-7A" }, { 0, 6, "12A-6A" }, { 1, 7, "1A-7A" },
+};
+static const uint8_t NIGHTS_N = sizeof(NIGHTS) / sizeof(NIGHTS[0]);
+static const char* const WIPE_NAMES[] = { "OFF", "HOURLY", "EVERY 4H", "3 AM" };
 static bool     s_quietTrack   = true;
 static bool     s_privacy      = false;
 static bool     s_sensing      = false;
@@ -461,6 +474,23 @@ void setWatchPlus() {
     s_watchPlus = true;
     s_prefs.putBool("wPlus", true);
 }
+bool pixelShift() { return s_pixelShift; }
+void togglePixelShift() { s_pixelShift = !s_pixelShift; s_prefs.putBool("scShift", s_pixelShift); }
+uint16_t idleDimSec() { return IDLE_DIMS[s_idleDimIx < IDLE_DIMS_N ? s_idleDimIx : 0]; }
+void cycleIdleDim() { s_idleDimIx = (uint8_t)((s_idleDimIx + 1) % IDLE_DIMS_N); s_prefs.putUChar("scIdleDim", s_idleDimIx); }
+uint8_t nightDimIx() { return s_nightDimIx < NIGHTS_N ? s_nightDimIx : 0; }
+void cycleNightDim() { s_nightDimIx = (uint8_t)((s_nightDimIx + 1) % NIGHTS_N); s_prefs.putUChar("scNight", s_nightDimIx); }
+const char* nightDimName() { return NIGHTS[nightDimIx()].name; }
+bool nightDimNow(uint8_t hour) {
+    const uint8_t i = nightDimIx();
+    if (!i) return false;
+    const NightSpan& n = NIGHTS[i];
+    return n.from < n.to ? (hour >= n.from && hour < n.to) : (hour >= n.from || hour < n.to);
+}
+uint8_t screenWipe() { return s_screenWipe < 4 ? s_screenWipe : 0; }
+void cycleScreenWipe() { s_screenWipe = (uint8_t)((s_screenWipe + 1) % 4); s_prefs.putUChar("scWipe", s_screenWipe); }
+const char* screenWipeName() { return WIPE_NAMES[screenWipe()]; }
+
 void toggleWakeOnAlert() {
     s_wakeOnAlert = !s_wakeOnAlert;
     s_prefs.putBool("pwrWake", s_wakeOnAlert);
@@ -791,6 +821,10 @@ void load() {
     if (s_bleIx > 2)     s_bleIx = BLE_LISTEN_DEFAULT;
     if (s_idleCpuIx > 2) s_idleCpuIx = IDLE_CPU_DEFAULT;
     s_wakeOnAlert  = s_prefs.getBool("pwrWake", true);
+    s_pixelShift   = s_prefs.getBool("scShift", true);
+    s_idleDimIx    = s_prefs.getUChar("scIdleDim", 0);
+    s_nightDimIx   = s_prefs.getUChar("scNight", 0);
+    s_screenWipe   = s_prefs.getUChar("scWipe", 0);
     s_quietTrack   = s_prefs.getBool("qTrack", true);
     s_privacy      = s_prefs.getBool("privacy", false);
     s_sensing      = s_prefs.getBool("sensing", false);

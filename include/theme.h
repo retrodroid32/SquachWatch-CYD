@@ -131,6 +131,10 @@ namespace Theme {
     // button in the top-left corner, and the rotate button in the
     // top-right corner (unless hidden, see setRotateIconVisible()).
     void drawTitleBar(TFT_eSPI& t, const char* title);
+    // PIXEL SHIFT (fork, burn-in): the title-bar glyphs and every button are
+    // drawn this many pixels off their place (-1..1 each). main.cpp walks it
+    // round a small orbit; hit boxes stay put, a pixel is nothing to a thumb.
+    void setBurnShift(int dx, int dy);
     // Where the title bar's right-hand icons begin: the rotate button
     // and the padlock, whichever are showing right now. The screen width
     // when neither is. The watch's corner clock stands just left of it.

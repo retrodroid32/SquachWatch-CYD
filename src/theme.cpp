@@ -215,11 +215,15 @@ static const int ROTATE_ICON_W = Theme::TITLE_ICON_W;
 static const int ROTATE_HIT_W  = 55;
 static const int ROTATE_HIT_H  = 50;
 
+// PIXEL SHIFT (fork): see setBurnShift().
+static int s_shx = 0, s_shy = 0;
+void setBurnShift(int dx, int dy) { s_shx = dx; s_shy = dy; }
+
 static void drawRotateIcon(TFT_eSPI& t, int w, int barH) {
     int x0 = w - ROTATE_ICON_W;
     t.fillRect(x0, 0, ROTATE_ICON_W, barH, BG);
-    int cx = x0 + ROTATE_ICON_W / 2;
-    int cy = barH / 2;
+    int cx = x0 + ROTATE_ICON_W / 2 + s_shx;
+    int cy = barH / 2 + s_shy;
     int r  = 6;
     // Ring sweeps clockwise from 30 to 330 degrees (drawArc's 0 is 12
     // o'clock), leaving a 60 degree gap centered at the top for the
@@ -252,8 +256,8 @@ static const int ICON_BOX_H      = Theme::TITLE_ICON_BAND_H;
 
 static void drawSettingsIcon(TFT_eSPI& t, int barH) {
     t.fillRect(0, 0, SETTINGS_ICON_W, barH, BG);
-    int cx = SETTINGS_ICON_W / 2;
-    int y0 = barH / 2 - 5;
+    int cx = SETTINGS_ICON_W / 2 + s_shx;
+    int y0 = barH / 2 - 5 + s_shy;
     t.drawFastHLine(cx - 9, y0,      18, CYAN);
     t.drawFastHLine(cx - 9, y0 + 5,  18, VAPOR_PINK);
     t.drawFastHLine(cx - 9, y0 + 10, 18, CYAN);
@@ -336,7 +340,7 @@ int titleBarRightIconsX(int w) { return controlsLeftX(w) - titleBarStatusW(); }
 
 // A microSD card, its corner clipped: green mounted, red failed, grey none.
 static void drawSdIcon(TFT_eSPI& t, int w, int barH) {
-    const int x0 = sdIconX(w), cx = x0 + SD_ICON_W / 2, cy = barH / 2;
+    const int x0 = sdIconX(w), cx = x0 + SD_ICON_W / 2 + s_shx, cy = barH / 2 + s_shy;
     t.fillRect(x0, 0, SD_ICON_W, barH, BG);
     const SdStatus st = s_sdStatus;
     const uint16_t ink = st == SdStatus::READY ? GREEN : st == SdStatus::ERROR ? RED : W95_SHADOW;
@@ -350,7 +354,7 @@ static void drawSdIcon(TFT_eSPI& t, int w, int barH) {
 
 // Three arcs and a dot, coloured by how the saved network last went.
 static void drawWifiIcon(TFT_eSPI& t, int w, int barH) {
-    const int x0 = wifiIconX(w), cx = x0 + WIFI_ICON_W / 2, cy = barH / 2;
+    const int x0 = wifiIconX(w), cx = x0 + WIFI_ICON_W / 2 + s_shx, cy = barH / 2 + s_shy;
     t.fillRect(x0, 0, WIFI_ICON_W, barH, BG);
     uint16_t ink = CYAN;
     switch (OtaWifi::savedResult(OtaWifi::savedUse())) {
@@ -369,8 +373,8 @@ static void drawWifiIcon(TFT_eSPI& t, int w, int barH) {
 static void drawLockIcon(TFT_eSPI& t, int w, int barH) {
     const int x0 = lockIconX(w);
     t.fillRect(x0, 0, LOCK_ICON_W, barH, BG);
-    const int cx = x0 + LOCK_ICON_W / 2;
-    const int cy = barH / 2;
+    const int cx = x0 + LOCK_ICON_W / 2 + s_shx;
+    const int cy = barH / 2 + s_shy;
     // A little shackle over a body.
     t.drawFastHLine(cx - 3, cy - 4, 6, AMBER);
     t.drawFastVLine(cx - 3, cy - 4, 3, AMBER);
@@ -829,6 +833,11 @@ void drawButton(TFT_eSPI& t, int x, int y, int w, int h,
 #endif
     uint16_t fill = pressed ? PURPLE : BG;
     uint16_t fg   = pressed ? labelOn(PURPLE) : CYAN;
+    // PIXEL SHIFT: drawn a pixel off its place. The screens that draw
+    // buttons every frame repaint the strip under them first, and the ones
+    // that draw them once only see the shift on their next redraw, so no
+    // stale edge is left either way.
+    x += s_shx; y += s_shy;
     t.fillRect(x, y, w, h, fill);
     t.drawRect(x, y, w, h, PURPLE);
     // Button labels are short and their boxes grew with the panel, so this is
