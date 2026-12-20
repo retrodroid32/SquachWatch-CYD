@@ -5,6 +5,11 @@
 #if defined(CYD35) || defined(NM_CYD_C5) || defined(TDECK_PLUS) || defined(WAVESHARE_C5) || defined(WS_C5_35)
 #include <TFT_eSPI.h>
 
+extern TFT_eSPI tft;
+#endif
+#if defined(CARDPUTER_ADV)
+extern SPIClass g_cardSpi;
+#endif
 // Upstream v1.55.2: the plain CYD's card wire (18/19/23) shares an SPI
 // engine with the screen, and TFT_eSPI's initDMA() (the updater intro's fast
 // push) routes MISO back to the screen's pin 12 -- the card goes deaf. This
@@ -14,11 +19,6 @@ static bool g_ownBus = false;
 void sdBusRestore() { (void)g_ownBus; }
 #else
 void sdBusRestore() { if (g_ownBus) spiAttachMISO(SPI.bus(), 19); }
-#endif
-extern TFT_eSPI tft;
-#endif
-#if defined(CARDPUTER_ADV)
-extern SPIClass g_cardSpi;
 #endif
 namespace SdCardBackend {
 bool mount(uint8_t files) {
