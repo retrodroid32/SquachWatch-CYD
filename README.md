@@ -4,7 +4,7 @@
 
 **This is retrodroid32's fork** of
 [skizzophrenic/SquachWatch-CYD](https://github.com/skizzophrenic/SquachWatch-CYD).
-v1.23.0 is built on upstream **v1.54.1**, with this fork's own GPS, SD,
+v1.24.0 is built on upstream **v1.55.2**, with this fork's own GPS, SD,
 mesh, display and flasher work on top, for the boards listed under
 [Boards](#boards). Flash it from **[this fork's web flasher](https://retrodroid32.github.io/SquachWatch-CYD/)**.
 
@@ -44,6 +44,8 @@ The **MODE** button, bottom right, steps through three ways of using the same
 detector. Detection never changes between them; only the screen does.
 
 - **Normal.** Squachy, the counters, the backgrounds and the pets. The fun one.
+- **NEWSROOM.** The log as a late-night newscast, on the Freenove ESP32-S3
+  boards and the T-Deck Plus (not the CYDs here: see [NEWSROOM](#newsroom)).
 - **Desk.** A big clock with Squachy under it, a focus timer, and a small card
   when something turns up. Made to sit on a desk all day.
 - **TERMINAL MODE.** No mascot, no animation: a desktop of windows built for
@@ -57,9 +59,9 @@ detector. Detection never changes between them; only the screen does.
   and a touch, a key or a new catch wakes it at once. (Not on the Tab5 or
   the 7" CrowPanel.)
 
-From the main screen MODE opens the desk; MODE on the desk goes to TERMINAL
-MODE; MODE there brings Squachy back. (On the StickS3 that button is FOB, its
-keychain mode, so TERMINAL MODE is a row in its Settings instead.)
+From the main screen MODE opens NEWSROOM (on the boards that have it), then
+TERMINAL MODE, then the desk, then Squachy again. On the CYDs it goes straight
+to TERMINAL MODE.
 
 ## What it detects
 
@@ -207,7 +209,7 @@ Upstream v1.54.0 moved its classic ESP32 boards to an updater layout with one
 bigger slot. This fork does not: its CYDs keep the two-copy layout they had
 in v1.22.0, so they update from v1.22.0 over WiFi or Bluetooth with nothing
 to move, and **SWITCH TO** still goes back to the previous version. The
-catch is room: each copy is about 1.9 MB and v1.23.0 fills about 98% of it.
+catch is room: each copy is about 1.9 MB and v1.24.0 fills 98.5 to 99% of it.
 
 When a WiFi update can't get through, the screen says which thing is in the
 way: a hotel or school network that wants a sign-in page first, a network
@@ -380,6 +382,85 @@ opens it too):
 | **SQUAD ON DESK** | Whether visiting squad members turn up under the clock at all. OFF by default |
 | **HOW MANY** | How many of them, the same choices as the SquachMesh menu's CROWD. Follows CROWD until you change it |
 | **VISITOR** | With one visitor: CHATS (the two of them talk in place, bigger, with their words up on the clock) or FULL VISIT (the main screen's whole visit: walk in, high five, set pieces, emotes) |
+
+### NEWSROOM
+
+<p align="center">
+  <img src="docs/newsroom.gif" width="640"
+       alt="NEWSROOM on a 2.8 inch CYD: the TONIGHT headlines and the HTP NEWS logo over a turning globe; Squachy at the anchor desk with a COMING UP list; BREAKING NEWS in big block letters on a red band, then a DRONE alert card with TAP FOR MORE INFO; the anchor reading an OWASP release off the wire; movie night from the back row, five heads in the dark heckling the screen; and a rainbow shooting star with The More You Know written along its trail.">
+</p>
+
+**MODE** on the main screen turns the board into a late-night news channel
+about the room it's in. Detection is exactly the same as on every other
+screen; the show is the log told better. It stays on through restarts until
+MODE moves you on to TERMINAL MODE.
+
+<p align="center">
+  <img src="docs/sw.gif" width="640"
+       alt="[sw] squachwatch on a 2.8 inch CYD: white words on black; the late-night call-in set with a caller in signal bars and then Kittens on line 2; the [sw] KITCHEN going up in flames until colour bars and TECHNICAL DIFFICULTIES; an ad for this ad zooming into itself; then WE INTERRUPT THIS PROGRAM and Kittens up close, yelling about a file called PASSWORDS.">
+</p>
+
+- **The desk.** Squachy or one of ten other anchors (each with a shift: the
+  Elder on mornings, Dale or Nightdesk late, Captain Signal on weekends)
+  reads the night's stories. Each catch walks on as a guest on the monitor
+  over the anchor's shoulder, played by Squachy in a costume for its kind.
+  **TAP FOR MORE INFO** opens its real alert card, and BACK returns to the
+  show where it left off.
+- **Between stories.** Field reports, case files, BY THE NUMBERS, the signal
+  weather (WiFi by channel), the staff's own segments (Signal Traffic, The
+  Markets, In Memoriam, Corrections, Cold Case and more), commercials for
+  the outfits and pets, viewer mail from your squad, bloopers, and the band
+  playing out. The lines come off a deck, so nobody repeats until the rest
+  have been said.
+- **BREAKING NEWS.** A serious catch cuts in, but only the first time the
+  show sees that device, and again if a tracker starts following you.
+  Repeats stay in the log and the stories. Its WHAT TO DO card has a
+  **YAH, I KNOW** button in the ticker: a tap snoozes that device for an
+  hour, the same as SNOOZE on the alert card. Three or more at once share
+  one ROUNDUP.
+- **Movie night.** Every third episode: a feature picked from what the board
+  heard tonight, a 1950s safety short, trailers and serials, heckled from
+  the back row. **MOVIE** on the remote stays at the movies. Only a tracker
+  that has followed you through two stops interrupts, and the movie picks up
+  after.
+- **It remembers.** Episodes count up, devices seen on three days join THE
+  CAST OF HTP, mornings, Fridays and holidays look different, Sundays get THIS
+  WEEK ON HTP, and from 3 to 6 AM the channel turns into **[sw] squachwatch**
+  (below).
+- **[sw] squachwatch.** White lowercase words on black, a call-in hour on a
+  late-night set where the guest only answers in signal bars until Kittens
+  takes line 2, a cooking hour with M3@TY that burns the kitchen down to
+  TECHNICAL DIFFICULTIES, infomercials for nothing (one is an ad for this
+  ad, punching into itself), a loop the back row notices, and a late movie
+  once an hour. With no clock set it takes over for twenty minutes about
+  every two hours anyway ("it is 3 am somewhere"). NEXT sends it back to the
+  news; the faint **[sw]** in the remote's bottom-left corner turns it on or
+  off any time.
+- **WE INTERRUPT THIS PROGRAM.** About once an hour the signal gets hijacked
+  between segments: static, the WE INTERRUPT card, and one of the cast up
+  close on spinning wireframe, stuttering through a line (the Void, M3@TY,
+  T0@$TY, Kittens, or on boards with the boot intro, the painted Squachy).
+  Never during movie night, BREAKING NEWS or [sw]. A tap sends it away.
+- **Real headlines.** With **NEWS FEED** on (Settings → SYSTEM, off from new)
+  the ticker runs real security headlines and the anchor reads one on THE
+  WIRE. See [Knowing there is an update](#knowing-there-is-an-update) for
+  what it fetches and when.
+
+**Working it:**
+
+| Do this | What happens |
+|---|---|
+| Tap an empty spot | The remote: **NEXT** skips, **MOVIE** goes to the movies, each segment can be on, a favourite or off, plus sound (speaker boards), a sleep timer and **SPEED** (1/2X to 2X). It closes itself after 15 seconds |
+| Tap the faint **[sw]** in the remote's bottom-left corner | [sw] squachwatch now, or back to the news if it's on |
+| Tap during WE INTERRUPT | Back to the show straight away |
+| Tap **IN RANGE** on the strip | Opens the LOG; BACK comes back to the show |
+| Tap **CALL** on the desk | The anchor takes your call with true facts about the room |
+| Tap **TAP FOR MORE INFO** | The catch's real alert card |
+| Hold anywhere for 1.5 s | Leaves the show for the main screen |
+| **MODE** chip | On to TERMINAL MODE (then the desk, then Squachy) |
+| T-Deck trackball | Press for the remote, roll right to skip; with the remote up the ball moves between its keys. Holding it 2 s is still POCKET MODE |
+
+The serial console's `NEWSROOM` command opens it from any home screen. It
 
 ### Human sensing
 
@@ -568,6 +649,14 @@ to three characters. It changes the screen only; nothing stored changes.
 - **POWER SAVER** (Settings): the LOW POWER master switch, then SCREEN
   TIMEOUT, DIM TO, IDLE FRAMES and IDLE AFTER (a slower frame rate once
   nothing is happening), CPU CLOCK and WAKE ON ALERT.
+- **SCREEN CARE** (fork, at the bottom of POWER SAVER, whatever LOW POWER
+  says), against burn-in: **PIXEL SHIFT** (on by default) moves the
+  top-corner icons and the buttons a pixel round a small circle every two
+  minutes; **DIM WHEN IDLE** dims after 2 to 30 minutes untouched, the desk
+  clock included; **NIGHT DIM** dims after a minute untouched between set
+  hours (needs the clock); **SCREEN WIPE** runs six seconds of full-screen
+  colour hourly, every 4 hours or at 3 AM, on the main screen or the desk
+  only, never over an alert. Alerts wake the dims when WAKE ON ALERT is on.
 - **CHARGE MODE** (Settings, or hold **BOOT** on the CYD boards): radios,
   status light and screen off while it charges.
 - **BOOT** on the CYD boards: a short press turns the screen off, and

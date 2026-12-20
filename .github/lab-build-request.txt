@@ -1,2 +1,2 @@
-V151-TRIAL-29
-DIAGNOSTICS pages on every screen ([ n/N > ] button left of BACK); on upstream v1.54.1
+V151-TRIAL-33
+upstream v1.55.2 merged (classic CYD SD MISO fix); NEWSROOM, SCREEN CARE burn-in settings, CYD SD 20 MHz

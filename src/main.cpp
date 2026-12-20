@@ -204,7 +204,8 @@ static void cydGpsTick(uint32_t now);
 #include "places.h"
 #include "notices.h"
 #include "theme.h"            // the crash card on the splash
-#include "clock.h"            // ...and the ten-minute IGNORE on it
+#include "clock.h"
+#include "scan_num.h"            // ...and the ten-minute IGNORE on it
 
 // Written every second, read once on the next boot. RTC_NOINIT_ATTR is the
 // point: it survives a software reset WITHOUT being zeroed on the way back
@@ -439,6 +440,7 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include "detection.h"
 #include "clock.h"
 #include "ui_desk.h"
+#include "ui_signal.h"
 #include "ui_zone.h"
 #include "december.h"
 #include "ui_wifinets.h"
@@ -1319,7 +1321,10 @@ static void extPush() {
 static bool           s_stickKey2Was = false, s_stickKey2Long = false, s_stickKey1Was = false;
 static uint32_t       s_stickKey2At = 0;
 static const uint32_t STICK_HOLD_MS = 600, STICK_SHOW_MS = 8000;
-static const uint32_t TDECK_CURSOR_MS = 15000;   // the T-Deck's highlight, after the ball last moved
+static const uint32_t TDECK_CURSOR_MS = 15000;
+#if SQW_TRACKBALL
+static bool s_tpFromBall = false;   // the last touch read was the ball's, not a finger's
+#endif   // the T-Deck's highlight, after the ball last moved
 // kind 0 presses; 1 scrolls the list down, 2 up; 3 presses and holds
 // for a long press (a LOG row's WATCH/HUNT panel opens on a hold).
 struct StickPt { int16_t x, y; uint8_t kind; };
@@ -2360,6 +2365,19 @@ static uint8_t stickStopsBuild(StickPt* out, uint8_t cap) {
 #endif
     }
 #endif
+#if !defined(SQW_STEPPING_STONE)
+    if (state == AppState::SIGNAL) {
+        // NEWSROOM: nothing to point at on the picture (the ball is the TV's
+        // own buttons there: stickPoll); the remote's keys, lit whole, while
+        // it is up.
+        if (!uiSignalRemoteUp()) return 0;
+        int16_t xs[STICK_STOPS_MAX], ys[STICK_STOPS_MAX], ws[STICK_STOPS_MAX], hs[STICK_STOPS_MAX];
+        const uint8_t k = uiSignalRemoteKeys(xs, ys, ws, hs, cap < STICK_STOPS_MAX ? cap : STICK_STOPS_MAX);
+        for (uint8_t i = 0; i < k; i++) { s_stickRect[n] = { xs[i], ys[i], ws[i], hs[i] }; add(xs[i] + ws[i] / 2, ys[i] + hs[i] / 2); }
+        s_stickRectOn = n > 0;
+        return n;
+    }
+#endif
     add(w / 2, h - 12);                 // BACK, pinned to the bottom edge
     for (int r = 0; r < 3; r++)
         for (int c = 0; c < 4; c++) add(w * (2 * c + 1) / 8, h * (2 * r + 1) / 6);
@@ -2646,6 +2664,34 @@ static TouchPoint stickPoll() {
         }
     }
     if (keys.hot) s_cardHot = keys.hot;
+#endif
+#if SQW_TRACKBALL && !defined(SQW_STEPPING_STONE)
+    // NEWSROOM: the ball is the TV's own buttons. With the remote down, a
+    // press brings it up (and only that: the press that opened it is not also
+    // a press on its first key) and a roll right skips to the next segment;
+    // nothing is drawn over the picture. With it up, its keys are the stops.
+    if (state == AppState::SIGNAL) {
+        static bool swallow = false;
+        if (swallow) {
+            if (keys.press || keys.select) { s_stickKey1Was = keys.press; return tp; }
+            swallow = false;
+        }
+        if (!uiSignalRemoteUp()) {
+            if (keys.select || (keys.press && !s_stickKey1Was)) {
+                uiSignalOpenRemote(now);
+                swallow = true;
+                s_stickStop = 0; s_stickPtsAt = 0; s_stickShownAt = now ? now : 1;
+                lastTouch = now;
+                Serial.println("[keys] newsroom: the remote");
+            } else if (keys.dir == 4) {
+                uiSignalSkip(now);
+                lastTouch = now;
+                Serial.println("[keys] newsroom: next");
+            }
+            s_stickKey1Was = keys.press;
+            return tp;
+        }
+    }
 #endif
     const bool k1 = keys.press;
     if (keys.home) {
@@ -2995,6 +3041,7 @@ static TouchPoint pollTouch() {
     int16_t a, b;
     const bool gotTouch = sampleTouchRaw(a, b);
 #if SQW_TRACKBALL
+    s_tpFromBall = !gotTouch;
     if (!gotTouch) return tdeckBallPoll();   // the trackball's cursor, off the glass
     tdeckBallTouched();
 #elif defined(TOUCH_ON_DISPLAY_BUS) || defined(CYD35R)
@@ -4172,6 +4219,7 @@ static void runTab5ScreenCheck(bool fromSettings) {
 // crash, where the old splash holds the crash card. It borrows the frame
 // buffer, so nothing pushes that buffer while it plays.
 static bool s_bootIntro = false;
+static bool s_introFull = false;   // what startBootIntro last chose, for the emulator's refit
 static bool s_introDirect = false;      // borrowing the frame and pushing straight out
 static uint32_t s_bootDrawn = 0;
 #if defined(TAB5) || defined(CROWPANEL7) || defined(FREENOVE_S3_35) || defined(WIO_TRACKER_L2_PRO)
@@ -4198,6 +4246,10 @@ static uint8_t* introMem(size_t& len) {
 #endif
 }
 static void introMemFree() { free(s_introMem); s_introMem = nullptr; }
+// The show's Max Headroom interruption, when it is the painted Squachy: the
+// intro's short cut, played inside SIGNAL, then on with the show.
+static bool s_showIntro = false;
+static uint32_t s_showIntroAt = 0;
 volatile uint8_t g_consoleIntro = 0;   // INTRO / INTRO SHORT on the console: replay it (1 full, 2 short)
 static void startBootIntro(int force = 0) {
     if ((crashCardWanted() && !force) || !frameBufferOk || !frame.getPointer()) return;
@@ -4216,7 +4268,11 @@ static void startBootIntro(int force = 0) {
             p.end();
         }
     }
+#if !defined(ESP32)
+    if (!force && g_consoleIntro) { force = g_consoleIntro; g_consoleIntro = 0; }   // the emulator: sw_intro before sw_setup picks the cut
+#endif
     if (force) full = force == 1;
+    s_introFull = full;
     FramePush::asyncWait();
     // Two ways to draw it. With PSRAM (and on every board whose panel is not
     // on TFT_eSPI's own bus: the 7in, the Tab5, the QSPI panels) it draws into
@@ -4248,6 +4304,32 @@ static void endBootIntro() {
     introMemFree();
     FramePush::invalidate();   // the panel no longer shows what the buffer last held
     s_bootIntro = false;
+}
+static void showIntroEnd(uint32_t now, bool onWithShow) {
+    if (!s_showIntro) return;
+    endBootIntro();
+    UpdScreen::setShowCut(false);
+    s_showIntro = false;
+    Serial.printf("[signal] headroom: painted Squachy off after %lu ms\n", (unsigned long)(now - s_showIntroAt));
+    if (onWithShow) uiSignalSkip(now);
+}
+// Whether this board can play the cut inside the show (else he sits out).
+static bool showIntroOk() {
+#if defined(INTRO_FRAME_ONLY)
+    return psramFound();
+#else
+    return true;
+#endif
+}
+// The browser emulator boots every board at 320x240 and only then resizes
+// the panel (sw_resize); the intro lays itself out once, at its start, so a
+// 3.5in played a 320x240 intro in its top-left corner. Start it again at the
+// new size, the same full or short cut. A board never resizes its panel.
+void simRefitIntro() {
+    if (!s_bootIntro) return;
+    const bool full = s_introFull;
+    endBootIntro();
+    startBootIntro(full ? 1 : 2);
 }
 
 // The broadcast while SquachWatch downloads its own update (WiFi), on the
@@ -4297,6 +4379,9 @@ static bool updCastTick(uint32_t now) {
     }
     return true;
 }
+#endif
+#if !defined(BOOT_SIGNAL)
+void simRefitIntro() {}   // no intro on this build: nothing to refit
 #endif
 
 static void enterBoot() {
@@ -4453,6 +4538,10 @@ static bool beginWifiUpdate();
 // An ALERT opened from the desk's small card goes back to the desk when it
 // is dismissed, not to CLEAR. Set in enterAlert(), spent here.
 static bool s_backToDesk = false;
+static bool s_backToSignal = false;   // a card opened from SIGNAL MODE goes back to the show
+static bool s_logFromSignal = false;  // the LOG opened from the show's IN RANGE: its BACK is the show
+static void enterSignal();
+volatile bool g_consoleSignal = false;   // SIGNAL on the console: into the show, as MODE would
 static void enterDesk();
 #if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
 // The same for an ALERT that popped over the LORA page, its settings or the
@@ -4487,8 +4576,72 @@ static bool onRawScanScreen() {
 #endif
         ;
 }
+// ---- SCREEN CARE (fork) ----------------------------------------------------
+// See the note above loop()'s main switch. True while a wipe holds the screen.
+static inline void pushFrame(int x, int y);
+static void enterClear();
+static void enterDesk();
+static bool screenCareTick(uint32_t now, bool touchDown) {
+    // PIXEL SHIFT: the orbit.
+    {
+        static const int8_t ORBIT[9][2] = { {0,0},{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1} };
+        static uint8_t step = 0;
+        static uint32_t at = 0;
+        if (!Settings::pixelShift()) { if (step) { step = 0; Theme::setBurnShift(0, 0); } }
+        else if (now - at > 120000UL) {
+            at = now;
+            step = (uint8_t)((step + 1) % 9);
+            Theme::setBurnShift(ORBIT[step][0], ORBIT[step][1]);
+        }
+    }
+
+    // SCREEN WIPE.
+    static uint32_t wipeStart = 0;       // 0 = not wiping
+    static uint32_t lastWipe = 0;        // millis() of the last one
+    static uint32_t lastWipeDay = 0;     // the 3 AM one, by local day
+    static const uint32_t WIPE_MS = 6000;
+    const uint8_t mode = Settings::screenWipe();
+    const bool calm = (state == AppState::CLEAR || state == AppState::DESK) &&
+                      now - lastTouch > 60000UL;
+    if (!wipeStart) {
+        if (!mode || !calm) return false;
+        bool due = false;
+        if (mode == 1 || mode == 2) {
+            const uint32_t every = mode == 1 ? 3600000UL : 4UL * 3600000UL;
+            if (!lastWipe) lastWipe = now;            // first one a full period after boot
+            due = now - lastWipe >= every;
+        } else if (Clock::trusted() && Clock::hour() == 3 && Clock::localDay() != lastWipeDay) {
+            due = true;
+        }
+        if (!due) return false;
+        wipeStart = now;
+        if (wipeStart == 0) wipeStart = 1;
+        Serial.println("[screen] wipe");
+    }
+    const uint32_t e = now - wipeStart;
+    if (touchDown || e >= WIPE_MS || !(state == AppState::CLEAR || state == AppState::DESK)) {
+        wipeStart = 0;
+        lastWipe = now;
+        if (Clock::trusted()) lastWipeDay = Clock::localDay();
+        if (touchDown) lastTouch = now;
+        // Every row of the panel was painted over: the screen starts again.
+        FramePush::invalidate();
+        if (state == AppState::DESK) enterDesk(); else enterClear();
+        return false;
+    }
+    // Black, white, red, green, blue, then white again: every sub-pixel
+    // fully on and fully off, a second each.
+    static const uint16_t SWEEP[6] = { TFT_BLACK, TFT_WHITE, TFT_RED, TFT_GREEN, TFT_BLUE, TFT_WHITE };
+    TFT_eSPI& t = *canvas;
+    t.fillScreen(SWEEP[(e / 1000) % 6]);
+    if (canvas != &tft) pushFrame(0, 0);
+    return true;
+}
+
 static void enterClear() {
     s_logClearArmedAt = 0;          // a CLR armed on LOG does not outlive it
+    if (s_logFromSignal) { s_logFromSignal = false; s_backToSignal = true; }   // out of the LOG the show opened: back to the show
+    if (!s_backToSignal) Settings::signalActive(false);   // the main screen is the screen now, unless a card is on its way back to the show
     Theme::setLogClearArmed(false);
 #if SENSE_ARENA
     senseArenaLeave();
@@ -4498,6 +4651,7 @@ static void enterClear() {
     if (Security::locked()) { enterLocked(); return; }
     restoreFrameBuffer();   // lent to a download that did not end in a restart
     if (s_backToDesk) { s_backToDesk = false; enterDesk(); return; }
+    if (s_backToSignal) { s_backToSignal = false; enterSignal(); return; }
 #if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
     if (s_backToLora != AppState::CLEAR) {
         const AppState to = s_backToLora;
@@ -4635,6 +4789,7 @@ static void enterAlert(const Detection& d) {
     }
     s_snoozeStep = 0;
     s_backToDesk = (state == AppState::DESK) || (state == AppState::CLEAR && s_fob);
+    s_backToSignal = (state == AppState::SIGNAL);
 #if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
     s_backToLora = onLoraPage() ? state : AppState::CLEAR;
 #endif
@@ -4953,6 +5108,7 @@ static void enterSettings() {
 }
 
 static void enterDesk() {
+    Settings::signalActive(false);   // the desk is the screen now, not the show
 #if defined(STICKS3)
     // FOB MODE takes desk mode's place on the StickS3: the main screen with
     // nothing on it but Squachy, the counters and the alerts. It keeps desk
@@ -4971,6 +5127,34 @@ static void enterDesk() {
     transitionStart = millis();
     uiDeskInit(*canvas);
 }
+
+// SIGNAL MODE: the broadcast as a home screen (ui_signal.h). The second stop
+// on MODE, after the main screen and before TERMINAL MODE.
+static void enterSignal() {
+    s_backToSignal = false;
+    s_logFromSignal = false;
+#if defined(SQW_STEPPING_STONE)
+    // The old two-slot build has no show (extra_script.py): MODE goes
+    // straight back to the main screen, and a remembered show is forgotten.
+    Settings::signalActive(false);
+    enterClear();
+    return;
+#endif
+    Settings::deskActive(false);
+    Settings::signalActive(true);
+    Theme::releaseClockBackdrop();
+    state = AppState::SIGNAL;
+    transitionStart = millis();
+#if !defined(SQW_STEPPING_STONE)
+    uiSignalInit(*canvas);
+#if defined(BOOT_SIGNAL)
+    uiSignalSetIntroOk(showIntroOk());
+#endif
+#endif
+}
+#if defined(SQW_AD_LAB) || !defined(ESP32)
+void simEnterSignal() { enterSignal(); }   // the Ad Lab in the browser emulator
+#endif
 
 #if defined(SENSE_CYD_APP)
 // HUMAN SENSING: the CYD's own radio, borrowed from the detector while this
@@ -5269,8 +5453,9 @@ static bool s_passForNets = false;
 // screen for every other one. Where anything that took the screen over goes
 // when it is done -- the update window, and BINGO's OK.
 static void goHome() {
-    if (Settings::deskWanted()) enterDesk();
-    else                        enterClear();
+    if (Settings::signalWanted())    enterSignal();
+    else if (Settings::deskWanted()) enterDesk();
+    else                             enterClear();
 }
 
 // The corner buttons (gear, rotate, padlock) take a 55x50 box round a 28x20
@@ -7530,7 +7715,12 @@ void setup() {
     bool bootCheckRan = false;
     if (takeBootCheckSkip()) {
         Serial.println("[ota] boot check skipped: the frame buffer failed after the last one");
-    } else if (Settings::updateCheck() && !Security::locked() && OtaCore::available() && OtaWifi::hasSaved()) {
+#if defined(SQW_BENCH_BOOTCHECK)
+    // Bench: the boot check runs whatever UPDATE CHECK says (the refresh test).
+    } else if (!Security::locked() && OtaCore::available() && OtaWifi::hasSaved()) {
+#else
+    } else if ((Settings::updateCheck() || Settings::newsFeed()) && !Security::locked() && OtaCore::available() && OtaWifi::hasSaved()) {
+#endif
         bootCheckRan = true;
         // The backlight down first, for the same reason it goes down at the
         // radio start below: WiFi's RF calibration plus a full backlight is
@@ -7560,12 +7750,34 @@ void setup() {
             PANEL.setTextSize(1);
             PANEL.setTextWrap(false);
             PANEL.setTextColor(Theme::CYAN, Theme::BG);
-            const char* m = "CHECKING FOR UPDATES...";
+            const char* m = Settings::updateCheck() ? "CHECKING FOR UPDATES..." : "TUNING IN THE NEWS...";
             PANEL.setCursor((tft.width() - PANEL.textWidth(m)) / 2, tft.height() / 2 - 4);
             PANEL.print(m);
             panelShow();
         }
+        // A refresh of the updater (once, after a release whose close-ups
+        // it lacks) says so on the same screen.
+        OtaWifi::setNoteHook([](const char* m) {
+            if (!panelTextOk()) return;
+            PANEL.fillRect(0, 0, tft.width(), tft.height(), Theme::BG);
+            PANEL.setTextSize(1);
+            PANEL.setTextWrap(false);
+            PANEL.setTextColor(Theme::CYAN, Theme::BG);
+            PANEL.setCursor((tft.width() - PANEL.textWidth(m)) / 2, tft.height() / 2 - 4);
+            PANEL.print(m);
+            const char* sub = "KEEP IT PLUGGED IN IF YOU CAN";
+            PANEL.setTextColor(Theme::VAPOR_PURPLE, Theme::BG);
+            PANEL.setCursor((tft.width() - PANEL.textWidth(sub)) / 2, tft.height() / 2 + 10);
+            PANEL.print(sub);
+            panelShow();
+        });
+#if defined(SQW_BENCH_BOOTCHECK)
+        OtaWifi::setBootWants(true, Settings::newsFeed());
+#else
+        OtaWifi::setBootWants(Settings::updateCheck(), Settings::newsFeed());
+#endif
         OtaWifi::bootCheck(9000);
+        OtaWifi::setNoteHook(nullptr);
         if (panelTextOk()) { PANEL.fillRect(0, 0, tft.width(), tft.height(), Theme::BG); panelShow(); }
     }
 
@@ -8168,7 +8380,10 @@ void setup() {
 // and prints the microseconds per call. The frame it scribbles on is
 // repainted on the very next pass, so nothing is visible.
 volatile bool g_benchPrimNow = false;
-#if defined(ARDUINO_ARCH_ESP32)   // the board only: the emulator's sprite has none of this
+// Fork: not on the old two-slot classic build (SQW_STEPPING_STONE), whose
+// slot is full -- the 3.2" CYD reached 99.2% on v1.55.1 -- and which nobody
+// benches drawing primitives on. PRIM there says so instead.
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SQW_STEPPING_STONE)
 template <typename F>
 static void primTime(const char* name, uint32_t n, F body) {
     const uint32_t t0 = micros();
@@ -9063,7 +9278,7 @@ static void cydGpsLogBackfill(uint32_t nowMs) {
             head[got] = 0;
             if (got > 30 && !memcmp(head, GPSLOG_WAIT, 20) && !memcmp(head + 20, "  up ", 5)) {
                 unsigned h = 0, m = 0, sec = 0;
-                if (sscanf(head + 25, "%u:%u:%u", &h, &m, &sec) == 3) {
+                unsigned hms[3]; if (ScanNum::uints(head + 25, hms, 3, ':') && ((h = hms[0]), (m = hms[1]), (sec = hms[2]), true)) {
                     const uint32_t u = h * 3600u + m * 60u + sec;
                     char stamp[21];
                     gpsLogStamp(stamp, nowEpoch - (upNow > u ? upNow - u : 0));
@@ -9790,11 +10005,15 @@ static void terminalRestWait(uint32_t ms) {
 
 
 void loop() {
+#if !defined(SQW_STEPPING_STONE)
+    if (state != AppState::SIGNAL) uiSignalRelease();   // its ~9 KB back for the rest (the SD card)
+#endif
     // Cheap and unconditional: available() is a register read, and this
     // is the only way in for the one serial command the firmware takes.
     Clock::pollSerial();
     runtimeTick(millis());
     Encounters::runTick(millis());      // running time towards the next free roll
+    if (state != AppState::SIGNAL) Pet::cameoFree();   // the show's spokespet layer, 4 KB, only while the show is up
 #if defined(ESP32) && !defined(TWATCH_S3)
 #if SQW_BOOT_BTN
     bootButtonTick(millis());
@@ -9898,7 +10117,7 @@ void loop() {
 #endif
     Clock::tick(now);   // the note to self, when it is due
 #if SQUACH_MESH && defined(BENCH_TOOLS)
-    if (g_benchUpdateNow && (state == AppState::CLEAR || state == AppState::DESK)) {
+    if (g_benchUpdateNow && (state == AppState::CLEAR || state == AppState::DESK || state == AppState::SIGNAL)) {
         // Waits for the main screen rather than barging in from wherever the
         // board happens to be -- the same place a person would start from.
         g_benchUpdateNow = false;
@@ -9916,8 +10135,10 @@ void loop() {
 #endif
     // The bingo card: marks the radio task handed over, the week turning
     // over, and the one flash write that follows a batch of marks.
-#if defined(ARDUINO_ARCH_ESP32)
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SQW_STEPPING_STONE)
     if (g_benchPrimNow) { g_benchPrimNow = false; runPrimBench(); }
+#elif defined(ARDUINO_ARCH_ESP32)
+    if (g_benchPrimNow) { g_benchPrimNow = false; Serial.println("[prim] not in this build"); }
 #endif
     Bingo::tick(now);
     Dex::tick(now);
@@ -10704,6 +10925,13 @@ void loop() {
         }
     }
 #endif
+    if (g_consoleSignal) {   // SIGNAL: the show, from any home screen
+        g_consoleSignal = false;
+        if (state == AppState::CLEAR || state == AppState::DESK || state == AppState::SIGNAL) {
+            if (Settings::boringMode()) Settings::toggleBoringMode();
+            enterSignal();
+        }
+    }
     if (g_consoleXyzzy) {
         g_consoleXyzzy = false;
         Theme::summonXyzzy();
@@ -11046,6 +11274,17 @@ void loop() {
         }
     }
 #endif
+#if defined(BOOT_SIGNAL)
+    if (s_showIntro && state != AppState::SIGNAL) showIntroEnd(now, false);   // left the show some other way
+#endif
+    // ---- SCREEN CARE (fork): burn-in avoidance ---------------------------
+    // PIXEL SHIFT walks the chrome round a nine-step orbit, a step every two
+    // minutes. SCREEN WIPE, when due, takes the screen for a few seconds of
+    // full-screen colour instead of this pass's frame (the radios keep going
+    // above) -- only on the main screen or the desk, never with an alert up,
+    // and only once nobody has touched it for a minute; a touch ends it.
+    if (screenCareTick(now, touchJustDown)) {
+    } else
     switch (state) {
         case AppState::BOOT: {
             bool introOver = false;
@@ -11113,6 +11352,7 @@ void loop() {
                 // Switched off with HUMAN SENSING up: straight back to it.
                 else if (Settings::sensing() && !Security::locked()) enterSensing();
 #endif
+                else if (Settings::signalWanted()) enterSignal();   // switched off on the show: back to it
                 else if (Settings::deskWanted())  enterDesk();   // switched off on the desk: back to it
                 else                              enterClear();
             }
@@ -11769,15 +12009,24 @@ void loop() {
 #if defined(STICKS3)
                     enterDesk();                       // FOB MODE: the StickS3 has no desk
 #else
-                    // MODE: normal -> desk -> TERMINAL MODE -> normal. The desk's
-                    // own MODE button takes the middle step.
+                    // MODE: normal -> NEWSROOM -> TERMINAL MODE -> desk -> normal.
+                    // The show's MODE chip takes the second step; the desk's
+                    // own MODE button takes the last.
                     if (Settings::boringMode()) {
                         Settings::toggleBoringMode();
-                        Theme::showToast("NORMAL MODE", "Squachy's back", Theme::CYAN);
-                    } else {
                         enterDesk();
                         if (state == AppState::DESK)
-                            Theme::showToast("DESK MODE", "MODE again for terminal", Theme::AMBER);
+                            Theme::showToast("DESK MODE", "MODE again for Squachy", Theme::AMBER);
+                    } else {
+#if defined(SQW_STEPPING_STONE)
+                        // No show on the old two-slot build: straight on to TERMINAL MODE.
+                        Settings::toggleBoringMode();
+                        Theme::showToast("TERMINAL MODE", "MODE again for desk", Theme::GREEN);
+#else
+                        enterSignal();
+                        if (state == AppState::SIGNAL)
+                            Theme::showToast("NEWSROOM", "MODE again for terminal", Theme::PINK);
+#endif
                     }
 #endif
                 }
@@ -12060,9 +12309,23 @@ void loop() {
             const bool tapped   = tp.valid && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
                                   uiOutfitUnlockDismissable(now);
             if (tapped || timedOut) {
-                if (tapped) lastTouch = now;
-                // Straight into the next one if two were earned at once,
-                // rather than bouncing through CLEAR between them.
+                if (tapped) {
+                    lastTouch = now;
+                    // A tap means "got it" for all of them. With several
+                    // earned at once (a stretch in SIGNAL MODE, which shows
+                    // no cards, can bank a few) each tap used to open the
+                    // next card on a fresh timer, which read as the card
+                    // refusing to go. They are all still unlocked and in
+                    // OUTFITS; the toast says how many more there were.
+                    uint8_t idx, more = 0;
+                    while (Squachy::consumeOutfitUnlock(idx)) more++;
+                    if (Squachy::consumePetUnlockCard()) more++;
+                    enterClear();
+                    if (more) { char m[32]; snprintf(m, sizeof m, "+%u MORE UNLOCKED", (unsigned)more); Theme::showToast(m, "SEE OUTFITS", Theme::AMBER, 2500); }
+                    break;
+                }
+                // Timed out: straight into the next one if two were earned at
+                // once, rather than bouncing through CLEAR between them.
                 if (!maybeEnterOutfitUnlock()) enterClear();
             }
             break;
@@ -12787,6 +13050,7 @@ void loop() {
                         case SettingsRow::BACKGROUND: Settings::cycleBackground(); break;
                         case SettingsRow::BACKGROUND_LOCK: Settings::toggleBackgroundLocked(); break;
                         case SettingsRow::UPDATE_CHECK:    Settings::toggleUpdateCheck();     break;
+                        case SettingsRow::NEWS_FEED:       Settings::toggleNewsFeed();        break;
                         case SettingsRow::TIME_ZONE:
                             // "<" back, ">" forward: split between the arrows themselves.
                             Settings::stepTimeZone(uiSettingsTimeZoneStepForTap(*canvas, gestureStartX,
@@ -14080,6 +14344,13 @@ void loop() {
                             applyCpuClock();
                             break;
                         case PowerRow::WAKE_ON_ALERT: Settings::toggleWakeOnAlert(); break;
+                        case PowerRow::PIXEL_SHIFT:
+                            Settings::togglePixelShift();
+                            if (!Settings::pixelShift()) Theme::setBurnShift(0, 0);
+                            break;
+                        case PowerRow::IDLE_DIM:      Settings::cycleIdleDim(); break;
+                        case PowerRow::NIGHT_DIM:     Settings::cycleNightDim(); break;
+                        case PowerRow::SCREEN_WIPE:   Settings::cycleScreenWipe(); break;
 #if defined(TWATCH_S3)
                         case PowerRow::RADIO_DUTY:    Settings::cycleRadioDuty(); break;
 #endif
@@ -14324,12 +14595,13 @@ void loop() {
                 } else if (uiDeskHitMessage(tp.x, tp.y)) {
                     lastTouch = now;
                 } else if (uiDeskHitBack(tp.x, tp.y, tft.width(), tft.height())) {
-                    // MODE: the step after the desk is TERMINAL MODE, on the main
-                    // screen (not the settings it may have come through).
+                    // MODE: the step after the desk is the main screen, Squachy
+                    // and all (not the settings it may have come through).
                     lastTouch = now;
-                    if (!Settings::boringMode()) Settings::toggleBoringMode();
+                    if (Settings::boringMode()) Settings::toggleBoringMode();
+                    s_backToDesk = false;
                     enterClear();
-                    Theme::showToast("TERMINAL MODE", "MODE again for Squachy", Theme::GREEN);
+                    Theme::showToast("NORMAL MODE", "Squachy's back", Theme::CYAN);
                 } else if (uiDeskHitSettings(tp.x, tp.y, tft.width(), tft.height())) {
                     // The desk's own page in Settings, and back to the desk on
                     // the way out. (The title bar's icon opens the main list.)
@@ -14356,6 +14628,147 @@ void loop() {
             }
             break;
         }
+#if !defined(SQW_STEPPING_STONE)
+        case AppState::SIGNAL: {
+            // SIGNAL MODE: the broadcast (ui_signal.h). A fresh catch cuts in
+            // as BREAKING, or takes the screen outright when DESK ALERT is
+            // FULL SCREEN, as the desk does.
+            if (now - transitionStart > 1500 && OtaCore::takeAvailableNotice()) {
+#if defined(BOOT_SIGNAL)
+                showIntroEnd(now, true);
+#endif
+                enterSysProps();
+                break;
+            }
+            {
+                const Detection* latest = freshCatch(now);
+                if (latest &&
+                    latest->conf >= Settings::minConfidence() && !IgnoreList::silenced(latest->mac) &&
+                    alertMayInterrupt(*latest)) {
+                    lastAlertType = latest->type;
+                    // FULL SCREEN alerts still wait for the credits on movie night,
+                    // unless it's a tag following you (the show queues the rest).
+#if defined(BOOT_SIGNAL)
+                    showIntroEnd(now, true);   // a catch: the interruption gives way
+#endif
+                    if (Settings::deskAlertFull() && !uiSignalMovieHolds(*latest)) {
+                        uiAlertSetRedacted(false);
+                        enterAlert(*latest);
+                        break;
+                    }
+                    squachyCatch(latest->type, latest->mac, latest->hits, latest->rssi, latest->conf);
+                    uiSignalBreaking(*latest, now);
+                }
+            }
+#if defined(BOOT_SIGNAL)
+            // The interruption, when it is the painted Squachy: the intro's
+            // short cut has the screen, then on with the show. A tap skips it.
+            if (!s_showIntro && uiSignalTakeIntro()) {
+                UpdScreen::setShowCut(true);
+                startBootIntro(2);
+                if (s_bootIntro) { s_showIntro = true; s_showIntroAt = now; }
+                else { UpdScreen::setShowCut(false); uiSignalSkip(now); }
+            }
+            if (s_showIntro) {
+                bool over = false;
+                if (!s_introDirect || now - s_bootDrawn >= 33) {
+                    s_bootDrawn = now;
+                    if (!s_introDirect) UpdScreen::setFrameTarget(frameNow(), frame.width(), frame.height());
+                    if (!UpdScreen::drawBoot((int32_t)(now - s_showIntroAt) < 0 ? 0 : now - s_showIntroAt)) over = true;
+                }
+                if (touchJustDown && now - s_showIntroAt > 300) { over = true; lastTouch = now; }
+                if (!over) break;
+                showIntroEnd(now, true);
+            }
+#endif
+            // The tape look works on the pixels: hand it the frame's buffer
+            // when the frame is one full-screen 8-bit buffer.
+#if defined(CYD35)
+            uiSignalSetBuffer(nullptr, 0, 0);
+#else
+            {
+                uint8_t* fb = frameBufferOk && canvas == &frame && frame.created() && frame.getColorDepth() == 8 ? frame.buf() : nullptr;
+                const bool tapeOk = fb && frame.bufW() == tft.width() && frame.bufH() == tft.height();
+                if (tapeOk) uiSignalSetBuffer(fb, tft.width(), tft.height());
+                else uiSignalSetBuffer(nullptr, 0, 0);
+                static uint32_t s_tapeSaid = 0;
+                if (s_tapeSaid != transitionStart) {
+                    s_tapeSaid = transitionStart;
+                    Serial.printf("[signal] tape %s (frame %dx%d %d-bit, screen %dx%d)\n", tapeOk ? "on" : "OFF",
+                                  frame.created() ? frame.bufW() : 0, frame.created() ? frame.bufH() : 0, (int)frame.getColorDepth(), tft.width(), tft.height());
+                }
+            }
+#endif
+            drawTwoBand([&](TFT_eSPI& t, bool advance) {
+                uiSignalTick(t, now, engine, advance);
+                Theme::drawToast(t, now);
+            });
+            if (uiSignalSleepDue()) {
+                // The sleep timer ran out and the show signed off.
+                Settings::signalActive(false);
+                enterClear();
+                Theme::showToast("GOOD NIGHT", "1337 signing off", Theme::CYAN);
+                break;
+            }
+            {   // Held anywhere for 1.5 s: out of the show, whatever is on it. The
+                // sure way back to the main screen, wherever MODE happens to be.
+                static uint32_t holdAt = 0; static bool held = false;
+#if SQW_TRACKBALL
+                const bool ballHold = s_tpFromBall;   // the ball held is POCKET MODE, not a way out
+#else
+                const bool ballHold = false;
+#endif
+                if (!tp.valid || ballHold) { holdAt = 0; held = false; }
+                else if (touchJustDown) { holdAt = now ? now : 1; held = false; }
+                else if (holdAt && !held && now - holdAt >= 1500) {
+                    held = true; lastTouch = now;
+                    Settings::signalActive(false);
+                    enterClear();
+                    Theme::showToast("NORMAL MODE", "Held to leave the show", Theme::CYAN);
+                    break;
+                }
+            }
+            if (touchJustDown && tp.valid && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
+                if (uiSignalTap(tp.x, tp.y, now)) {
+                    // The remote, the call-in line, or YAH, I KNOW.
+                    lastTouch = now;
+                    uint8_t km[6];
+                    if (uiSignalTakeSnooze(km)) {
+                        if (IgnoreList::snooze(km, IgnoreList::SnoozeDuration::HOUR_1)) Theme::showToast("SNOOZED", "This one, for an hour", Theme::AMBER);
+                        else Theme::showToast("SNOOZED", "Snooze list full", Theme::AMBER);
+                    }
+                } else if (uiSignalHitRange(tp.x, tp.y)) {
+                    // IN RANGE: the log of what's here. Its BACK is the show.
+                    lastTouch = now;
+                    s_logFromSignal = true;
+                    enterLog();
+                } else if (uiSignalHitMode(tp.x, tp.y, tft.width(), tft.height())) {
+                    // MODE: the step after the show is TERMINAL MODE, on the main screen.
+                    lastTouch = now;
+                    Settings::signalActive(false);
+                    if (!Settings::boringMode()) Settings::toggleBoringMode();
+                    enterClear();
+                    Theme::showToast("TERMINAL MODE", "MODE again for desk", Theme::GREEN);
+                } else if (uiSignalHitMonitor(tp.x, tp.y)) {
+                    // The guest's real card. The show keeps a copy of the
+                    // guest; the row is found again by its MAC.
+                    lastTouch = now;
+                    const uint8_t* mac = uiSignalStoryMac();
+                    const Detection* d = nullptr;
+                    for (uint8_t i = 0; mac && i < engine.logCount(); i++) {
+                        const Detection* e = engine.logAt(i);
+                        if (e && !memcmp(e->mac, mac, 6)) { d = e; break; }
+                    }
+                    if (d) { uiAlertSetRedacted(false); enterAlert(*d); }
+                } else {
+                    // Anywhere else: the remote comes up. Its NEXT skips.
+                    lastTouch = now;
+                    uiSignalOpenRemote(now);
+                }
+            }
+            break;
+        }
+#endif
         case AppState::DIAGNOSTICS: {
             DiagnosticsInfo info;
             {
@@ -14742,6 +15155,17 @@ void loop() {
         // Desk mode is a clock; a clock that goes dark is not there.
         bool wantDim = timeoutSec && idleMs > (uint32_t)timeoutSec * 1000UL &&
                        !(Settings::wakeOnAlert() && alerting) && state != AppState::DESK;
+        // SCREEN CARE (fork, burn-in). DIM WHEN IDLE: the same dim, POWER
+        // SAVER or not, and on the desk too -- a clock face is the most
+        // static picture there is. NIGHT DIM: in its hours, after a minute
+        // without a touch (a trusted clock only). Alerts still wake both.
+        {
+            const bool alertUp = Settings::wakeOnAlert() && alerting;
+            const uint16_t idleDim = Settings::idleDimSec();
+            if (idleDim && idleMs > (uint32_t)idleDim * 1000UL && !alertUp) wantDim = true;
+            if (Settings::nightDimIx() && Clock::trusted() && Settings::nightDimNow(Clock::hour()) &&
+                idleMs > 60000UL && !alertUp) wantDim = true;
+        }
 #if defined(TWATCH_S3)
         // On the cable the watch stays lit; on battery the timeout always runs
         // (see Settings::screenTimeoutSec), unless it is set to NEVER.
