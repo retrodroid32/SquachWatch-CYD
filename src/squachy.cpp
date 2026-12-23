@@ -2866,6 +2866,7 @@ static const char* const THREE_AM_LINES[] = {   // three o'clock, once a night
     "3 AM. One of us has work. Not me.",
     "It's 3 AM. We should talk about us.",
 };
+#endif
 static const char* const MONDAY_LINES[] = {
     "Monday. The cameras don't care, but I feel it.",
     "Monday. Everybody's phone is back at work, and so is everybody's tracker.",
@@ -2880,6 +2881,7 @@ static const char* const WEEKEND_LINES[] = {
     "Weekend. Nothing to catch but the lawnmower's Bluetooth.",
 };
 
+#if !defined(SQW_FLASH_TIGHT)
 // Three in the morning, and he hasn't brought it up yet.
 static bool threeAmDue() {
     static uint32_t said = 0;
