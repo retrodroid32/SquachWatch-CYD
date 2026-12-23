@@ -442,11 +442,4 @@ bool drawForkBackground(TFT_eSPI& t, Settings::Background b, uint32_t now, int y
 
 }  // namespace Theme
 
-#else
-
-namespace Theme {
-void setForkBackgroundEngine(const DetectionEngine*) {}
-bool drawForkBackground(TFT_eSPI&, Settings::Background, uint32_t, int, int) { return false; }
-}
-
 #endif

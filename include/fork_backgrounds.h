@@ -11,6 +11,7 @@
 
 class DetectionEngine;
 
+#if SQW_BG_PLUS
 namespace Theme {
 // The engine SPECTRUM reads its channel activity from. drawActiveBackground()
 // hands it over every frame; the screens that draw a background without one
@@ -20,3 +21,10 @@ void setForkBackgroundEngine(const DetectionEngine* eng);
 // background (or in a build without them), so the caller draws its own.
 bool drawForkBackground(TFT_eSPI& t, Settings::Background b, uint32_t now, int yStart, int yEnd);
 }
+#else
+// A build without them: nothing to draw, and nothing left in the firmware.
+namespace Theme {
+inline void setForkBackgroundEngine(const DetectionEngine*) {}
+inline bool drawForkBackground(TFT_eSPI&, Settings::Background, uint32_t, int, int) { return false; }
+}
+#endif

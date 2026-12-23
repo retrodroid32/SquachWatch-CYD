@@ -335,10 +335,12 @@ const char* backgroundName(Background b) {
         case Background::SYNTHWAVE: return "SYNTHWAVE";
         case Background::BLACK:     return "BLACK";
         case Background::ALLEY:     return "ALLEY CAT";
+#if SQW_BG_PLUS
         case Background::WATERFALL: return "SPECTRUM";
         case Background::SERVERS:   return "SERVER ROOM";
         case Background::ARCADE:    return "ARCADE";
         case Background::PIPES:     return "PIPES";
+#endif
         default:                    return "?";
     }
 }
