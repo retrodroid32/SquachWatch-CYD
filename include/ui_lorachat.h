@@ -1,3 +1,4 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — LORA CHATS: what the LoRa listener decoded, one chat per
 // network. Meshtastic's open channels in one tab, MeshCore's Public and
 // hashtag channels in the other, newest at the top. Read only: the radio
@@ -35,7 +36,7 @@ void        uiLoraChatKey(char c, uint32_t now);
 // network to its next channel that can be sent on (Lora::Chan::txStep).
 void        uiLoraChatStepChannel(uint32_t now);
 
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 void uiLoraChatEditText(TFT_eSPI& t);
 void uiLoraChatFinishText(bool save, uint32_t now);
 #endif

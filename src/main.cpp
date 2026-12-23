@@ -1,3 +1,4 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — main firmware
 // Wires the state machine (DESIGN.md §9) across the UI modules
 // and the DetectionEngine.
@@ -4479,7 +4480,7 @@ static bool stickBackPoint(StickPt& at) {
             return sweep([&](int x, int y) { return uiNudgeHit(*canvas, x, y) == NudgeHit::SKIP; });
         case AppState::COLOR_CHECK:
             return sweep([&](int x, int y) { return uiColorCheckHitTest(x, y, w, h) == ColorCheckTap::DONE; });
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
         case AppState::LORA_TEXT:
 #endif
         case AppState::WIFI_PASS: {
@@ -4543,7 +4544,7 @@ static bool s_logFromSignal = false;  // the LOG opened from the show's IN RANGE
 static void enterSignal();
 volatile bool g_consoleSignal = false;   // SIGNAL on the console: into the show, as MODE would
 static void enterDesk();
-#if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQW_LORA_PAGES
 // The same for an ALERT that popped over the LORA page, its settings or the
 // chats (ON-SCREEN DETECTIONS): dismissed, it goes back to that page. Set in
 // enterAlert(), spent in enterClear(), and cleared whenever one of those
@@ -4553,7 +4554,7 @@ static void enterLoraChat();
 static void enterLoraHome();
 static void enterLoraSettings(bool fresh);
 static bool onLoraPage() {
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
     if (state == AppState::LORA_TEXT) return true;
 #endif
     return state == AppState::LORA_HOME || state == AppState::LORA_SETTINGS || state == AppState::LORA_CHAT;
@@ -4652,11 +4653,11 @@ static void enterClear() {
     restoreFrameBuffer();   // lent to a download that did not end in a restart
     if (s_backToDesk) { s_backToDesk = false; enterDesk(); return; }
     if (s_backToSignal) { s_backToSignal = false; enterSignal(); return; }
-#if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQW_LORA_PAGES
     if (s_backToLora != AppState::CLEAR) {
         const AppState to = s_backToLora;
         s_backToLora = AppState::CLEAR;
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
         if (to == AppState::LORA_TEXT) { state = to; uiWifiPassRedrawAll(); return; }
 #endif
         if (to == AppState::LORA_HOME)          { enterLoraHome(); return; }
@@ -4790,7 +4791,7 @@ static void enterAlert(const Detection& d) {
     s_snoozeStep = 0;
     s_backToDesk = (state == AppState::DESK) || (state == AppState::CLEAR && s_fob);
     s_backToSignal = (state == AppState::SIGNAL);
-#if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQW_LORA_PAGES
     s_backToLora = onLoraPage() ? state : AppState::CLEAR;
 #endif
     state = AppState::ALERT;
@@ -6003,9 +6004,85 @@ static void enterPower() {
     uiPowerInit(*canvas);
 }
 
+// Turn the panel to screenRotation and reshape the frame to match: the
+// title bar's rotate button, and the Freenove 2.8"'s LoRa pages (below).
+[[maybe_unused]] static void applyScreenRotation() {
+    FramePush::asyncWait();
+    FramePush::busLock();
+    tft.setRotation(screenRotation);
+    FramePush::busUnlock();
+    FramePush::invalidate();   // the panel was re-initialised; send every row next
+    // The MX/MY/MV bits applyColorOrder() writes are rotation-
+    // dependent, so it has to be reissued alongside every
+    // setRotation() call, not just at boot.
+    applyColorOrder();
+    // Landscape and portrait need differently-*shaped* buffers, but
+    // not differently-*sized* ones -- a rectangular panel has the
+    // same total pixel count either way (320x240 and 240x320 are
+    // both 76800 px), so the buffer allocated once at boot already
+    // fits every orientation. resizeInPlace() (see ResizableSprite
+    // above) just re-points the sprite's own width/height/stride
+    // bookkeeping at the new shape; it never frees or reallocates.
+    //
+    // This replaces an earlier delete+recreate-every-rotate
+    // approach that looked safe (retried 3x with delays between
+    // attempts) but confirmed-failed on real hardware despite 123KB
+    // of TOTAL free heap -- the largest contiguous block was only
+    // 73.7KB against a 76.8KB need, pure fragmentation from
+    // WiFi/BLE churn, not a shortage retries could out-wait (delay()
+    // doesn't make the ESP32 heap allocator compact anything). Since
+    // resizeInPlace() never frees the buffer, that failure mode is
+    // now structurally impossible after the first successful boot
+    // allocation -- there's no more free/realloc cycle left to lose
+    // the fragmentation gamble against.
+    if (frame.created()) {
+#if defined(CYD35)
+        frame.resizeInPlace(tft.width(), tft.height() / 2);
+#else
+        frame.resizeInPlace(tft.width(), tft.height());
+#endif
+    } else if (frameBufferOk) {
+        // Never got its one-time boot-time allocation in the first
+        // place (see setup()) -- same permanent fallback a failed
+        // rotate used to trigger, since there's no buffer to resize.
+        Serial.println("[rotate] frame buffer was never allocated -- falling back to unbuffered rendering");
+        frameBufferOk = false;
+#if !defined(CYD35)
+        canvas = &tft;
+#endif
+    }
+}
+
+#if SQW_LORA_PAGES && defined(SQW_LORA_ADDON) && defined(FREENOVE_S3)
+// The LoRa pages are drawn for a 320x240 screen (the T-Deck's). The
+// Freenove 2.8" is 240 wide upright, so it turns on its side for them and
+// back when they are left -- not saved, so the rotation it boots in stays
+// the owner's. The 3.5" is 320 wide upright and needs nothing.
+static int8_t s_loraTurnedFrom = -1;
+static void loraTurnIn() {
+    if (s_loraTurnedFrom >= 0 || (screenRotation & 1)) return;
+    s_loraTurnedFrom = (int8_t)screenRotation;
+    screenRotation = (screenRotation + 1) % 4;
+    applyScreenRotation();
+}
+static bool onLoraPage();
+static void loraTurnTick() {
+    if (s_loraTurnedFrom < 0) return;
+    // An ALERT over a LoRa page goes back to it: stay on the side.
+    if (onLoraPage() || (state == AppState::ALERT && s_backToLora != AppState::CLEAR)) return;
+    screenRotation = (uint8_t)s_loraTurnedFrom;
+    s_loraTurnedFrom = -1;
+    applyScreenRotation();
+}
+#else
+static inline void loraTurnIn() {}
+static inline void loraTurnTick() {}
+#endif
+
 #if SQUACH_LORA
 static void enterLoraChat() {
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+    loraTurnIn();
+#if SQW_LORA_PAGES
     s_backToLora = AppState::CLEAR;
 #endif
     state = AppState::LORA_CHAT;
@@ -6013,7 +6090,8 @@ static void enterLoraChat() {
     uiLoraChatInit(*canvas);
 }
 static void enterLoraHome() {
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_PAGES
+    loraTurnIn();
     s_backToLora = AppState::CLEAR;
     state = AppState::LORA_HOME;
     transitionStart = millis();
@@ -6022,15 +6100,16 @@ static void enterLoraHome() {
     enterLoraChat();   // the watches have no room for the landing page
 #endif
 }
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_PAGES
 static void enterLoraSettings(bool fresh) {
+    loraTurnIn();
     s_backToLora = AppState::CLEAR;
     state = AppState::LORA_SETTINGS;
     transitionStart = millis();
     uiLoraSettingsInit(*canvas, fresh);
 }
 
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 static AppState s_loraTextFrom;
 static void openLoraText() {
     s_loraTextFrom = state;
@@ -6063,6 +6142,7 @@ static void loraRadioTick(uint32_t now) {
     const uint8_t mode = Settings::loraDetect();
     bool want = mode == 2 || (mode == 1 && onLoraPage());
     if (state == AppState::UPDATE || OtaWifi::state() != OtaWifi::State::OFF || onRawScanScreen()) want = false;
+    if (!loraFitted()) want = false;   // a Freenove with no add-on never rests its radios for one
     if (want) {
         if (engine.radiosResting()) return;
         if (now - triedAt < 1000) return;                  // a refusal tries again in a second
@@ -8835,7 +8915,7 @@ static void gpsStop() {
 }
 
 #endif  // TWATCH_S3, for a moment: the LoRa pill is the T-Deck's too
-#if SQUACH_LORA && (defined(TWATCH_S3) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQUACH_LORA && (defined(TWATCH_S3) || SQW_LORA_PAGES)
 // New LoRa chat messages: a pink pill at the top of the main screen, under
 // the GPS counter when that is showing, and only while there is something
 // unread. A tap opens LORA CHATS. Drawn with the GPS counter, under the
@@ -8844,8 +8924,8 @@ static int16_t s_loraBadgeX = -1, s_loraBadgeY = 0, s_loraBadgeW = 0, s_loraBadg
 void twatchLoraBadge(TFT_eSPI& t) {
     s_loraBadgeX = -1;
     const uint16_t u = uiLoraChatUnread();
-    if (Settings::loraListen() == 0) return;
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+    if (Settings::loraListen() == 0 || !loraFitted()) return;   // no pill for an add-on that is not there
+#if SQW_LORA_PAGES
     // Up whenever the radio is on, not only with something unread: with
     // nothing new the chats were three taps away through Settings, and the
     // keyboard is right there (asked for 2026-10-15). The watch keeps the
@@ -8874,7 +8954,7 @@ void twatchLoraBadge(TFT_eSPI& t) {
     t.print(txt);
     s_loraBadgeX = (int16_t)x; s_loraBadgeY = (int16_t)y; s_loraBadgeW = (int16_t)w; s_loraBadgeH = (int16_t)h;
 }
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_PAGES
 // The T-Deck has a speaker and no buzzer: the squad's ding-dong for a new
 // LoRa chat message, under the same rules as the watch's buzz below (not
 // with the chats open, once in thirty seconds at most; play() applies the
@@ -10530,13 +10610,15 @@ void loop() {
 #endif
 #if SQUACH_LORA && defined(TWATCH_S3)
     twatchLoraBuzzTick(now);
-#elif SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#elif SQW_LORA_PAGES
     tdeckLoraSoundTick(now);
     loraRadioTick(now);
+    loraTurnTick();
     if (g_consoleLoraSet >= 0) {
         const int8_t c = g_consoleLoraSet;
         g_consoleLoraSet = -1;
-        if (c == 0)      { enterLoraHome(); enterLoraSettings(true); Serial.println("[lora] LORA SETTINGS open"); }
+        if (!loraFitted()) Serial.println("[lora] no LoRa module was found at boot");
+        else if (c == 0) { enterLoraHome(); enterLoraSettings(true); Serial.println("[lora] LORA SETTINGS open"); }
         else if (c == 1) { Settings::cycleLoraDetect(); Serial.printf("[lora] SQUACHWATCH DETECTIONS %s\n", Settings::loraDetectName()); }
         else if (c == 3) {
             uiLoraSettingsNextPreset();
@@ -11056,50 +11138,7 @@ void loop() {
         Squachy::trigger(Squachy::Event::ROTATED);
         screenRotation = (screenRotation + 1) % 4;
         Settings::saveRotation(screenRotation);
-        FramePush::asyncWait();
-        FramePush::busLock();
-        tft.setRotation(screenRotation);
-        FramePush::busUnlock();
-        FramePush::invalidate();   // the panel was re-initialised; send every row next
-        // The MX/MY/MV bits applyColorOrder() writes are rotation-
-        // dependent, so it has to be reissued alongside every
-        // setRotation() call, not just at boot.
-        applyColorOrder();
-        // Landscape and portrait need differently-*shaped* buffers, but
-        // not differently-*sized* ones -- a rectangular panel has the
-        // same total pixel count either way (320x240 and 240x320 are
-        // both 76800 px), so the buffer allocated once at boot already
-        // fits every orientation. resizeInPlace() (see ResizableSprite
-        // above) just re-points the sprite's own width/height/stride
-        // bookkeeping at the new shape; it never frees or reallocates.
-        //
-        // This replaces an earlier delete+recreate-every-rotate
-        // approach that looked safe (retried 3x with delays between
-        // attempts) but confirmed-failed on real hardware despite 123KB
-        // of TOTAL free heap -- the largest contiguous block was only
-        // 73.7KB against a 76.8KB need, pure fragmentation from
-        // WiFi/BLE churn, not a shortage retries could out-wait (delay()
-        // doesn't make the ESP32 heap allocator compact anything). Since
-        // resizeInPlace() never frees the buffer, that failure mode is
-        // now structurally impossible after the first successful boot
-        // allocation -- there's no more free/realloc cycle left to lose
-        // the fragmentation gamble against.
-        if (frame.created()) {
-#if defined(CYD35)
-            frame.resizeInPlace(tft.width(), tft.height() / 2);
-#else
-            frame.resizeInPlace(tft.width(), tft.height());
-#endif
-        } else if (frameBufferOk) {
-            // Never got its one-time boot-time allocation in the first
-            // place (see setup()) -- same permanent fallback a failed
-            // rotate used to trigger, since there's no buffer to resize.
-            Serial.println("[rotate] frame buffer was never allocated -- falling back to unbuffered rendering");
-            frameBufferOk = false;
-#if !defined(CYD35)
-            canvas = &tft;
-#endif
-        }
+        applyScreenRotation();
         transitionStart = now;
     }
 #endif  // !AWOK
@@ -11817,7 +11856,7 @@ void loop() {
                 lastTouch = now;
                 sqActive  = false;
                 enterMeshCompose();
-#if SQUACH_LORA && (defined(TWATCH_S3) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQUACH_LORA && (defined(TWATCH_S3) || SQW_LORA_PAGES)
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
                        twatchLoraBadgeHit(tp.x, tp.y)) {
                 // The LORA pill: the landing page on the T-Deck, the chats on a watch.
@@ -13612,7 +13651,7 @@ void loop() {
             }
             break;
         }
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
         case AppState::LORA_TEXT:
 #endif
         case AppState::WIFI_PASS: {
@@ -13644,7 +13683,7 @@ void loop() {
             else if (tp.valid)    uiWifiPassTouch(tp.x, tp.y, now, WifiPassTouch::MOVE);
             else if (touchJustUp) uiWifiPassTouch(tp.x, tp.y, now, WifiPassTouch::UP);
             const WifiPassResult r = uiWifiPassResult();
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
             if (state == AppState::LORA_TEXT) {
                 if (r != WifiPassResult::NONE) finishLoraText(r == WifiPassResult::OK, now);
                 break;
@@ -14365,7 +14404,7 @@ void loop() {
         }
 #if SQUACH_LORA
         case AppState::LORA_CHAT: {
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_PAGES
             if (loraPageAlertTick(now)) break;   // ON-SCREEN DETECTIONS
 #endif
             drawTwoBand([&](TFT_eSPI& t, bool) { uiLoraChatTick(t, now); });
@@ -14395,7 +14434,7 @@ void loop() {
                         // from (asked for 2026-10-13): the LORA page on the
                         // T-Deck, which is where the chats open from now; home
                         // on a watch.
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_PAGES
                         enterLoraHome();
 #else
                         enterClear();
@@ -14403,7 +14442,7 @@ void loop() {
                         break;
                     }
                     const LoraChatHit hit = uiLoraChatHit(*canvas, gestureStartX, gestureStartY);
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
                     if (hit == LoraChatHit::COMPOSE) { openLoraText(); break; }
 #endif
                     if (hit == LoraChatHit::TAB_MESHTASTIC) uiLoraChatSelect(0);
@@ -14415,7 +14454,7 @@ void loop() {
             }
             break;
         }
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_PAGES
         case AppState::LORA_HOME: {
             if (loraPageAlertTick(now)) break;   // ON-SCREEN DETECTIONS
             drawTwoBand([&](TFT_eSPI& t, bool) { uiLoraHomeTick(t, now); });
@@ -14428,7 +14467,7 @@ void loop() {
                 if (now - gestureDownMs <= TAP_MAX_MS) {
                     lastTouch = now;
                     switch (uiLoraHomeHit(*canvas, gestureStartX, gestureStartY)) {
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
                         case LoraHomeHit::COMPOSE:         openLoraText(); break;
 #endif
                         case LoraHomeHit::BACK:            enterClear(); break;
@@ -14484,7 +14523,7 @@ void loop() {
                 if (!gestureMoved && now - gestureDownMs <= TAP_MAX_MS) {
                     lastTouch = now;
                     if (uiLoraSettingsTap(gestureStartX, gestureStartY, now) == LoraSetHit::BACK) enterLoraHome();
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
                     else if (uiLoraSettingsEditing()) openLoraText();
 #endif
                 }

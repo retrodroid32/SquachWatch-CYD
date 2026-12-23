@@ -54,6 +54,42 @@ extern spi_device_handle_t dmaHAL;   // TFT_eSPI's device for the panel's DMA pu
 #define LORA_PIN_BUSY  13
 #define LORA_SPI SPI                 // not used on this board; the device below is
 #define LORA_SHARED_BUS 1
+#elif defined(SQW_LORA_ADDON) && defined(FREENOVE_S3)
+// Fork: the Freenove 2.8" (FNK0104) with a wired-on Seeed Wio-SX1262
+// (docs/LORA-ADDON.md). Its spare pins: the four-pin I/O connector (IO2,
+// IO3, IO14, IO21) and the UART connector's TX/RX (43/44, free -- the
+// console is USB). 43 is the boot ROM's log output, so it carries a line
+// the module only listens on (NSS), and 44 the module's MISO, which floats
+// while NSS is high. RESET is left unwired (pulled up on the module). The
+// panel owns FSPI through TFT_eSPI, so the radio takes HSPI, as on the
+// watch. The Wio's RF switch follows DIO2 (RadioLib's default) and its
+// RF_SW pad is tied to 3.3 V.
+#define LORA_PIN_SCK   2
+#define LORA_PIN_MOSI  3
+#define LORA_PIN_BUSY  14
+#define LORA_PIN_DIO1  21
+#define LORA_PIN_NSS   43
+#define LORA_PIN_MISO  44
+#define LORA_PIN_RST   -1
+static SPIClass s_loraSpi(HSPI);
+#define LORA_SPI s_loraSpi
+#elif defined(SQW_LORA_ADDON) && defined(FREENOVE_S3_35)
+// Fork: the Freenove 3.5" (FNK0104N). Only four spare pins: the I/O port's
+// IO45/IO46 and the UART port's TX/RX (43/44). So the bare bus and chip
+// select, no BUSY, no DIO1, no RESET: BUSY is a timed stand-in (BusyHal
+// below) and DIO1 is polled in waitIrq(). IO45 and IO46 are strapping pins
+// read at reset; they carry SCK and MOSI, which the module only listens on,
+// so nothing on the module can pull them at boot. The QSPI panel owns
+// SPI2; the radio takes HSPI (SPI3).
+#define LORA_PIN_SCK   45
+#define LORA_PIN_MOSI  46
+#define LORA_PIN_NSS   43
+#define LORA_PIN_MISO  44
+#define LORA_PIN_BUSY  -1
+#define LORA_PIN_DIO1  -1
+#define LORA_PIN_RST   -1
+static SPIClass s_loraSpi(HSPI);
+#define LORA_SPI s_loraSpi
 #else
 #error "SQUACH_LORA on a board with no LoRa pins"
 #endif
@@ -183,17 +219,26 @@ void IRAM_ATTR onDio1() {
 // it boots and drops it within a millisecond or two; a floating pin (nothing
 // in the slot, or K1 on the card) stays wherever the pull-up leaves it.
 bool resetAndWaitBusy() {
+#if LORA_PIN_BUSY < 0
+    // No BUSY wire (the 3.5" add-on): nothing to watch. A powered SX126x is
+    // ready well inside this; the version read below is the real test.
+    delay(10);
+    return true;
+#else
     pinMode(LORA_PIN_BUSY, INPUT_PULLUP);
+#if LORA_PIN_RST >= 0
     pinMode(LORA_PIN_RST, OUTPUT);
     digitalWrite(LORA_PIN_RST, LOW);
     delay(2);
     digitalWrite(LORA_PIN_RST, HIGH);
+#endif
     const uint32_t t0 = millis();
     while (millis() - t0 < 50) {
         if (digitalRead(LORA_PIN_BUSY) == LOW) return true;
         delay(1);
     }
     return false;
+#endif
 }
 
 // ReadRegister 0x0320, sixteen bytes: the chip's version string, before
@@ -230,6 +275,59 @@ void rawVersion(char out[17]) {
 
 }
 
+#if LORA_PIN_DIO1 < 0
+// waitIrq()'s last look at the IRQ register, for a board with no DIO1 wire.
+// Anything that clears the chip's flags (a new receive, a read, a send)
+// forgets it, so the next flag counts as new.
+static uint16_t s_irqSeen = 0;
+#define IRQ_FORGET() (s_irqSeen = 0)
+#else
+#define IRQ_FORGET() ((void)0)
+#endif
+
+#if LORA_PIN_BUSY < 0
+// The 3.5" add-on has no BUSY wire. RadioLib's own answer to that is a
+// flat 50 ms before every command -- a packet read would take a quarter of
+// a second. Instead BUSY is modelled: high for a while after each command
+// (NSS rising), as long as the SX126x datasheet's worst case for that
+// opcode, then low. RadioLib reads it through the HAL like a real pin.
+static const uint32_t VBUSY_PIN = 0xFE;
+class BusyHal : public ArduinoHal {
+public:
+    BusyHal(SPIClass& spi, SPISettings st) : ArduinoHal(spi, st) {}
+    void pinMode(uint32_t pin, uint32_t mode) override {
+        if (pin == VBUSY_PIN) return;
+        ArduinoHal::pinMode(pin, mode);
+    }
+    void digitalWrite(uint32_t pin, uint32_t value) override {
+        ArduinoHal::digitalWrite(pin, value);
+        if (pin == (uint32_t)LORA_PIN_NSS && value) m_until = ::micros() + holdUs(m_op);
+    }
+    uint32_t digitalRead(uint32_t pin) override {
+        if (pin == VBUSY_PIN) return (int32_t)(::micros() - m_until) < 0 ? 1 : 0;
+        return ArduinoHal::digitalRead(pin);
+    }
+    void spiTransfer(uint8_t* out, size_t len, uint8_t* in) override {
+        if (out && len) m_op = out[0];
+        ArduinoHal::spiTransfer(out, len, in);
+    }
+private:
+    static uint32_t holdUs(uint8_t op) {
+        switch (op) {
+            case 0x89: return 4000;   // Calibrate: 3.5 ms all blocks
+            case 0x98: return 6000;   // CalibrateImage
+            case 0x80: return 1500;   // SetStandby (from sleep, with the TCXO)
+            case 0x84: return 500;    // SetSleep
+            case 0x82: case 0x83: case 0xC5: return 300;   // SetRx / SetTx / SetCad
+            case 0x97: return 1000;   // SetDIO3AsTcxoCtrl
+            default:   return 100;
+        }
+    }
+    uint32_t m_until = 0;
+    uint8_t  m_op = 0;
+};
+#endif
+
 namespace LoraRadio {
 
 bool begin(BringUp& r) {
@@ -255,7 +353,13 @@ bool begin(BringUp& r) {
     // begins it or sends through it.
     if (!s_radio) s_radio = new Sx1262Open(new Module(new SharedHal(SPI), LORA_PIN_NSS, LORA_PIN_DIO1, LORA_PIN_RST, LORA_PIN_BUSY));
 #else
-    if (!s_radio) s_radio = new Sx1262Open(new Module(LORA_PIN_NSS, LORA_PIN_DIO1, LORA_PIN_RST, LORA_PIN_BUSY, LORA_SPI));
+#if LORA_PIN_BUSY < 0
+    if (!s_radio) s_radio = new Sx1262Open(new Module(new BusyHal(LORA_SPI, SPISettings(2000000, MSBFIRST, SPI_MODE0)),
+                                                      LORA_PIN_NSS, RADIOLIB_NC, RADIOLIB_NC, VBUSY_PIN));
+#else
+    if (!s_radio) s_radio = new Sx1262Open(new Module(LORA_PIN_NSS, LORA_PIN_DIO1 < 0 ? RADIOLIB_NC : LORA_PIN_DIO1,
+                                                      LORA_PIN_RST < 0 ? RADIOLIB_NC : LORA_PIN_RST, LORA_PIN_BUSY, LORA_SPI));
+#endif
 #endif
 
     // The TCXO's voltage is not documented for this module (docs/LORA.md
@@ -353,6 +457,7 @@ static const RadioLibIrqFlags_t CAD_IRQS =
 
 bool startReceive() {
     if (!s_radio || !s_up.ok) return false;
+    IRQ_FORGET();
     const int16_t st = s_radio->startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF, RX_IRQS, RX_IRQS, 0);
     if (st) s_up.err = st;
     return st == RADIOLIB_ERR_NONE;
@@ -363,6 +468,7 @@ bool startReceiveFor(uint32_t ms) {
     // The chip's timeout counts in 15.625 us steps.
     uint32_t raw = ms * 64u;
     if (raw > 0xFFFFFEu) raw = 0xFFFFFEu;
+    IRQ_FORGET();
     const int16_t st = s_radio->startReceive(raw, RX_IRQS, RX_IRQS, 0);
     if (st) s_up.err = st;
     return st == RADIOLIB_ERR_NONE;
@@ -382,6 +488,7 @@ bool startCad(uint8_t symbols, bool gotoRx, uint32_t rxMs, uint8_t detPeak) {
     cfg.cad.timeout  = rxMs * 1000u;
     cfg.cad.irqFlags = CAD_IRQS;
     cfg.cad.irqMask  = CAD_IRQS;
+    IRQ_FORGET();
     const int16_t st = s_radio->startChannelScan(cfg);
     if (st) s_up.err = st;
     return st == RADIOLIB_ERR_NONE;
@@ -390,11 +497,33 @@ bool startCad(uint8_t symbols, bool gotoRx, uint32_t rxMs, uint8_t detPeak) {
 void standby() { if (s_radio && s_up.ok) s_radio->standby(); }
 
 uint16_t irq() { return s_radio ? (uint16_t)s_radio->getIrqFlags() : 0; }
+#if LORA_PIN_DIO1 < 0
+void clearIrq(uint16_t bits) { if (s_radio) s_radio->clearIrqFlags(bits); s_irqSeen &= (uint16_t)~bits; }
+#else
 void clearIrq(uint16_t bits) { if (s_radio) s_radio->clearIrqFlags(bits); }
+#endif
 
 bool waitIrq(uint32_t ms) {
+#if LORA_PIN_DIO1 < 0
+    // No DIO1 wire (the 3.5" add-on): ask the chip. DIO1 carries the same
+    // mask the IRQ register does here (startReceive / CAD), so a flag that
+    // was not there last look is the edge an interrupt would have been.
+    // Called only from the radio's own task, so the bus is never shared.
+    // clearIrq() forgets what it clears, so a flag cleared and raised again
+    // between two looks still counts as new.
+    const uint32_t t0 = millis();
+    for (;;) {
+        const uint16_t f = irq();
+        const bool fresh = f & (uint16_t)~s_irqSeen;
+        s_irqSeen = f;
+        if (fresh) return true;
+        if (millis() - t0 >= ms) return false;
+        vTaskDelay(pdMS_TO_TICKS(4));
+    }
+#else
     if (!s_irqSem) return false;
     return xSemaphoreTake(s_irqSem, pdMS_TO_TICKS(ms)) == pdTRUE;
+#endif
 }
 
 bool readPacket(Lora::Packet& pk) {
@@ -402,6 +531,7 @@ bool readPacket(Lora::Packet& pk) {
     const uint16_t flags = (uint16_t)s_radio->getIrqFlags();
     size_t len = s_radio->getPacketLength(true);
     if (len > sizeof pk.data) len = sizeof pk.data;
+    IRQ_FORGET();
     const int16_t st = s_radio->readData(pk.data, sizeof pk.data);
     // readData copies the bytes before it judges the CRC, so a mismatch is
     // still a frame worth keeping -- flagged, never decoded.
@@ -453,7 +583,24 @@ bool transmit(const uint8_t* d, uint8_t n, int8_t dbm) {
     if (dbm > 22) dbm = 22;
     if (dbm < -9) dbm = -9;
     s_radio->setOutputPower(dbm);
+    IRQ_FORGET();
+#if LORA_PIN_DIO1 < 0
+    // RadioLib's blocking transmit() watches the DIO1 pin, which this board
+    // does not have: start the send and watch TX_DONE in the IRQ register
+    // instead, with RadioLib's own time limit (5 ms + 5x time on air).
+    int16_t st = s_radio->startTransmit(const_cast<uint8_t*>(d), n);
+    if (st == RADIOLIB_ERR_NONE) {
+        const uint32_t limit = 5 + (uint32_t)(s_radio->getTimeOnAir(n) * 5 / 1000), t0 = millis();
+        while (!(s_radio->getIrqFlags() & RADIOLIB_SX126X_IRQ_TX_DONE)) {
+            if (millis() - t0 > limit) { st = RADIOLIB_ERR_TX_TIMEOUT; break; }
+            delay(2);
+        }
+        if (st == RADIOLIB_ERR_NONE) st = s_radio->finishTransmit();
+        else s_radio->finishTransmit();
+    }
+#else
     const int16_t st = s_radio->transmit(const_cast<uint8_t*>(d), n);
+#endif
     Serial.printf("[lora] tx %u bytes at %d dBm: err %d\n", (unsigned)n, (int)dbm, (int)st);
     return st == RADIOLIB_ERR_NONE;
 }

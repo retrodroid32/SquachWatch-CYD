@@ -1,3 +1,4 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — LORA SETTINGS, the T-Deck's LoRa settings page.
 //
 // Reached ONLY from the LORA page (the menu icon in its top-left corner, where
@@ -53,7 +54,7 @@ void       uiLoraSettingsNextPreset();
 // nickname, else SQUACHY (include/lora_myname.h).
 const char* uiLoraMyName();
 
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 void uiLoraSettingsEditText(TFT_eSPI& t);
 void uiLoraSettingsFinishText(bool save, uint32_t now);
 #endif

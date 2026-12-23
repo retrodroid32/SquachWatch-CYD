@@ -1,3 +1,4 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — the LoRa address book in flash (T-Deck, Wio Tracker).
 //
 // Three lists used to live in NVS beside every other setting: the Meshtastic
@@ -36,7 +37,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQW_LORA_PAGES
 #define SQW_LORA_BOOK 1
 #else
 #define SQW_LORA_BOOK 0

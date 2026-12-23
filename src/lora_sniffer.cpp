@@ -1,3 +1,4 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — the LoRa sniffer. See include/lora_sniffer.h.
 //
 // One radio, so one profile at a time, and the whole design is about which
@@ -1022,7 +1023,7 @@ bool begin() {
 #if defined(LORA_PROBE)
     s_mode = Mode::FOCUS;   // the bench parks; the survey is for the field
 #endif
-#if defined(TWATCH_S3) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+#if defined(TWATCH_S3) || SQW_LORA_PAGES
     // The watch (and the T-Deck) has no sysop screen: its one knob is which networks.
     applyListen(Settings::loraListen());
 #endif
@@ -1064,7 +1065,11 @@ bool present() { return s_present; }
 
 void statusLine(char* out, size_t cap) {
     if (!s_present) {
+#if defined(SQW_LORA_ADDON)
+        snprintf(out, cap, "no module (%s)", s_up.chipFound ? "modem failed" : "none wired on");
+#else
         snprintf(out, cap, "no module (%s)", s_up.chipFound ? "modem failed" : s_up.busyLow ? "busy fell, no chip" : "K1 not on WM?");
+#endif
         return;
     }
     char mhz[12];
@@ -1559,7 +1564,7 @@ void applyListen(uint8_t listen) {
             // tens of milliseconds, far inside either network's preamble.
             s_survey = (haveMt ? (1ull << mt) : 0) | (haveMc ? (1ull << mc) : 0);
             s_noLinger = true;
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_PAGES
             // The T-Deck parks on the short preamble and looks in on the long
             // one: see homeAndPeek().
             if (haveMt && haveMc) {
