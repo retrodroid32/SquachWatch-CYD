@@ -136,8 +136,8 @@ This fork builds and tests these boards, and every one is on
 | 2.8" CYD — ESP32-2432S028R, ST7789 | CYD (ST7789) | The usual screen. The SD card mounts at boot; DIAGNOSTICS shows its state |
 | 2.8" CYD — ESP32-2432S028R, ILI9341 | CYD (ILI9341) | The older batches. A solid white screen on one build means try the other |
 | 3.2" CYD — ST7798 (E32R32P) | 3.2" ST7798 | Resistive touch, GPS on RX 35 for wardriving |
-| Freenove ESP32-S3 2.8" — FNK0104 | Freenove S3 2.8" | Capacitive touch, SDMMC card slot, WS2812 light. Runs its screen at 40 MHz only, which fixes the garbled and torn picture |
-| Freenove ESP32-S3 3.5" — FNK0104N | Freenove 3.5" | The black 3.5": 320×480 on its own QSPI driver, capacitive touch, SD. 40 MHz by default; an 80 MHz build is under the flasher's options for a smoother picture if your panel takes it |
+| Freenove ESP32-S3 2.8" — FNK0104 | Freenove S3 2.8" | Capacitive touch, SDMMC card slot, WS2812 light. Runs its screen at 40 MHz only, which fixes the garbled and torn picture. Optional **LoRa** with a wired-on Seeed Wio-SX1262: [docs/LORA-ADDON.md](docs/LORA-ADDON.md) |
+| Freenove ESP32-S3 3.5" — FNK0104N | Freenove 3.5" | The black 3.5": 320×480 on its own QSPI driver, capacitive touch, SD. 40 MHz by default; an 80 MHz build is under the flasher's options for a smoother picture if your panel takes it. Optional **LoRa** with a wired-on Seeed Wio-SX1262 (experimental on this board): [docs/LORA-ADDON.md](docs/LORA-ADDON.md) |
 | LilyGo T-Deck Plus | T-Deck Plus | Keyboard, trackball, GPS for **wardriving**, SD card, battery, and **LoRa** (Meshtastic and MeshCore). WiGLE files download from it in the flasher. LoRa details in [docs/LORA.md](docs/LORA.md#on-the-lilygo-t-deck-plus) |
 
 Upstream supports many more boards (the ESP32-C5 boards, the T-Watch,
@@ -979,9 +979,15 @@ blue-to-gold flame behind him, and the AURA row appears.
 
 ## Every outfit
 
-Squachy has twenty-two costumes, picked in **Settings → APPEARANCE → OUTFIT**.
+Squachy has twenty-eight costumes, picked in **Settings → APPEARANCE → OUTFIT**.
 TANOOKI, UNICORN and, on this fork, the **BLACK HOODIE** (from
-[SquachEmit](https://github.com/retrodroid32/SquachEmit)) are his from the start. Seven are earned by lifetime
+[SquachEmit](https://github.com/retrodroid32/SquachEmit)) are his from the start.
+So are six more on the Freenove boards and the T-Deck: **GHILLIE**, **LAB COAT**,
+**LUMBERJACK**, **DJ**, **8-BIT** (he is redrawn in chunky blocks) and
+**DISGUISE**. The classic CYDs have no flash to spare for them, so they keep
+twenty-two; a visiting Squachy in one of the six shows there as plain Squachy.
+
+Seven are earned by lifetime
 catches: TINFOIL at 5, SHADOW at 15, PLUMBER BRO at 25, TALL BRO at 40, SPACE
 at 60, BLUE BLUR at 100 and CAPTAIN at 150. The other twelve are hidden behind
 things nobody tells you about, most of them on the background they belong
@@ -990,7 +996,7 @@ in the animation at the top of this page.
 
 <p align="center">
   <img src="docs/outfits.png" width="880"
-       alt="All twenty-two of Squachy's outfits, rendered by the firmware">
+       alt="All twenty-eight of Squachy's outfits, rendered by the firmware">
 </p>
 
 No fabricated marketing shots, which was the promise here before there was
@@ -1045,6 +1051,7 @@ SquachWatch-CYD/
 │   ├── CROWPANEL-P4.md           (the 10.1" CrowPanel P4: the Tab5 build on a GT911 panel, radio pins)
 │   ├── WAVESHARE-C5-28.md        (the Waveshare C5 2.8": helper chip, touch, pins)
 │   ├── LORA.md                   (LoRa research and the decoders behind it)
+│   ├── LORA-ADDON.md             (fork: wiring a Wio-SX1262 to the Freenove 2.8" and 3.5")
 │   ├── IDEAS.md                  (things worth building, with their cost)
 │   └── SQUACHWARE-AESTHETIC.md   (CSS → RGB565 mapping)
 ├── include/
