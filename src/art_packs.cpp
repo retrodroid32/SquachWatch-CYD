@@ -493,7 +493,7 @@ void listTheater() {
 // Fork: the classic CYDs' two-slot builds have no NEWSROOM to play a film
 // and no flash for the copy (the 3.2" went over its 99% alarm with it). The
 // flasher's film copy is told so instead.
-bool putTheater(const char*, uint32_t, uint32_t, bool) { Serial.println("[theater] put failed: no films on this build"); return false; }
+bool putTheater(const char*, uint32_t, uint32_t, bool) { Serial.println("[theater] put failed: no films here"); return false; }
 bool rmTheater(const char*) { return false; }
 void endTheater() { Serial.println("[theater] end"); }
 void listTheater() { Serial.println("[theater] ls end"); }

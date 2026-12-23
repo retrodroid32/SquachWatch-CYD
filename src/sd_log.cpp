@@ -244,13 +244,19 @@ bool SdLog::flushLocked() {
     char path[48]; snprintf(path,sizeof path,"/sd%s",batch.path);
     const uint32_t t0=millis();
     _lastFlush=t0;
+#if defined(SQW_STEPPING_STONE)
+    const bool parked = false;   // no Theater in the classic two-slot builds
+#else
     const bool parked = Theater::reelPark ? Theater::reelPark() : false;
+#endif
     FramePush::busLock();
     const int fd=::open(path,O_WRONLY|O_APPEND|O_CREAT,0644);
     const ssize_t w=fd>=0 ? ::write(fd,batch.data,batch.len) : -1;
     const int closed=fd>=0 ? ::close(fd) : -1;
     FramePush::busUnlock();
+#if !defined(SQW_STEPPING_STONE)
     if (parked) Theater::reelUnpark();
+#endif
     _lastIo=millis();
     const auto v=SdIoPolicy::evaluate(fd>=0,batch.len,w<0?0:(size_t)w,_lastIo-t0);
     if (closed || v!=SdIoPolicy::Verdict::OK) {
