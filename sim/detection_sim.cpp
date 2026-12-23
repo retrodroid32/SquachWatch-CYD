@@ -134,6 +134,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     _log[_logHead] = d;
     _log[_logHead].prevRssi = d.rssi;                 // no trend on a first sight
     _log[_logHead].prevAt   = (uint8_t)(millis() >> 11);
+    _log[_logHead].firstAgoMin = 0;                   // a new row: its first sighting is this visit
     _log[_logHead].owed = MustHear::PAID;
     _log[_logHead].alongTold = 0;
     MustHear::owe(_log[_logHead], true);

@@ -686,7 +686,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
             t.print(detectionTypeName(d->type));
             char ts[12];
             if (d->restored) Clock::formatEpochStamp(d->firstSeen, ts, sizeof(ts));
-            else             Clock::formatStamp(d->firstSeen, ts, sizeof(ts));
+            else             Clock::formatStamp(firstSightingMs(*d), ts, sizeof(ts));
             const int tsX = w - 10 - t.textWidth(ts);
             t.setTextColor(kept ? dim : Theme::VAPOR_PINK, Theme::BG);
             t.setCursor(tsX, ty);
@@ -830,7 +830,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         // A row the black box kept from an earlier boot carries its
         // wall-clock second instead of a millis() stamp.
         if (d->restored) Clock::formatEpochStamp(d->firstSeen, ts, sizeof(ts));
-        else             Clock::formatStamp(d->firstSeen, ts, sizeof(ts));
+        else             Clock::formatStamp(firstSightingMs(*d), ts, sizeof(ts));
         int tw = t.textWidth(ts);
         t.setTextColor(kept ? dim : Theme::VAPOR_PINK, Theme::BG);
         t.setCursor(w - tw - 14, y + topPad);

@@ -5095,7 +5095,7 @@ static void feedInfoCard(const char* body, uint32_t now) {
         snprintf(c.places, sizeof c.places, "%u", (unsigned)(places ? places : 1));
         char stamp[24];
         if (d->restored) Clock::formatEpochStamp(d->firstSeen, stamp, sizeof stamp);
-        else             Clock::formatStamp(d->firstSeen, stamp, sizeof stamp);
+        else             Clock::formatStamp(firstSightingMs(*d), stamp, sizeof stamp);
         stamp[5] = 0;
         snprintf(c.first, sizeof c.first, "%s", stamp);
         c.following = Trail::following(*d);

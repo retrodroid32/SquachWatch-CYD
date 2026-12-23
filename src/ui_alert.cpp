@@ -598,7 +598,7 @@ static void drawFacts(TFT_eSPI& t, const Lay& L, int y, int maxY) {
     char seen[48], first[12], last[12];
     const uint32_t now = millis();
     if (s_last.restored) Clock::formatEpochStamp(s_last.firstSeen, first, sizeof first);
-    else                 Clock::formatStamp(s_last.firstSeen, first, sizeof first);
+    else                 Clock::formatStamp(firstSightingMs(s_last), first, sizeof first);
     if (s_last.active && now - s_last.lastSeen < 5000) snprintf(last, sizeof last, "NOW");
     else Clock::formatStamp(s_last.lastSeen, last, sizeof last);
     if (s_last.type == DetectionType::LORAWAN || s_last.channel == 0)
@@ -755,7 +755,7 @@ static void buildCard(AlertSkin::Card& c, Verdict v) {
     char first[12], last[12];
     const uint32_t now = millis();
     if (s_last.restored) Clock::formatEpochStamp(s_last.firstSeen, first, sizeof first);
-    else                 Clock::formatStamp(s_last.firstSeen, first, sizeof first);
+    else                 Clock::formatStamp(firstSightingMs(s_last), first, sizeof first);
     if ((s_last.active && now - s_last.lastSeen < 5000) || s_preview) snprintf(last, sizeof last, "NOW");
     else Clock::formatStamp(s_last.lastSeen, last, sizeof last);
     if (s_last.type == DetectionType::LORAWAN || s_last.channel == 0)

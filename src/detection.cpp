@@ -632,10 +632,15 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         // The matched row's own label, for the types that cover several
         // devices -- see where the vendor is written, below.
         const char* label = nullptr;
-        // Manufacturer data
-        if (adv->haveManufacturerData()) {
+        // Manufacturer data. Every block, not just the first (fork, from PR
+        // #227): a device can advertise one manufacturer block and put a
+        // second in its scan response, and NimBLE hands both over in one
+        // payload. The first block that names a kind wins; at most eight
+        // are looked at, read in place, nothing allocated on this task.
+        const uint8_t mfgN = AdFields::count(advPl.data(), advPl.size(), 0xFF);
+        for (uint8_t mfgI = 0; mfgI < mfgN && mfgI < 8 && det.type == DetectionType::UNKNOWN; mfgI++) {
             const uint8_t* mfg;
-            const size_t mfgLen = AdFields::find(advPl.data(), advPl.size(), 0xFF, 0, &mfg);
+            const size_t mfgLen = AdFields::find(advPl.data(), advPl.size(), 0xFF, mfgI, &mfg);
             if (mfgLen >= 2) {
                 uint16_t mfgId = (uint8_t)mfg[0] | ((uint8_t)mfg[1] << 8);
                 det.type = lookupMfgId(mfgId);
@@ -2330,7 +2335,7 @@ void DetectionEngine::processDeauthQ() {
                 row.channel   = e.channel;
                 row.hits      = burst;
                 row.lastSeen  = now;
-                row.firstSeen = now;
+                detectionRevisit(row, now);   // the first sighting stays (PR #230)
                 row.restored  = 0;
                 // One qualifying burst is one sighting, whatever its frame count.
                 noteRepeat(row, !row.active);
@@ -2423,8 +2428,8 @@ void DetectionEngine::postBle(Detection d) {
             if (reactivating) {
                 _log[slot].hits++;
                 _log[slot].active = true;
+                detectionRevisit(_log[slot], millis());   // fresh visit for the alert; first sighting kept
                 _log[slot].restored = 0;
-                _log[slot].firstSeen = millis();   // fresh sighting for alert purposes
                 _typeCounts[(uint8_t)d.type]++;
                 MustHear::owe(_log[slot], false);
                 _latest = &_log[slot];
@@ -2523,8 +2528,8 @@ void DetectionEngine::postLora(Detection d) {
         }
         if (gone) {
             row.hits++;
+            detectionRevisit(row, d.firstSeen);   // a fresh visit, for the alert; the caller's stamp
             row.restored  = 0;
-            row.firstSeen = d.firstSeen;       // a fresh sighting, for the alert; the caller's stamp
             _latest = &row;
             _latestNew = false;
             _latestSeq = _latestSeq + 1;
@@ -3108,8 +3113,8 @@ void DetectionEngine::processWiFiQ() {
                 Trail::noteSighting(_log[slot], e.rssi, millis());
                 if (reactivating) {
                     _log[slot].active = true;
+                    detectionRevisit(_log[slot], millis());   // first sighting kept
                     _log[slot].restored = 0;
-                    _log[slot].firstSeen = millis();
                     _typeCounts[(uint8_t)t]++;
                     MustHear::owe(_log[slot], false);
                     _latest = &_log[slot];
@@ -3218,6 +3223,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     }
     _log[_logHead] = d;
     _log[_logHead].repeats = 1;
+    _log[_logHead].firstAgoMin = 0;
     _log[_logHead].owed = MustHear::PAID;
     _log[_logHead].alongTold = 0;
     MustHear::owe(_log[_logHead], true);
@@ -3350,7 +3356,7 @@ void logDump() {
         if (!d) break;
         char when[16];
         if (d->restored) Clock::formatEpochStamp(d->firstSeen, when, sizeof when);
-        else             Clock::formatStamp(d->firstSeen, when, sizeof when);
+        else             Clock::formatStamp(firstSightingMs(*d), when, sizeof when);
         Serial.printf("%u,%s,%02x:%02x:%02x:%02x:%02x:%02x,%d,%u,%s,%s\n",
                       (unsigned)i, detectionTypeName(d->type),
                       d->mac[0], d->mac[1], d->mac[2], d->mac[3], d->mac[4], d->mac[5],
