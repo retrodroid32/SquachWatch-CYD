@@ -538,6 +538,11 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         t.setTextColor(Theme::CYAN, Theme::BG);
         // The plain truth first, then the narrator gets bored of it. On a
         // category list with history, the first line says what lands here.
+#if defined(SQW_STEPPING_STONE)
+        // Fork: the classic two-slot builds keep the plain line (flash).
+        static const char* const WHY[][2] = { { "no detections yet", "" } };
+        const uint8_t say = 0;
+#else
         static const char* const WHY[][2] = {
             { "no detections yet", "" },
             { "Nothing here.", "He checked twice." },
@@ -548,6 +553,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         if (!last || now - last > 1000) since = now;   // just opened
         last = now;
         const uint8_t say = Settings::boringMode() ? 0 : (now - since) / 6000 % 4;
+#endif
         for (uint8_t i = 0; i < 2; i++) {
             const char* sub = (say == 0 && i == 0 && events) ? "first sightings and returns appear here" : WHY[say][i];
             t.setCursor((w - t.textWidth(sub)) / 2, bodyTop + bodyH / 3 + 35 + i * 12);
