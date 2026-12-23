@@ -853,7 +853,9 @@ private:
         uint32_t seen;                 // last frame
         uint32_t names[KARMA_NAMES];   // FNV-1a of each name
     };
+#if !defined(SQW_NO_KARMA)   // the 3.2" CYD: no flash left for it (platformio.ini)
     KarmaEntry _karma[KARMA_CAP] = {};
+#endif
     // True once this address has gone by KARMA_NAMES names, and on every
     // frame from it after, while it keeps transmitting.
     bool noteKarma(const uint8_t* bssid, const char* ssid);
