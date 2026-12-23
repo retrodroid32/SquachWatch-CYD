@@ -1,2 +1,2 @@
-V151-TRIAL-34
-Freenove 2.8"/3.5": optional wired-on Wio-SX1262 LoRa (Meshtastic/MeshCore), found at boot, hidden when absent
+V151-TRIAL-35
+Six new outfits on the S3 boards (GHILLIE, LAB COAT, LUMBERJACK, DJ, 8-BIT, DISGUISE); Freenove LoRa add-on; README
