@@ -15,6 +15,7 @@ static const char* const BOOT_LINES[] = {
     "Not paranoid. Just well-informed.",
     "Trust no lens.",
     "Detecting nonsense since day one.",
+#if !defined(SQW_FLASH_TIGHT)   // fork: not on the 3.2" CYD, at its flash limit
     // Every other start he explains why it took so long. Under 36 letters: the
     // intro cuts away before he finishes a longer one.
     "Sorry. Couldn't find my sunglasses.",
@@ -25,7 +26,12 @@ static const char* const BOOT_LINES[] = {
     "I hit snooze. For science.",
 };
 static const uint8_t BOOT_LINE_COUNT = sizeof(BOOT_LINES) / sizeof(BOOT_LINES[0]), BOOT_EXCUSES = 6;
+#else
+};
+static const uint8_t BOOT_LINE_COUNT = sizeof(BOOT_LINES) / sizeof(BOOT_LINES[0]), BOOT_EXCUSES = 0;
+#endif
 static inline uint8_t pickBootLine(uint32_t r) {
     const uint8_t plain = BOOT_LINE_COUNT - BOOT_EXCUSES;
+    if (!BOOT_EXCUSES) return (r >> 1) % plain;
     return (r & 1) ? plain + (r >> 1) % BOOT_EXCUSES : (r >> 1) % plain;
 }

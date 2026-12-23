@@ -2859,6 +2859,7 @@ static const char* const LATE_LINES[] = {       // eleven to five
     "Just us and the routers now.",
     "If you're up at this hour, so am I. Fair.",
 };
+#if !defined(SQW_FLASH_TIGHT)   // fork: not on the 3.2" CYD, at its flash limit
 static const char* const THREE_AM_LINES[] = {   // three o'clock, once a night
     "It's 3 AM. Why are we both awake?",
     "3 AM. I don't sleep. What's your excuse?",
@@ -2886,6 +2887,10 @@ static bool threeAmDue() {
     said = Clock::localDay();
     return true;
 }
+#else
+static bool threeAmDue() { return false; }
+static const char* const THREE_AM_LINES[] = { "", "", "", "" };   // never picked: threeAmDue() is false
+#endif
 
 static const char* pickTimeLine() {
     const uint8_t wd = Clock::weekday();

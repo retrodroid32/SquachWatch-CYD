@@ -2978,7 +2978,7 @@ int8_t DetectionEngine::mineByBssid(const uint8_t* mac) const {
     return -1;
 }
 
-#if !defined(SQW_NO_KARMA)
+#if !defined(SQW_FLASH_TIGHT)
 // See the karma table's comment in detection.h.
 bool DetectionEngine::noteKarma(const uint8_t* bssid, const char* ssid) {
     const uint32_t now = millis() | 1u;   // 0 marks an empty slot
@@ -3092,7 +3092,7 @@ void DetectionEngine::processWiFiQ() {
             t = DetectionType::DRONE;
             conf = confidenceFor(t);
             evidence = EvidenceKind::WIFI_REMOTEID;
-#if !defined(SQW_NO_KARMA)
+#if !defined(SQW_FLASH_TIGHT)
         } else if ((karma = (e.ssid[0] && noteKarma(e.mac, e.ssid)))) {
             // Ahead of the evil-twin check: a karma box is also an evil twin
             // of every name it answers to, and filed under that it would be
