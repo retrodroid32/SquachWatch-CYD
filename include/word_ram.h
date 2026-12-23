@@ -11,7 +11,9 @@
 #if defined(ESP_PLATFORM)
 #include <sdkconfig.h>
 #endif
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32) && !defined(BOARD_HAS_PSRAM)
+// Fork: not the classic CYDs' two-slot builds -- no NEWSROOM there, so the
+// heap is not that short, and their flash is (the 3.2" is at its alarm).
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32) && !defined(BOARD_HAS_PSRAM) && !defined(SQW_STEPPING_STONE)
 #include <esp_heap_caps.h>
 #define SQW_WORD_RAM 1
 // nullptr when there is no room; free with heap_caps_free() or free().
