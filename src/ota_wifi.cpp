@@ -1613,6 +1613,7 @@ bool bootCheck(uint32_t budgetMs, bool askSite) {
             }
             plain.stop();
         }
+        }  // s_bootUpdates
         }  // askSite
         // The clock, asked AFTER the manifest rather than alongside it. The
         // two used to overlap to save a moment, and on two boots in three
