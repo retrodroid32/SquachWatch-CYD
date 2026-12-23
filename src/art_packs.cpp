@@ -278,6 +278,7 @@ bool put(const char* name, uint32_t size, uint32_t want) {
 #endif  // SQW_ART_PACK
 
 // ---- SQUACHWATCH THEATER's files, into /theater/ -------------------------
+#if !defined(SQW_STEPPING_STONE)
 
 namespace {
 bool goodFilmName(const char* n) {
@@ -488,6 +489,15 @@ void listTheater() {
     FramePush::busUnlock();
     Serial.println("[theater] ls end");
 }
+#else
+// Fork: the classic CYDs' two-slot builds have no NEWSROOM to play a film
+// and no flash for the copy (the 3.2" went over its 99% alarm with it). The
+// flasher's film copy is told so instead.
+bool putTheater(const char*, uint32_t, uint32_t, bool) { Serial.println("[theater] put failed: no films on this build"); return false; }
+bool rmTheater(const char*) { return false; }
+void endTheater() { Serial.println("[theater] end"); }
+void listTheater() { Serial.println("[theater] ls end"); }
+#endif  // !SQW_STEPPING_STONE
 
 #if SQW_ART_PACK
 // ---- the WiFi update's side ----------------------------------------------
