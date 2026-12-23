@@ -1,2 +1,2 @@
-V151-TRIAL-37
-Karma attack check; SD logs returning devices; boot clock with UPDATE CHECK off; first sighting kept; every BLE maker block. Test: SPECTRUM/8-BIT speed on the 2.8in, power-cut clock, karma, SD returns
+V151-TRIAL-38
+New flasher page (upstream polish: find your board, INSTALL ON <board>, finish line, Didnt work? box, tools per board); ARCADE cabinets open NEWSROOM GAMES

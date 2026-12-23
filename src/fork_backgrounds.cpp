@@ -273,6 +273,13 @@ void attract(TFT_eSPI& t, uint32_t now, int kind, int sx, int sy, int sw, int sh
     }
 }
 
+// Where the cabinets were last drawn, for arcadeCabinetAt(): stale after a
+// moment, like the other backgrounds' tap targets.
+struct CabRect { int16_t x, y, w, h; };
+CabRect  s_cab[8];
+uint8_t  s_cabN = 0;
+uint32_t s_cabAt = 0;
+
 void drawArcade(TFT_eSPI& t, uint32_t now, int y0, int y1) {
     const int w = t.width(), h = y1 - y0;
     const int floorY = y0 + h * 80 / 100;
@@ -317,6 +324,10 @@ void drawArcade(TFT_eSPI& t, uint32_t now, int y0, int y1) {
     const int n = w / 70 < 3 ? 3 : w / 70;
     const int cwid = w / n - 8;
     const int ctop = y0 + h * 30 / 100;
+    s_cabN = 0;
+    s_cabAt = now ? now : 1u;
+    for (int i = 0; i < n && i < 8; i++)
+        s_cab[s_cabN++] = { (int16_t)(i * (w / n) + 4), (int16_t)ctop, (int16_t)cwid, (int16_t)(floorY - ctop) };
     if (!DrawBand::has(ctop, floorY + 2)) return;
     static const uint16_t BODY[4] = { 0x3011, 0x0193, 0x5000, 0x0280 };
     static const uint16_t MARQ[4] = { 0xFFE0, 0xF81F, 0x07FF, 0xFD20 };
@@ -429,6 +440,15 @@ void drawPipes(TFT_eSPI& t, uint32_t now, int y0, int y1) {
 }  // namespace
 
 void setForkBackgroundEngine(const DetectionEngine* eng) { s_eng = eng; }
+
+int arcadeCabinetAt(int x, int y, uint32_t now) {
+    if (Settings::background() != Settings::Background::ARCADE || !s_cabAt || now - s_cabAt > 500) return -1;
+    for (uint8_t i = 0; i < s_cabN; i++) {
+        const CabRect& c = s_cab[i];
+        if (x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h) return i;
+    }
+    return -1;
+}
 
 bool drawForkBackground(TFT_eSPI& t, Settings::Background b, uint32_t now, int yStart, int yEnd) {
     switch (b) {

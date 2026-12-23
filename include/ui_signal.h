@@ -59,6 +59,8 @@ void uiSignalSetAnchor(int staff);   // the emulator: tonight's anchor (0 Squach
 bool uiSignalTap(int x, int y, uint32_t now);
 // A tap that was nobody's: the remote comes up.
 void uiSignalOpenRemote(uint32_t now);
+// Fork: NEWSROOM opens straight onto NOW SHOWING's GAMES (the ARCADE background).
+void uiSignalOpenGames();
 // The Max Headroom interruption, about once an hour. One of its cast is the
 // painted Squachy, the boot intro's short cut: true (once) when it is his
 // turn; main.cpp plays the cut, then uiSignalSkip goes on with the show.
