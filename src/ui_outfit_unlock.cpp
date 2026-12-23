@@ -44,7 +44,9 @@ static void openCard(TFT_eSPI& t) {
 void uiOutfitUnlockInit(TFT_eSPI& t, uint8_t outfitIdx) {
     s_outfitIdx = outfitIdx;
     s_petCard   = false;
+#if SQW_BG_PLUS
     s_batchN    = Squachy::outfitUnlockBatch(s_batch, sizeof s_batch);
+#endif
     openCard(t);
 }
 
@@ -275,21 +277,19 @@ void uiOutfitUnlockTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
     t.print(name);
 
     // Fork: a batch says how many came, and what else came with them.
+#if SQW_BG_PLUS
     if (s_batchN > 1) {
         char line[48];
-#if SQW_BG_PLUS
         snprintf(line, sizeof line, "%u NEW OUTFITS + 4 NEW BACKGROUNDS", (unsigned)s_batchN);
-#else
-        snprintf(line, sizeof line, "%u NEW OUTFITS", (unsigned)s_batchN);
-#endif
         Theme::bodyFontOn(t);
         t.setTextColor(Theme::VAPOR_PINK);
         t.setCursor((w - t.textWidth(line)) / 2, footerTop + 22);
         t.print(line);
         Theme::bodyFontOff(t);
-    }
+    } else
+#endif
     // Blinks, so it reads as a prompt rather than a label.
-    else if (((now / 500) % 2) == 0) {
+    if (((now / 500) % 2) == 0) {
 #if defined(SQW_SMALL)
         const char* hint = "PRESS TO CONTINUE";   // no touch panel: a button
 #else

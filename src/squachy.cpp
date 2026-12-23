@@ -1362,6 +1362,7 @@ static void refreshOutfitUnlocks() {
     // Fork: two or more of the free-from-the-start ones at once means an
     // update just added them. They share one card (see outfitUnlockBatch()):
     // the first is queued, carrying the rest, and the rest are marked seen.
+#if SQW_OUTFITS_PLUS
     uint32_t batch = 0;
     for (uint8_t i = 1; i < OUTFITS_N; i++)
         if ((fresh & (1u << i)) && OUTFITS[i].threshold == 0) batch |= (1u << i);
@@ -1374,6 +1375,7 @@ static void refreshOutfitUnlocks() {
         s_outfitAnnounced |= batch & ~(1u << first);
         s_petPrefs.putUInt("outfitSeen", s_outfitAnnounced);
     }
+#endif
     for (uint8_t i = 1; i < OUTFITS_N; i++) {
         if (!(fresh & (1u << i))) continue;
         if (s_outfitQueueN >= (uint8_t)(sizeof(s_outfitQueue) / sizeof(s_outfitQueue[0]))) break;

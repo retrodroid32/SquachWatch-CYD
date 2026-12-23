@@ -783,6 +783,7 @@ void pollSerial() {
         // PUT takes over the port until the file is in, so it runs here and
         // not on a flag for later: the file's bytes are next in line.
         if (strcasecmp(line, "PACK LS") == 0) { ArtPacks::list(); continue; }
+#if !defined(SQW_STEPPING_STONE)   // fork: no films on the classic two-slot builds
         if (strcasecmp(line, "THEATER LS") == 0) { ArtPacks::listTheater(); continue; }
         if (strcasecmp(line, "THEATER END") == 0) { ArtPacks::endTheater(); continue; }
         if (strncasecmp(line, "THEATER RM ", 11) == 0) { ArtPacks::rmTheater(line + 11); continue; }   // a film off the card
@@ -798,6 +799,7 @@ void pollSerial() {
             else Serial.println("[theater] put failed: THEATER PUT <name> <size> <crc hex>");
             continue;
         }
+#endif
         if (strncasecmp(line, "PACK PUT ", 9) == 0) {
             char name[12] = {0};
             unsigned long size = 0, crc = 0;
