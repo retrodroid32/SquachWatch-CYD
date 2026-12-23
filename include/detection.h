@@ -957,7 +957,15 @@ private:
     // host task, and an SD append (open, write, close) does not belong
     // there any more than the flash writes did; loop() writes them, one a
     // frame. A burst past eight loses log lines, never detections.
+    // Fork (upstream PR #216): first sights AND returns are queued (queueSd),
+    // and loop() writes every waiting row each pass. Twice the room on the
+    // boards with PSRAM, where a burst comes in faster; the classic CYDs keep
+    // eight, their RAM being what it is.
+#if defined(BOARD_HAS_PSRAM)
+    static const uint8_t SD_Q_CAP = 16;
+#else
     static const uint8_t SD_Q_CAP = 8;
+#endif
     Detection        _sdQ[SD_Q_CAP];
     volatile uint8_t _sdQHead = 0, _sdQTail = 0;
 
@@ -970,6 +978,7 @@ private:
     BlackBoxQ _bbQ[BB_Q_CAP];
     uint8_t   _bbQHead = 0, _bbQTail = 0;
     void queueBlackBox(const Detection& d, bool again);
+    void queueSd(const Detection& d);   // first sights and returns, for the SD log
     void drainBlackBox(uint32_t now);
     uint32_t    _lifetimeSavedMs = 0;
     void        saveLifetime(uint32_t now); // from loop()

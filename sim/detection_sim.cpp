@@ -157,7 +157,7 @@ void DetectionEngine::pushLog(const Detection& d) {
 // Radio-fed entry points: inert here, nothing calls them in the sim.
 // A Wi-Fi frame: nothing is classified here, but WATCH and HUNT hear it as on
 // the board, channel and all.
-void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool, bool) {
+void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool, bool, bool) {
     if (!mac) return;
     checkWatchWifi(mac, rssi);
     checkHuntWifi(mac, rssi, channel);

@@ -999,11 +999,6 @@ static void onWifiFrame(const uint8_t* frame, uint16_t sigLen, uint16_t avail, i
         // weak Flock prefix count (fork extra).
         g_engine->postWiFi(frame + 10, rssi, channel, nullptr, false, false, false,
                            isWifiWildcardProbe(frame, avail));
-    } else if (type == 0 && subtype == 5) {
-        // A probe response: addr1 is whoever asked. A sleeping camera can be
-        // silent through our look at the channel and still turn up here when
-        // an access point answers it. Second-hand, so no wildcard flag.
-        g_engine->postWiFi(frame + 4, rssi, channel);
     } else if (type == 2) {
         // Data frame: addr1 (DA) and addr2 (SA) both interesting
         g_engine->postWiFi(frame + 4,  rssi, channel);
@@ -1063,6 +1058,10 @@ static void onWifiFrame(const uint8_t* frame, uint16_t sigLen, uint16_t avail, i
         // is then merged into its own record there.
         RemoteId::Info rid;
         if (probeResp) {
+            // Whoever asked (addr1) as before -- a sleeping camera can turn up
+            // only here, when an access point answers it -- and now the one
+            // answering, with its SSID, for the karma check.
+            g_engine->postWiFi(frame + 4, rssi, channel);
             g_engine->postWiFi(frame + 16, rssi, channel, ssid, enc, false, false, false, true);
         } else if (ieLen && RemoteId::mergeBeacon(ies, ieLen, rid, 0)) {
             g_engine->mergeRemoteIdBeacon(frame + 10, ies, ieLen, &rid);
@@ -2016,7 +2015,9 @@ void DetectionEngine::loop() {
     decayChannelActivity();
     saveLifetime(millis());
     drainBlackBox(millis());
-    if (_sdQTail != _sdQHead) {
+    // Every row waiting, not one a pass (fork, upstream PR #216): a burst of
+    // new devices outran one a frame. The SD log batches the writes itself.
+    while (_sdQTail != _sdQHead) {
         _sd.logEvent(_sdQ[_sdQTail]);
         _sdQTail = (uint8_t)((_sdQTail + 1) % SD_Q_CAP);
     }
@@ -2359,6 +2360,7 @@ void DetectionEngine::processDeauthQ() {
                 _latest = &row;
                 _latestNew = false;      // the row the first flood made
                 _latestSeq = _latestSeq + 1;
+                queueSd(row);
                 queueBlackBox(row, true);
                 return;
             }
@@ -2445,6 +2447,7 @@ void DetectionEngine::postBle(Detection d) {
                 _latest = &_log[slot];
                 _latestNew = false;                // ...but a device we had already
                 _latestSeq = _latestSeq + 1;
+                queueSd(_log[slot]);
                 queueBlackBox(_log[slot], true);
             }
             return;
@@ -2543,6 +2546,7 @@ void DetectionEngine::postLora(Detection d) {
             _latest = &row;
             _latestNew = false;
             _latestSeq = _latestSeq + 1;
+            queueSd(row);
             queueBlackBox(row, true);
         }
         return;
@@ -3182,6 +3186,7 @@ void DetectionEngine::processWiFiQ() {
                     _latest = &_log[slot];
                     _latestNew = false;            // came back; not new to the log
                     _latestSeq = _latestSeq + 1;
+                    queueSd(_log[slot]);
                     queueBlackBox(_log[slot], true);
                 }
                 merged = true;
@@ -3334,13 +3339,27 @@ void DetectionEngine::pushLog(const Detection& d) {
     _lifetimeDirty = true;
     Bingo::note(d.type);
     Dex::note(d.type, d.rssi);
-    const uint8_t next = (uint8_t)((_sdQHead + 1) % SD_Q_CAP);
-    if (next != _sdQTail) { _sdQ[_sdQHead] = d; _sdQHead = next; }
-    else _sd.noteDropped();
+    queueSd(d);
     queueBlackBox(d, false);
 }
 
 static portMUX_TYPE s_bbMux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_sdQMux = portMUX_INITIALIZER_UNLOCKED;
+
+// A row for the SD log (fork, upstream PR #216): every first sight, and every
+// return of a device the log already held (the black box's "again"), so a
+// day's file has everything the screen showed that day. Filled from the
+// Bluetooth host task and loop() both, so under a lock; drained by loop().
+void DetectionEngine::queueSd(const Detection& d) {
+    if (!_sd.ready()) return;
+    bool full;
+    portENTER_CRITICAL(&s_sdQMux);
+    const uint8_t next = (uint8_t)((_sdQHead + 1) % SD_Q_CAP);
+    full = next == _sdQTail;
+    if (!full) { _sdQ[_sdQHead] = d; _sdQHead = next; }
+    portEXIT_CRITICAL(&s_sdQMux);
+    if (full) _sd.noteDropped();
+}
 
 
 void DetectionEngine::queueBlackBox(const Detection& d, bool again) {
