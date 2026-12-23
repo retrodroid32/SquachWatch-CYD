@@ -1,2 +1,2 @@
-V151-TRIAL-33
-upstream v1.55.2 merged (classic CYD SD MISO fix); NEWSROOM, SCREEN CARE burn-in settings, CYD SD 20 MHz
+V151-TRIAL-34
+Freenove 2.8"/3.5": optional wired-on Wio-SX1262 LoRa (Meshtastic/MeshCore), found at boot, hidden when absent
