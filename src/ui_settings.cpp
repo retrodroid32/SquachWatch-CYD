@@ -1,3 +1,4 @@
+#include "fork_backgrounds.h"   // fork: SPECTRUM, SERVER ROOM, ARCADE, PIPES
 #include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — settings screen implementation
 #include "ui_settings.h"
@@ -2575,7 +2576,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         case Settings::Background::ALLEY:     Theme::drawAlley(t, now, bgTop, bodyBottom); break;
         // Fills rather than skips -- see the note in drawActiveBackground.
         case Settings::Background::BLACK:      t.fillRect(0, bgTop, t.width(), bodyBottom - bgTop, Theme::BG); break;
-        default:                               Theme::drawDigitalRain(t, now, bgTop, bodyBottom, true); break;
+        default:                               if (!Theme::drawForkBackground(t, Settings::background(), now, bgTop, bodyBottom)) Theme::drawDigitalRain(t, now, bgTop, bodyBottom, true); break;
     }
     Theme::restorePalette(saved);
 

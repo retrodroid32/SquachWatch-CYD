@@ -1066,7 +1066,8 @@ bool present() { return s_present; }
 void statusLine(char* out, size_t cap) {
     if (!s_present) {
 #if defined(SQW_LORA_ADDON)
-        snprintf(out, cap, "no module (%s)", s_up.chipFound ? "modem failed" : "none wired on");
+        if (s_up.chipFound) snprintf(out, cap, "%s found, setup failed (err %d)", s_up.version, (int)s_up.err);
+        else                snprintf(out, cap, "no module (none wired on)");
 #else
         snprintf(out, cap, "no module (%s)", s_up.chipFound ? "modem failed" : s_up.busyLow ? "busy fell, no chip" : "K1 not on WM?");
 #endif

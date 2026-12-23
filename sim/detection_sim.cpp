@@ -130,9 +130,13 @@ void DetectionEngine::resetLifetime() {
 }
 
 void DetectionEngine::pushLog(const Detection& d) {
+    if (_logCount == LOG_CAP) MustHear::spare(_log, LOG_CAP, _logHead);
     _log[_logHead] = d;
     _log[_logHead].prevRssi = d.rssi;                 // no trend on a first sight
     _log[_logHead].prevAt   = (uint8_t)(millis() >> 11);
+    _log[_logHead].owed = MustHear::PAID;
+    _log[_logHead].alongTold = 0;
+    MustHear::owe(_log[_logHead], true);
     Trail::noteSighting(_log[_logHead], d.rssi, millis());
     _log[_logHead].repeats = 1;
     BlackBox::noteDetection(d, false);

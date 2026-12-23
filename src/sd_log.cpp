@@ -33,11 +33,19 @@
 static portMUX_TYPE sdQueueMux=portMUX_INITIALIZER_UNLOCKED;
 #include <stdio.h>
 // Keep the fork's validated single-FIL policy on classic SPI boards.
+#include "film_sound.h"
 #if SQW_SD_RETAIN_CLASSIC
 static const uint8_t SD_MAX_FILES = 1;
+#elif defined(BOARD_HAS_PSRAM)
+static const uint8_t SD_MAX_FILES = SQW_FILM_SOUND ? 3 : 2;   // upstream v1.56: a film's soundtrack holds one of its own
 #else
 static const uint8_t SD_MAX_FILES = 2;
 #endif
+// Upstream v1.56's Theater keeps a film's reel open in the card's one slot on
+// the boards with one; the log parks it while it appends, or the append would
+// find no slot and the log would switch itself off. Weak: a build without
+// theater.cpp still links, and then nothing is parked.
+namespace Theater { bool reelPark() __attribute__((weak)); void reelUnpark() __attribute__((weak)); }
 // Upstream asynchronous panel buses already have FramePush arbitration.
 // Other shared SPI boards must serialize mount/write with the loop.
 // The classic CYDs too (fork, 2026-12-11): with v1.52.0's frame and radios
@@ -236,11 +244,19 @@ bool SdLog::flushLocked() {
     char path[48]; snprintf(path,sizeof path,"/sd%s",batch.path);
     const uint32_t t0=millis();
     _lastFlush=t0;
+#if defined(SQW_STEPPING_STONE)
+    const bool parked = false;   // no Theater in the classic two-slot builds
+#else
+    const bool parked = Theater::reelPark ? Theater::reelPark() : false;
+#endif
     FramePush::busLock();
     const int fd=::open(path,O_WRONLY|O_APPEND|O_CREAT,0644);
     const ssize_t w=fd>=0 ? ::write(fd,batch.data,batch.len) : -1;
     const int closed=fd>=0 ? ::close(fd) : -1;
     FramePush::busUnlock();
+#if !defined(SQW_STEPPING_STONE)
+    if (parked) Theater::reelUnpark();
+#endif
     _lastIo=millis();
     const auto v=SdIoPolicy::evaluate(fd>=0,batch.len,w<0?0:(size_t)w,_lastIo-t0);
     if (closed || v!=SdIoPolicy::Verdict::OK) {

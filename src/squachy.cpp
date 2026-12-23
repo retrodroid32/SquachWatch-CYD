@@ -335,34 +335,52 @@ static const char* BOOT_LINES[] = {
 // rest of these banks use, since this is the one place Squachy needs
 // to actually explain something instead of just cracking a joke.
 static const char* const ONBOARD_LINES[] = {
-    "Hey! First boot -- I'm Squachy. Two minutes, then I'll let you go.",
-    "SquachWatch listens for surveillance nearby -- cameras, plate readers, trackers like AirTags.",
-    "No magic. Just WiFi and Bluetooth, matching known hardware as it passes by.",
-    "All zeroes down there means nothing's around. It flips to a big flashing ALERT the second something matches.",
+    "Hey! First boot. I'm Squachy. One minute, then I'll let you go.",
+    "No magic. Cameras, plate readers and trackers all use WiFi or Bluetooth. I listen.",
+    "All zeroes down there means nothing's around. A match flips it to a big flashing ALERT.",
 #if defined(STICKS3)
     "Down there: SCAN rescans, LOG shows history, FOB is keychain mode.",
     "Just want the data? Settings > TERMINAL MODE swaps me for a dashboard. No hard feelings.",
 #else
-    "Down there: SCAN rescans, LOG shows history, MODE switches how this looks.",
-    "MODE steps: NEWSROOM, then TERMINAL MODE, then a desk clock, then back to me.",
+    "Down there: SCAN rescans, LOG shows history, and MODE changes the channel.",
+#if !defined(SQW_STEPPING_STONE)
+    "First channel: NEWSROOM. It's my TV show! The news about what's near you. Also movies.",
+    "Keep pressing MODE for just the data, then a desk clock, then me again.",
+#else
+    "MODE steps: TERMINAL MODE, then a desk clock, then back to me.",
+#endif
 #endif
 #if defined(STICKS3)
     "Front button steps, hold it to pick. Side button goes back, hold it to go home.",
 #elif defined(CARDPUTER_ADV)
     "Arrows step, ENTER picks, ESC goes back. Hold ESC to go home from anywhere.",
 #elif defined(AWOK)
-    "Up top left: Settings. The far left/right edges of the screen swap backgrounds, one swap per tap.",
+    "Up top left: Settings. Tap the far left or right edge of the screen to change the scene.",
 #else
-    "Up top: left icon is Settings, right one rotates. Far left/right edges of the screen swap backgrounds.",
+    "Settings is top left, rotate is top right. Tap the screen's edges to change the scene.",
 #endif
 #if defined(SQW_SMALL)
     "Knock on the case to pet me. Shake me and I go flying.",
 #else
-    "Tap me for a pet, hold me for a beat longer, or stroke me. Hold then drag to carry me.",
+    "Tap me for a pet. Hold me, then drag, to carry me. That's everything. Stay squachy.",
 #endif
+#if defined(SQW_SMALL)
     "That's everything. Stay squachy.",
+#endif
 };
 static const uint8_t  ONBOARD_N        = sizeof(ONBOARD_LINES) / sizeof(ONBOARD_LINES[0]);
+
+// The NEWSROOM tip: said once, on a board that is past its first boot and has
+// never opened the show, so an update doesn't add it without a word. Runs in the
+// walkthrough's bubble. See armNewsTip().
+static const char* const NEWSTIP_LINES[] = {
+    "Hey! Did anybody tell you I have a TV show? It's the news, about whatever is near you.",
+    "There's ads. There's movies. Press MODE to watch, and keep pressing it to get back to me.",
+};
+static const uint8_t  NEWSTIP_N        = sizeof(NEWSTIP_LINES) / sizeof(NEWSTIP_LINES[0]);
+static const uint32_t NEWSTIP_AFTER_MS = 20000;  // let the board settle first
+static const uint8_t  NEWSTIP_TRIES    = 3;      // boots it plays to an empty room before giving up
+static const uint8_t  NEWSTIP_DONE     = 255;
 static const uint32_t ONBOARD_STEP_MS  = 11000; // auto-advances if nobody taps
 
 static const char* LOG_OPEN_LINES[] = {
@@ -637,6 +655,11 @@ static uint32_t    s_petFxUntil     = 0;
 // pet count above, loaded the same lazy way.
 static bool    s_onboardActive = false;
 static uint8_t s_onboardStep   = 0;
+static bool     s_newsTip      = false;  // the running steps are the NEWSROOM tip's, not the walkthrough's
+static uint32_t s_newsTipAt    = 0;      // when it may start; 0: not wanted
+static bool     s_newsTipPlayed = false; // once a boot, tapped or not
+static uint8_t         obCount()          { return s_newsTip ? NEWSTIP_N : ONBOARD_N; }
+static const char*     obLine(uint8_t i)  { return s_newsTip ? NEWSTIP_LINES[i] : ONBOARD_LINES[i]; }
 
 // ---- Companion stats / cosmetics (see squachy.h) ----
 // Persisted fields, all loaded together by ensurePrefsLoaded() below.
@@ -720,6 +743,8 @@ static uint32_t s_lastDetectionAt     = 0;  // millis() of the last catch, for t
 // they are shown one popup at a time. Runtime-only -- s_outfitAnnounced is
 // what actually persists, and it is written the moment a popup is consumed.
 static uint8_t  s_outfitQueue[8];
+static uint32_t s_outfitBatchPending = 0;   // fork: a batch waiting for its card (outfitUnlockBatch)
+static uint32_t s_outfitBatchShown   = 0;   // the batch of the card handed out last
 static uint8_t  s_outfitQueueN = 0;
 static bool     s_haveLastDetection   = false;
 
@@ -1239,12 +1264,17 @@ static const OutfitDef OUTFITS[] = {
     { "BLACK HOODIE",   0 },
     // Fork: open from the start on the S3 boards; not in the classic CYDs'
     // two-slot builds, which have no flash to spare for them.
+#if SQW_OUTFITS_PLUS
     { "GHILLIE",        OUTFIT_PLUS },
     { "LAB COAT",       OUTFIT_PLUS },
     { "LUMBERJACK",     OUTFIT_PLUS },
     { "DJ",             OUTFIT_PLUS },
     { "8-BIT",          OUTFIT_PLUS },
     { "DISGUISE",       OUTFIT_PLUS },
+#else
+    {"", OUTFIT_PLUS}, {"", OUTFIT_PLUS}, {"", OUTFIT_PLUS},   // (unnamed here: never unlocked)
+    {"", OUTFIT_PLUS}, {"", OUTFIT_PLUS}, {"", OUTFIT_PLUS},   // (unnamed here: never unlocked)
+#endif
 };
 static const uint8_t OUTFITS_N = sizeof(OUTFITS) / sizeof(OUTFITS[0]);
 static_assert(OUTFITS_N == (uint8_t)OutfitId::COUNT, "OUTFITS must match OutfitId");
@@ -1332,8 +1362,25 @@ static void refreshOutfitUnlocks() {
         }
     }
 
-    const uint32_t fresh = nowMask & ~s_outfitAnnounced;
+    uint32_t fresh = nowMask & ~s_outfitAnnounced;
     if (!fresh) return;
+    // Fork: two or more of the free-from-the-start ones at once means an
+    // update just added them. They share one card (see outfitUnlockBatch()):
+    // the first is queued, carrying the rest, and the rest are marked seen.
+#if SQW_OUTFITS_PLUS
+    uint32_t batch = 0;
+    for (uint8_t i = 1; i < OUTFITS_N; i++)
+        if ((fresh & (1u << i)) && OUTFITS[i].threshold == 0) batch |= (1u << i);
+    if (batch & (batch - 1)) {
+        uint8_t first = 0;
+        while (!(batch & (1u << first))) first++;
+        s_outfitBatchPending = batch;
+        fresh &= ~batch;
+        fresh |= (1u << first);
+        s_outfitAnnounced |= batch & ~(1u << first);
+        s_petPrefs.putUInt("outfitSeen", s_outfitAnnounced);
+    }
+#endif
     for (uint8_t i = 1; i < OUTFITS_N; i++) {
         if (!(fresh & (1u << i))) continue;
         if (s_outfitQueueN >= (uint8_t)(sizeof(s_outfitQueue) / sizeof(s_outfitQueue[0]))) break;
@@ -1470,6 +1517,16 @@ static const char* const BG_LINES[][3] = {
     // is how the last set of stale lines got in.
     /* BLACK     */ { "Nothing on the walls today.", "Just us and the dark. Suits me.", "Minimalist phase. It happens." },
     /* ALLEY     */ { "Rainy alley. The cat was here first.", "That cat has seen things. Respect.", "If it fits, it sits. Same, honestly." },
+    // Fork: the four S3 backgrounds (fork_backgrounds.h). Never selectable
+    // on a build without them, so there the rows are empty and cost nothing.
+#if SQW_BG_PLUS
+    /* WATERFALL */ { "That's the 2.4 gig band, live.", "Bright stripe? Somebody's busy.", "Channels 1, 6, 11. The usual crowd." },
+    /* SERVERS   */ { "Server room. Loud in here.", "One red light. Not my problem.", "Somebody should dust these racks." },
+    /* ARCADE    */ { "Arcade's open. Got quarters?", "High score's mine. Probably.", "Nobody beats the attract mode." },
+    /* PIPES     */ { "Pipes. The screensaver of champions.", "It never crosses itself. Respect.", "Plumbing, but make it art." },
+#else
+    { "", "", "" }, { "", "", "" }, { "", "", "" }, { "", "", "" },
+#endif
 };
 static_assert(sizeof(BG_LINES) / sizeof(BG_LINES[0]) == Settings::BACKGROUND_COUNT,
               "BG_LINES must have exactly one row per Settings::Background value -- "
@@ -1641,6 +1698,7 @@ static void ensurePrefsLoaded() {
         if (!s_meatyUnlocked) { s_meatyUnlocked = true; s_petPrefs.putBool("meaty", true); }
         if (!s_mothmanUnlocked) { s_mothmanUnlocked = true; s_petPrefs.putBool("mothman", true); }
         if (!s_mothmanPowerOutfit) { s_mothmanPowerOutfit = true; s_petPrefs.putBool("mothWings", true); }
+        Settings::unlockAlley();   // ALLEY CAT too (a no-op once she is earned); she still needs her pack to come out
     }
     // Defaults ON once earned: somebody who just unlocked a pet wants to
     // see it, not to go and find a switch.
@@ -2475,8 +2533,11 @@ static void drawBubbleIn(TFT_eSPI& t, int cx, int topY, const char* text,
 // edge of the screen for anything longer than a short quip. Fixed
 // height regardless of how many lines the text actually wraps to
 // (1-3), so tick()'s layout math doesn't need to know per-step.
-static const uint8_t ONBOARD_MAX_LINES = 3;
-static const int     ONBOARD_BUBBLE_H  = 52;
+// Twice the size on the 3.5" panels and up, where the small type was
+// hard to read; four lines there, since an upright one fits fewer words.
+static const uint8_t ONBOARD_MAX_LINES = 4;
+static int onboardScale(TFT_eSPI& t)   { return t.width() >= 320 && t.height() >= 320 ? 2 : 1; }
+static int onboardBubbleH(TFT_eSPI& t) { return onboardScale(t) == 2 ? 108 : 52; }
 
 // Theme::wrapText() is shared by both this and drawBubble() above --
 // promoted out of this file to a public Theme:: utility once LOG's
@@ -2484,23 +2545,24 @@ static const int     ONBOARD_BUBBLE_H  = 52;
 
 static void drawOnboardBubble(TFT_eSPI& t, int cx, int topY, const char* text,
                               uint8_t step, uint8_t total) {
-    t.setTextSize(1);
+    const int k = onboardScale(t), bh = onboardBubbleH(t);
+    t.setTextSize(k);
     t.setTextWrap(false);
     int screenW = t.width();
     int bw = screenW - 16;
-    if (bw > 210) bw = 210;
+    if (bw > 210 * k) bw = 210 * k;
     int bx = cx - bw / 2;
     if (bx < 4) bx = 4;
     if (bx + bw > screenW - 4) bx = screenW - 4 - bw;
 
     char lines[ONBOARD_MAX_LINES][48];
-    uint8_t n = Theme::wrapText(t, text, bw - 12, lines, ONBOARD_MAX_LINES);
+    uint8_t n = Theme::wrapText(t, text, bw - 12, lines, k == 2 ? ONBOARD_MAX_LINES : 3);
 
-    t.fillRoundRect(bx, topY, bw, ONBOARD_BUBBLE_H, 5, Theme::BG);
-    t.drawRoundRect(bx, topY, bw, ONBOARD_BUBBLE_H, 5, Theme::VAPOR_PINK);
+    t.fillRoundRect(bx, topY, bw, bh, 5, Theme::BG);
+    t.drawRoundRect(bx, topY, bw, bh, 5, Theme::VAPOR_PINK);
 
     t.setTextColor(Theme::WHITE, Theme::BG);
-    const int lineH = 11;
+    const int lineH = k == 2 ? 20 : 11;
     for (uint8_t i = 0; i < n; i++) {
         int tw = t.textWidth(lines[i]);
         t.setCursor(bx + (bw - tw) / 2, topY + 6 + i * lineH);
@@ -2510,7 +2572,7 @@ static void drawOnboardBubble(TFT_eSPI& t, int cx, int topY, const char* text,
     char stepBuf[8];
     snprintf(stepBuf, sizeof(stepBuf), "%u/%u", (unsigned)step + 1, (unsigned)total);
     t.setTextColor(Theme::VAPOR_BLUE, Theme::BG);
-    t.setCursor(bx + 6, topY + ONBOARD_BUBBLE_H - 12);
+    t.setCursor(bx + 6, topY + bh - 4 - 8 * k);
     t.print(stepBuf);
 
     // Blinking so it reads as "there's more" rather than static UI
@@ -2519,37 +2581,47 @@ static void drawOnboardBubble(TFT_eSPI& t, int cx, int topY, const char* text,
     if ((millis() / 500) % 2 == 0) {
         const char* tap = "tap to continue >";
         int tw2 = t.textWidth(tap);
-        t.setCursor(bx + bw - tw2 - 6, topY + ONBOARD_BUBBLE_H - 12);
+        t.setCursor(bx + bw - tw2 - 6, topY + bh - 4 - 8 * k);
         t.print(tap);
     }
 
     lastBubbleX = bx;
     lastBubbleY = topY;
     lastBubbleW = bw;
-    lastBubbleH = ONBOARD_BUBBLE_H;
+    lastBubbleH = bh;
 }
 
 // ---- First-boot walkthrough state machine ----
-static void finishOnboarding() {
+static void finishOnboarding(bool tapped) {
     s_onboardActive = false;
-    s_petPrefs.putBool("onboarded", true);
+    if (s_newsTip) {
+        // Read (somebody tapped it through), or played to nobody once more.
+        const uint8_t n = s_petPrefs.getUChar("newstip", 0);
+        s_petPrefs.putUChar("newstip", tapped || n + 1 >= NEWSTIP_TRIES ? NEWSTIP_DONE : n + 1);
+        s_newsTip = false; s_newsTipPlayed = true;
+    } else {
+        s_petPrefs.putBool("onboarded", true);
+        s_petPrefs.putUChar("newstip", NEWSTIP_DONE);   // the walkthrough covers the show
+    }
+    s_newsTipAt = 0;
     bubbleText = nullptr;       // hand the bubble back to the normal idle-quip system
     nextIdleAt = millis() + tempo(6000); // a short pause feels better than an instant quip right after
 }
 
-static void advanceOnboarding() {
+static void advanceOnboarding(bool tapped) {
     s_onboardStep++;
-    if (s_onboardStep >= ONBOARD_N) {
-        finishOnboarding();
+    if (s_onboardStep >= obCount()) {
+        finishOnboarding(tapped);
         return;
     }
-    bubbleText  = ONBOARD_LINES[s_onboardStep];
+    bubbleText  = obLine(s_onboardStep);
     bubbleUntil = millis() + ONBOARD_STEP_MS;
 }
 
 static void startOnboardingInternal() {
     ensurePrefsLoaded();
     s_onboardActive = true;
+    s_newsTip       = false;
     s_onboardStep   = 0;
     mood            = Mood::IDLE;
     bubbleText      = ONBOARD_LINES[0];
@@ -2564,10 +2636,37 @@ bool onboardingActive() {
     return s_onboardActive;
 }
 
+bool newsTipActive() { return s_onboardActive && s_newsTip; }
+bool newsTipWanted() {
+    ensurePrefsLoaded();
+    return s_petPrefs.getBool("onboarded", false) && s_petPrefs.getUChar("newstip", 0) != NEWSTIP_DONE;
+}
+void armNewsTip() { if (!s_newsTipAt && !s_newsTipPlayed) s_newsTipAt = millis() + NEWSTIP_AFTER_MS; }
+void newsTipDone() {
+    ensurePrefsLoaded();
+    if (newsTipActive()) { s_onboardActive = false; bubbleText = nullptr; }
+    s_newsTip = false; s_newsTipAt = 0;
+    if (s_petPrefs.getUChar("newstip", 0) != NEWSTIP_DONE) s_petPrefs.putUChar("newstip", NEWSTIP_DONE);
+}
+// A catch takes the screen: the tip steps aside and starts over later.
+void newsTipLater() {
+    if (newsTipActive()) { s_onboardActive = false; s_newsTip = false; bubbleText = nullptr; }
+    else if (!s_newsTipAt) return;
+    s_newsTipAt = millis() + NEWSTIP_AFTER_MS;
+}
+// The step being said is about the MODE button: the bar lights it up.
+bool pointsAtMode() {
+#if defined(STICKS3)
+    return false;   // that button is FOB there
+#else
+    return s_onboardActive && strstr(obLine(s_onboardStep), "MODE") != nullptr;
+#endif
+}
+
 bool onboardingTapAdvance(int x, int y) {
     (void)x; (void)y;   // any tap advances now, not just one landing on the bubble
     if (!s_onboardActive) return false;
-    advanceOnboarding();
+    advanceOnboarding(true);
     return true;
 }
 
@@ -2662,6 +2761,8 @@ void unlockWolfPelt() {
 bool consumeOutfitUnlock(uint8_t& outIdx) {
     if (s_outfitQueueN == 0) return false;
     outIdx = s_outfitQueue[0];
+    s_outfitBatchShown = (s_outfitBatchPending & (1u << outIdx)) ? s_outfitBatchPending : 0;
+    if (s_outfitBatchShown) s_outfitBatchPending = 0;
     for (uint8_t i = 1; i < s_outfitQueueN; i++) s_outfitQueue[i - 1] = s_outfitQueue[i];
     s_outfitQueueN--;
     // Marked seen at the moment it is handed out, not when the popup is
@@ -2671,6 +2772,13 @@ bool consumeOutfitUnlock(uint8_t& outIdx) {
     s_outfitAnnounced |= (1u << outIdx);
     s_petPrefs.putUInt("outfitSeen", s_outfitAnnounced);
     return true;
+}
+
+uint8_t outfitUnlockBatch(uint8_t* out, uint8_t cap) {
+    uint8_t n = 0;
+    for (uint8_t i = 1; i < OUTFITS_N && n < cap; i++)
+        if (s_outfitBatchShown & (1u << i)) out[n++] = i;
+    return n ? n : 1;
 }
 
 const char* outfitNameAt(uint8_t idx) {
@@ -2751,6 +2859,12 @@ static const char* const LATE_LINES[] = {       // eleven to five
     "Just us and the routers now.",
     "If you're up at this hour, so am I. Fair.",
 };
+static const char* const THREE_AM_LINES[] = {   // three o'clock, once a night
+    "It's 3 AM. Why are we both awake?",
+    "3 AM. I don't sleep. What's your excuse?",
+    "3 AM. One of us has work. Not me.",
+    "It's 3 AM. We should talk about us.",
+};
 static const char* const MONDAY_LINES[] = {
     "Monday. The cameras don't care, but I feel it.",
     "Monday. Everybody's phone is back at work, and so is everybody's tracker.",
@@ -2764,6 +2878,14 @@ static const char* const WEEKEND_LINES[] = {
     "Saturday scanning. A cryptid's day off is a day scanning something else.",
     "Weekend. Nothing to catch but the lawnmower's Bluetooth.",
 };
+
+// Three in the morning, and he hasn't brought it up yet.
+static bool threeAmDue() {
+    static uint32_t said = 0;
+    if (!Clock::trusted() || Clock::hour() != 3 || said == Clock::localDay()) return false;
+    said = Clock::localDay();
+    return true;
+}
 
 static const char* pickTimeLine() {
     const uint8_t wd = Clock::weekday();
@@ -3332,6 +3454,7 @@ void unlockAllOutfits() {
     // found rather than offering a hunt for something already handed over.
     if (!s_mothmanUnlocked) { s_mothmanUnlocked = true; s_petPrefs.putBool("mothman", true); }
     if (!s_mothmanPowerOutfit) { s_mothmanPowerOutfit = true; s_petPrefs.putBool("mothWings", true); }
+    Settings::unlockAlley();   // "give me everything" includes ALLEY CAT; her own way of earning her still works
     // No popups for the cheat: it already has its own rainbow-and-confetti
     // tell below, and eleven modals in a row would bury it. Mark the lot as
     // seen so nothing queues now or on the next boot.
@@ -3405,6 +3528,9 @@ static const char* const HUNT_COLDER_LINES[] = {
     "Nope. Wrong direction, champ.",
     "You're walking away from it.",
     "Turn around, I believe in you.",
+    "NARRATOR: It was behind them.",
+    "NARRATOR: It was not that way.",
+    "NARRATOR: They kept walking.",
 };
 static const char* const HUNT_HOT_LINES[] = {
     "You're basically standing on it.",
@@ -4223,7 +4349,7 @@ void huntReaction(HuntMoment moment) {
             s_reactType = DetectionType::AIRTAG;
             mood = Mood::SHOCKED;
             moodUntil = now + tempo(900);
-            if (now >= s_huntHintUntil) say(pick(HUNT_COLDER_LINES, 4), 2200);
+            if (now >= s_huntHintUntil) say(pick(HUNT_COLDER_LINES, 7), 2200);
             break;
         case HuntMoment::HOT:
             // BOUNCE, not SHOCKED -- matches the same "found something
@@ -6653,7 +6779,11 @@ static void prisonStripes(TFT_eSPI& t, int cx2, int hy, float scale, uint16_t fu
     // against the fur colours' own 8-bit codes: through readPixel() this
     // loop was 7-9 ms a frame on the 3.2in (measured 2026-10-06).
 #if defined(ARDUINO_ARCH_ESP32)
+#if defined(TAB5)
+    const FastSprite* fs = nullptr;   // the Tab5 reads its fur through readPixel(), as it did before its frame was registered
+#else
     const FastSprite* fs = (g_frameSprite && (TFT_eSPI*)g_frameSprite == &t) ? g_frameSprite : nullptr;
+#endif
     const uint8_t cM8 = (uint8_t)t.color16to8(furMain), cL8 = (uint8_t)t.color16to8(furLight);
 #endif
     for (int y = yA; y < yB; y++) {
@@ -8821,7 +8951,17 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
     // reserved for the script, not random chatter, until it's done.
     { static bool loaded = false; if (!loaded) { setTempo(Settings::mascotTempoPct()); loaded = true; } }
     if (s_onboardActive && now >= bubbleUntil) {
-        advanceOnboarding();
+        advanceOnboarding(false);
+    }
+    if (s_newsTipAt && now >= s_newsTipAt && !s_onboardActive && !s_showOff && mood == Mood::IDLE && !s_hush &&
+#if SQUACH_MESH
+        !s_visiting &&
+#endif
+        now >= bubbleUntil) {
+        s_onboardActive = s_newsTip = true;
+        s_onboardStep   = 0;
+        bubbleText      = NEWSTIP_LINES[0];
+        bubbleUntil     = now + ONBOARD_STEP_MS;
     }
 
     // Activity heat decays back to 0 on its own regardless of whether
@@ -9025,7 +9165,9 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
             // generic filler regardless. Falls through to the original
             // bored/encourage/idle mix the rest of the time.
             bool haveHistory = s_cachedLifetimeTotal > 0;
-            if (s_activityHeat >= 50.0f && random(0, 2) == 0) {
+            if (threeAmDue()) {
+                say(pick(THREE_AM_LINES, 4), MIN_BUBBLE_MS);
+            } else if (s_activityHeat >= 50.0f && random(0, 2) == 0) {
                 say(pick(ALERT_MOOD_LINES, 4), MIN_BUBBLE_MS);
             } else if (s_activityHeat < 15.0f && longIdle && random(0, 2) == 0) {
                 say(pick(RELAXED_MOOD_LINES, 4), MIN_BUBBLE_MS);
@@ -9086,7 +9228,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
     // button, drawn after him either way, over a part of his head with
     // nothing on it -- his face sits well below.
     static const int BUBBLE_ROW_RISEN = 1;
-    const int bubbleRowH = s_onboardActive ? ONBOARD_BUBBLE_H : BUBBLE_ROW_RISEN;
+    const int bubbleRowH = s_onboardActive ? onboardBubbleH(t) : BUBBLE_ROW_RISEN;
     // The floor below normally keeps him from going below scale 1.0 --
     // minScale lets a specific call site (the mini-scan-screen cameo)
     // opt into a smaller floor without changing anyone else's default.
@@ -9816,7 +9958,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
     }
     if (showBubble) {
         lastBubbleW = 0; lastBubbleH = 0;
-        if (s_onboardActive) drawOnboardBubble(t, cx, topY, bubbleText, s_onboardStep, ONBOARD_N);
+        if (s_onboardActive) drawOnboardBubble(t, cx, topY, bubbleText, s_onboardStep, obCount());
         // Pointed at the BODY, not at cx: the two differ while he wanders,
         // and a tail that stays put while he walks out from under it is
         // worse than no tail. Only while there is a second Squachy to be

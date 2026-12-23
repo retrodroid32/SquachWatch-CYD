@@ -10,6 +10,7 @@
 #include "spam_watch.h"
 #include "watch_targets.h"
 #include "hunt_targets.h"
+#include "must_hear.h"
 #include <Preferences.h>
 #include <cstring>   // memcmp, for the inline isWatched()/isHunted() below
 
@@ -262,6 +263,23 @@ public:
     // Its firstSeen is the arrival, seconds earlier, so the alert path's
     // freshness check measures from this instead for that row.
     uint32_t latestRepeatMs() const { return _latestRepeatMs; }
+    // The most serious catch still owed a card, the oldest of its equals, or
+    // null (must_hear.h). It stays owed, whatever screen was up when it was
+    // heard, until owedSet() pays it.
+    const Detection* owedAlert() const {
+        const Detection* best = nullptr;
+        for (uint8_t i = _logCount; i > 0; i--) {
+            const Detection& d = _log[(_logHead + LOG_CAP - i) % LOG_CAP];
+            if (d.owed && !d.restored && (!best || MustHear::rank(d) > MustHear::rank(*best))) best = &d;
+        }
+        return best;
+    }
+    void owedSet(const uint8_t* mac, DetectionType t, uint8_t v) {
+        for (uint8_t i = 0; i < _logCount; i++) {
+            Detection& d = _log[(_logHead + LOG_CAP - 1 - i) % LOG_CAP];
+            if (d.type == t && memcmp(d.mac, mac, 6) == 0) { d.owed = v; return; }
+        }
+    }
     uint16_t countByType(DetectionType t) const { return _typeCounts[(uint8_t)t]; }
     // New devices of this type since boot (not cut by the RAM ring or by
     // going quiet): the total half of CLEAR's LIVE/TOTAL tiles. Fork extra.
