@@ -1,2 +1,2 @@
-V151-TRIAL-36
-Upstream master (v1.56.0 notes: Theater, Alley Cat on the 3.5"); SPECTRUM, SERVER ROOM, ARCADE, PIPES; one card for new outfits; FIRMWARE and LORA in DIAGNOSTICS
+V151-TRIAL-37
+Karma attack check; SD logs returning devices; boot clock with UPDATE CHECK off; first sighting kept; every BLE maker block. Test: SPECTRUM/8-BIT speed on the 2.8in, power-cut clock, karma, SD returns

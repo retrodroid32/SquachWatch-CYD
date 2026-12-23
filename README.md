@@ -84,7 +84,7 @@ to TERMINAL MODE.
 | `EVILTWIN` | Rogue / spoofed access points | One SSID beaconing from two BSSIDs that disagree about encryption |
 | `IBEACON` | Retail proximity beacons | Exact Apple header `4C 00 02 15` — **off by default**, see below |
 | `MY ALERT` | WiFi networks whose names match your own patterns | Settings → MY ALERTS; see [Alert controls](#alert-controls) |
-| `HACKER` | Flipper Zero, Pwnagotchi, WiFi Pineapple, ESP deauthers, wardrivers (WardriveESP, GhostESP, Piglet), a Biscuit | Flipper Zero's service UUIDs `0x3081`–`0x3083` and its name (not Flipper's company ID or OUI, which the BUSY Bar desk sign uses); the Pwnagotchi's own beacon payload; `Pineapple_` and `pwned` SSIDs; one radio using four or more network names in two minutes (karma) |
+| `HACKER` | Flipper Zero, Pwnagotchi, WiFi Pineapple, ESP deauthers, wardrivers (WardriveESP, GhostESP, Piglet), a Biscuit | Flipper Zero's service UUIDs `0x3081`–`0x3083` and its name (not Flipper's company ID or OUI, which the BUSY Bar desk sign uses); the Pwnagotchi's own beacon payload; `Pineapple_` and `pwned` SSIDs; one radio using four or more network names in two minutes (karma; not on the 3.2" CYD) |
 | `LISTENER` | Smart speakers with microphones (Sonos, HomePod; Echo and Google speakers only while being set up) | 15 Sonos WiFi OUI, Sonos company ID `0x05A7` and UUID `0xFE07`, a HomePod's "Hey Siri" block, the `GoogleHome` setup hotspot — **off by default**, see below. PLAUD AI voice recorders (company ID `0x0FB2` + their OUI) have a **RECORDER** switch of their own, **on by default** |
 | `LORAWAN` | A LoRaWAN operator's network in range (a utility's meters, city sensors, The Things Network) | LoRa boards only, with LORA set to LORAWAN: the DevAddr prefix of a data frame, looked up in the LoRa Alliance NetID registry. One alert per operator, not per device |
 
@@ -211,6 +211,14 @@ in v1.22.0, so they update from v1.22.0 over WiFi or Bluetooth with nothing
 to move, and **SWITCH TO** still goes back to the previous version. The
 catch is room: each copy is about 1.9 MB and v1.24.0 fills 98.5 to 99% of it.
 
+So some things stay on the S3 boards and the T-Deck: NEWSROOM and its
+Theater (films and games from the card), the six newer outfits and the four
+newer backgrounds. Upstream v1.56 also ends its two-slot builds and offers
+MOVE + UPDATE by itself after an install; this fork turns that off, since its
+site has no new-layout builds to move to. The 3.2" CYD is the fullest of all,
+and leaves out the karma check, the boot clock join (its GPS sets the time),
+and a few of Squachy's boot and 3 AM lines.
+
 When a WiFi update can't get through, the screen says which thing is in the
 way: a hotel or school network that wants a sign-in page first, a network
 that blocks the site, a router that can't look the name up (the board then
@@ -286,7 +294,8 @@ none of the saved networks is in range. REMOVE takes one off the list.
 
 If a microSD card is present, every detection is also appended to
 `squachwatch-YYYYMMDD.log`, one file per day (`squachwatch-nodate.log` until
-the clock is set). Each row is CSV: `time,type,rssi,mac,channel,vendor,name`,
+the clock is set). A device that went quiet and comes back gets a row of its
+own too, so a day's file has everything the screen showed that day. Each row is CSV: `time,type,rssi,mac,channel,vendor,name`,
 where the time is UTC once the clock is set and milliseconds since boot
 before that. Boards with GPS add `lat,lon,accuracy` columns, filled in
 while they have a fresh fix.
@@ -307,7 +316,9 @@ Plus, the Marauder V8, the Cardputer ADV with a Grove GPS, and the GPS
 builds for the 2.8" CYD and the Freenove S3) set their clock from it when
 they have a fix. The board never joins a network to scan. But it
 does join one for the update check at boot, and for UPDATE OVER WIFI, and the
-clock rides along: one NTP round trip while the radio is up anyway, about a
+clock rides along (with UPDATE CHECK off, the 2.8" CYDs and the Freenoves
+still join your saved network once at boot when a power cut lost the time,
+for the time alone, then restart once; the SD log's dated files need it): one NTP round trip while the radio is up anyway, about a
 second. The zone is yours to pick, and there are three ways: the web
 flasher sends this computer's clock and zone down the same cable after
 every install (and its **Set Time & Zone** button does it again any time); the first time the clock is set
@@ -965,7 +976,7 @@ None of this finds anything. All of it is why you leave him on.
 |---|---|---|
 | **THEME** | Settings → APPEARANCE | Seven palettes: VAPRW4VE, CYB3RGR33N, AMB3RTERM, BUBBL3GUM, GH0ST, BL00D and DU5K, the dusk the alert card skins were designed in |
 | **ALERT CARD** | Settings → APPEARANCE | The alert card's window: TRAIL or one of eleven operating-system skins, picked from a live card with arrows; whether it opens with its animation; the sunset behind it or not (see [Alert card skins](#alert-card-skins)) |
-| **BACKGROUND** | Settings → APPEARANCE | Ten animated scenes: DIGITAL RAIN, STARFIELD, FLYING TOASTERS, AQUARIUM, TERMINAL LOG, FIREFLIES, FIRE, SNOWFALL, THE GIBSON (drawn from your own log) and SYNTHWAVE. Some of them hide things. A tap at the left or right edge of the main screen changes it too |
+| **BACKGROUND** | Settings → APPEARANCE | Ten animated scenes: DIGITAL RAIN, STARFIELD, FLYING TOASTERS, AQUARIUM, TERMINAL LOG, FIREFLIES, FIRE, SNOWFALL, THE GIBSON (drawn from your own log) and SYNTHWAVE. On the Freenoves and the T-Deck four more: SPECTRUM (a live waterfall of the 2.4 GHz band from the board's own WiFi channel activity), SERVER ROOM, ARCADE and PIPES. Some of them hide things. A tap at the left or right edge of the main screen changes it too |
 | **SEASONAL** | Settings → APPEARANCE | AUTO: from December 1 to 26 the main screen snows, three strings of lights hang across the top (the bulbs are the detection colours, and one flares at each new catch) and he wears a Santa hat over any outfit. The first time it comes on each year a HOLIDAY MODE card offers KEEP IT or TURN OFF. OFF keeps December plain. It needs the board to know the date |
 | **LOCK BACKGROUND** | Settings → APPEARANCE | ON stops edge taps from changing the background, on the main screen and the desk |
 | **OUTFIT** | Settings → APPEARANCE | Pick from the costumes he has earned; see [Every outfit](#every-outfit) |
@@ -995,6 +1006,14 @@ keep count.
 He grows up as the lifetime catch count climbs: his fur changes at 25, at
 100 and at 500 catches. At 500 he is a Legend, gold, with a sheet of
 blue-to-gold flame behind him, and the AURA row appears.
+
+The four backgrounds only the Freenoves and the T-Deck have, drawn by the
+firmware in the emulator:
+
+<p align="center">
+  <img src="docs/backgrounds-s3.png" width="640"
+       alt="Four backgrounds behind Squachy on a 320x240 screen: SPECTRUM, a blue waterfall of the 2.4 GHz band; SERVER ROOM, racks of blinking units under a cable tray; ARCADE, cabinets running their attract modes on loud carpet; and PIPES, the old screensaver's coloured pipes filling the screen.">
+</p>
 
 ## Every outfit
 
