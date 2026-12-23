@@ -457,6 +457,8 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include "clock.h"
 #include "ui_desk.h"
 #include "ui_signal.h"
+#include "theater.h"           // fork: ARCADE cabinets open the Theater's games
+#include "fork_backgrounds.h"  // fork: Theme::arcadeCabinetAt
 #include "ui_zone.h"
 #include "december.h"
 #include "ui_wifinets.h"
@@ -12122,6 +12124,20 @@ void loop() {
                 // may be standing over the die.
                 lastTouch = now;
                 sqActive  = false;
+#if SQW_BG_PLUS && !defined(SQW_STEPPING_STONE)
+            } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
+                       tp.x >= edgeZoneW && tp.x < tft.width() - edgeZoneW &&   // the edges still change the scene
+                       Theme::arcadeCabinetAt(tp.x, tp.y, now) >= 0) {
+                // ARCADE: a cabinet is a way into the Theater's games (fork).
+                // With a movie pack on the card NEWSROOM opens on NOW SHOWING's
+                // GAMES; without one, the machine wants a coin.
+                lastTouch = now;
+                sqActive  = false;
+                int films = 0, games = 0;
+                Theater::count(&films, &games);
+                if (games > 0) { enterSignal(); uiSignalOpenGames(); }
+                else Theme::showToast("INSERT COIN", "Put a movie pack on the card", Theme::VAPOR_PINK);
+#endif
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
                        Theme::backgroundTap(tp.x, tp.y, now)) {
                 // Something tappable in the background itself claimed

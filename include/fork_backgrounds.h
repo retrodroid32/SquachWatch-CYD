@@ -20,11 +20,15 @@ void setForkBackgroundEngine(const DetectionEngine* eng);
 // Draws one of the four into rows [yStart, yEnd). False for any other
 // background (or in a build without them), so the caller draws its own.
 bool drawForkBackground(TFT_eSPI& t, Settings::Background b, uint32_t now, int yStart, int yEnd);
+// ARCADE: which cabinet is under (x, y), or -1 (none, another background, or
+// not drawn in the last half second).
+int arcadeCabinetAt(int x, int y, uint32_t now);
 }
 #else
 // A build without them: nothing to draw, and nothing left in the firmware.
 namespace Theme {
 inline void setForkBackgroundEngine(const DetectionEngine*) {}
 inline bool drawForkBackground(TFT_eSPI&, Settings::Background, uint32_t, int, int) { return false; }
+inline int  arcadeCabinetAt(int, int, uint32_t) { return -1; }
 }
 #endif

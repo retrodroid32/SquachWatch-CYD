@@ -4095,6 +4095,10 @@ static volatile int8_t s_benchPick = -1;
 static volatile bool s_benchFilmOn = false;
 void uiSignalConsoleFilm(const char* base) { snprintf(s_benchFilm, sizeof s_benchFilm, "%s", base ? base : ""); s_benchFilmOn = true; }
 void uiSignalConsolePick(int i) { s_benchPick = (int8_t)i; }
+// Fork: the ARCADE background's cabinets. NEWSROOM opens, and as soon as the
+// show is running the remote comes up on NOW SHOWING's GAMES.
+static bool s_wantGames = false;
+void uiSignalOpenGames() { s_wantGames = true; }
 // A game riff's {SEEN1}, {SEEN2} and {TAG}: what the board itself has seen
 // tonight (its guest list's names), so the story is about this room. Kept
 // on the screen, never sent anywhere.
@@ -4124,6 +4128,13 @@ void uiSignalTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool ad
         static bool started = false; static uint32_t chooseAt = 0; static size_t pos = 0;
         static uint32_t firstAt = now;
         if (!started && s_runN && now - firstAt > 1500) { started = true; if (const char* f = getenv("SQUACHSIM_FILM")) uiSignalConsoleFilm(f); }
+        if (s_wantGames && s_runN && now - firstAt > 300) {
+            s_wantGames = false;
+            uiSignalOpenRemote(now);
+            if (s_remoteGameN) {
+                s_pickTab = 1; s_pickPage = 0; s_pickN = pickRelist(); s_picker = s_pickN > 0;
+            }
+        }
         // SQUACHSIM_REMOTEPAGE: 1 the remote, 2 NOW SHOWING's films, 3 its games, 4 the movie remote, 5 [sw], 6 the SHOWS page (a look for the labs)
         static bool paged = false;
         if (!paged && s_runN && now - firstAt > 1500) if (const char* rp = getenv("SQUACHSIM_REMOTEPAGE")) {
