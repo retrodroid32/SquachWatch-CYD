@@ -7,8 +7,10 @@
 // device_info.h is included at the top of ui_signal.cpp, outside the namespace.
 
 // ---- the pet who wanders onto the desk ---------------------------------------------------------
-// Now and then the pet you picked (or one you've earned) walks along the
-// crawl mid-story, stops, says its piece, and walks off.
+// Now and then the pet you picked (or one you've earned) walks on in front of
+// the desk, says its piece in place of the second line, and walks off. It has
+// the show to itself for that: a bubble over its head sat on the anchor's face
+// on every screen (2026-12-22).
 const char* const DESK_PET[8] = {
     nullptr,
     "AM I ON? HI MOM!",                       // shaggy
@@ -25,22 +27,45 @@ uint8_t deskPetToday() {
     for (uint8_t k = 0; k < 7; k++) { const uint8_t q = (uint8_t)(1 + (s_loop + k) % 7); if (petEarned(q)) return q; }
     return 0;
 }
-void deskPet(TFT_eSPI& t, uint32_t now, uint32_t segT) {
-    if (!s_demo && hash32(s_loop * 41u + 7) % 3) return;
-    if (segT < 2500 || segT > 9500) return;
-    const uint8_t p = deskPetToday(); if (!p) return;
-    const int stop = W * 76 / 100;   // in front of the desk, clear of the talk spot
-    int x;
-    if (segT < 4000) x = -SX(30) + (int)(prog(segT, 2500, 4000) * (stop + SX(30)));
-    else if (segT < 8000) x = stop;
-    else x = stop + (int)(prog(segT, 8000, 9500) * (W - stop + SX(40)));
-    const bool talking = segT >= 4200 && segT < 8000;
-    const int by = p == 6 ? H - STRIP_H / 3 : H - STRIP_H;   // the meatball rolls along the crawl itself
-    int top = by - SY(30);
+// Its turn: from the moment the first line is down to the third one's start.
+constexpr uint32_t PET_IN = 200 + LINE_UP, PET_AT = PET_IN + 800, PET_OFF = 200 + LINE_MS + LINE_UP - 300, PET_OUT = 200 + 2 * LINE_MS;
+uint8_t deskPet(uint32_t segT) {
+    if (segT < PET_IN || segT >= PET_OUT || s_hijackDesk || s_rare != RA_NONE) return 0;
+    if (!s_demo && hash32(s_loop * 41u + 7) % 3) return 0;
+    const uint8_t p = deskPetToday();
+    return s_anchor == ST_MEATY && p == CAM_MEATY ? 0 : p;   // he is already on
+}
+bool deskPetTalks(uint32_t segT) { return segT >= PET_AT - 200 && segT < PET_OFF + 300; }
+const char* deskPetName(uint8_t p) {
+    static const char* const N[8] = { "", "SHAGGY", "YETI", "C1IPPY", "T0@$TY", "BALL", "M3@TY", "MOTHMAN" };
+    return N[p & 7];
+}
+const char* deskPetLine(uint8_t p) { return DESK_PET[p & 7]; }
+// Its job title, a little better every time it wanders in.
+const char* deskPetRole() {
+    static const char* const R[] = { "NOT STAFF", "STILL NOT STAFF", "FOUND A LANYARD", "HAS A PARKING SPOT", "TECHNICALLY YOUR BOSS" };
+    static uint32_t show = UINT32_MAX; static uint8_t n = 255;
+    if (show != s_loop) { show = s_loop; n = n == 255 ? 0 : n < 4 ? n + 1 : 4; }
+    return R[n];
+}
+// The tall upright screens have room to move the words up over its head.
+int deskPetLift() { return W >= 240 && H * 10 > W * 12 ? SY(18) : 0; }
+void drawDeskPet(TFT_eSPI& t, uint8_t p, uint32_t now, uint32_t segT) {
+    const int stop = W * 80 / 100, off = W + SX(50);   // in front of the desk, clear of the talk spot
+    const bool in = segT < PET_AT, out = segT >= PET_OFF;
+    const int x = in ? off + (int)(prog(segT, PET_IN, PET_AT) * (stop - off)) : out ? stop + (int)(prog(segT, PET_OFF, PET_OUT) * (off - stop)) : stop;
     const bool tall = p == 1 || p == 2 || p == 7;   // shaggy, the yeti and the moth stand taller
-    Pet::drawCameo(t, p, x, by, (int)((tall ? 2 : 3) * K + 0.5f), now, talking, false, &top);
-    // Low enough to stay off the host's face: it may sit on the pet's own head.
-    if (talking) petSay(t, x, top - 2 > SY(150) ? top - 2 : SY(150), SX(120), DESK_PET[p]);
+    // Half its width and its height, in its own pixels: as big as fits under
+    // the anchor's chin, or on the upright screens under the words.
+    static const uint8_t HALF[8] = { 0, 8, 17, 14, 23, 11, 16, 16 }, HI[8] = { 0, 26, 52, 41, 25, 20, 31, 17 };
+    int by = H - STRIP_H; const int room = slim() ? LOW_Y - STRIP_H + 2 + deskPetLift() : H * 45 / 100;
+    int k = (int)((tall ? 2 : 3) * K + 0.5f);
+    while (k > 1 && HI[p & 7] * k > room) k--;
+    if (k < 1) k = 1;
+    if (HI[p & 7] * k > room) by += HI[p & 7] * k - room;   // still too tall: its feet go behind the crawl, not its head behind the words
+    int top = by;
+    Pet::drawCameo(t, p, x, by, k, now, !in && !out, false, &top, in);   // in from the right, so facing left
+    coverText(x - HALF[p & 7] * k, top, 2 * HALF[p & 7] * k, by - top);
 }
 
 // ---- the blooper reel ---------------------------------------------------------------------------
@@ -246,17 +271,24 @@ void segKnow(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now, uint32_t seg
         // The device: its icon, big, its name under it; the facts beside it.
         const int iw = SX(116), icx = SX(8) + iw / 2, icy = bh + SY(56);
         bar(t, SX(8), bh + SY(10), iw, SY(132), rgb(6, 16, 36)); t.drawRect(SX(8), bh + SY(10), iw, SY(132), kindOf(d->type).c);
-        iconFor(t, d->type, d->title, icx, icy, SY(60));
+        iconFor(t, d->type, d->title, icx, icy, std::min((int)SY(60), iw * 3 / 5 - 4));   // not wider than its own box on a narrow panel
         // one line for the name when it can, so SEEN TONIGHT has its own row
         const uint8_t nc = sfFit(F_BLOCK, d->title, iw - SX(8), 13);
         if (sfW(d->title, nc) <= iw - SX(8)) ftC(t, icx, bh + SY(104), d->title, C_WHITE, nc);
         else textBlock(t, F_BLOCK, icx, bh + SY(98), d->title, iw - SX(8), 11, C_WHITE, 2);
-        if (s_knowTonight) plainC(t, F_ARCADE, icx, bh + SY(129), "SEEN TONIGHT", iw - 6, TS > 1 ? 11 : 8, C_GRN);
+        if (s_knowTonight && !(tiny() && sfW(d->title, nc) > iw - SX(8))) plainC(t, F_ARCADE, icx, bh + SY(129), "SEEN TONIGHT", iw - 6, TS > 1 ? 11 : 8, C_GRN);
         const int tx = SX(132), twd = W - tx - SX(8);
         if (segT > 600) {   // the whole paragraph, not just the first lines
-            char b[300]; snprintf(b, sizeof b, "%s", d->text); const char* ln[12];
-            const uint8_t code = sf(F_NEWS, 13); const int LH = sfLine(code), room = (H - STRIP_H - bh - SY(16)) / LH;
-            const int n = wrapPx(b, code, twd, ln, room < 12 ? room : 12);
+            char b[300]; snprintf(b, sizeof b, "%s", d->text); const char* ln[14];
+            uint8_t code = sf(F_NEWS, 13); int LH, n;
+            for (;; code--) {   // the biggest type that shows all of it
+                LH = sfLine(code); const int room = std::min((H - STRIP_H - bh - SY(16)) / LH, 14);
+                char p[300]; snprintf(p, sizeof p, "%s", b); const char* q[20];
+                if (wrapPx(p, code, twd, q, 20) <= room || ((code - 16) & 7) == 0) {
+                    const char* a = p;
+                    if (tiny() && segT > 4800) { snprintf(p, sizeof p, "%s", b); if (wrapPx(p, code, twd, q, 20) > room) a = q[room]; memmove(b, b + (a - p), strlen(b + (a - p)) + 1); }   // the smallest panel turns the page
+                    n = wrapPx(b, code, twd, ln, room); break; }
+            }
             for (int i = 0; i < n; i++) ft(t, tx, bh + SY(12) + i * LH, ln[i], C_WHITE, code);
         }
     } else {
@@ -265,7 +297,8 @@ void segKnow(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now, uint32_t seg
         const int hx = SX(96), base = H - STRIP_H + SY(12);
         squachy(t, castHost(), hx, base, now, hs, true, segT < 11800 ? VP::POINT : VP::NONE);
         iconFor(t, d->type, d->title, W - SX(60), bh + SY(54), SY(52));
-        plainC(t, F_BLOCK, W - SX(60), bh + SY(90), d->title, SX(110), 11, C_WHITE);
+        if (W < 300) textBlock(t, F_BLOCK, W - SX(60), bh + SY(90), d->title, SX(110), 11, C_WHITE, 2);
+        else plainC(t, F_BLOCK, W - SX(60), bh + SY(90), d->title, SX(110), 11, C_WHITE);
         char moral[80];
         if (segT < 11800) snprintf(moral, sizeof moral, s_knowTonight ? "YOU PASSED ONE|OF THESE TONIGHT.|HI, NEIGHBOR." : "SEE ONE OF THESE?|NOW YOU KNOW|WHAT IT IS.");
         else snprintf(moral, sizeof moral, "%s", KNOW_JOKE[s_loop % (sizeof(KNOW_JOKE) / sizeof(KNOW_JOKE[0]))]);
@@ -312,7 +345,7 @@ void segRemoteHow(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now, uint32_
         const int bob = segT < 900 ? 0 : (int)(sinf(now * 0.006f) * SY(2));
         handRemote(t, rx + SX(30) + (int)(SX(36) * ease), base - SY(74) + bob, 0.7f + 0.6f * ease, now);
         s_bubbleTop = titleB + SY(4) > 22 ? titleB + SY(4) : 22;   // under the title, never over it
-        bubble(t, segT < 2300 ? "TAP ANYWHERE.|I'LL HAND YOU|THE REMOTE." : "IT LIVES IN|THE COUCH. LIKE|MY KEYS.", { rx, base, 2.0f }, 0);
+        bubble(t, segT < 2300 ? SHOW_K_REMOTE ".|I'LL HAND YOU|THE REMOTE." : "IT LIVES IN|THE COUCH. LIKE|MY KEYS.", { rx, base, 2.0f }, 0);
         s_bubbleTop = 22;
         strip(t, eng, now);
         return;
@@ -320,22 +353,22 @@ void segRemoteHow(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now, uint32_
     squachy(t, castHost(), hx, base, now, 2.0f, true, VP::POINT);
     callButton(t, now);
     ring(t, s_callX + 6, 4, s_callW - 12, 8 * TS + 10, now);
-    bubble(t, segT < 16300 ? "AND TAP CALL|UP TOP TO CALL|IN. I'LL PICK UP." : "PROBABLY.|I'M VERY BUSY.|I'M A SHOW.", { hx, base, 2.0f }, 0);
+    bubble(t, segT < 16300 ? SHOW_K_CALL : "PROBABLY.|I'M VERY BUSY.|I'M A SHOW.", { hx, base, 2.0f }, 0);
     strip(t, eng, now);
 }
 // Over the tape: the real remote, one key at a time lit up and explained.
 void remoteHowOverlay(TFT_eSPI& t, uint32_t now, uint32_t e) {
     drawRemote(t);
-    // Five keys, two seconds each: a show, NEXT, MOVIE, SPEED, SLEEP.
-    const int key = e < 2000 ? 0 : e < 4000 ? REMOTE_NEXT : e < 6000 ? REMOTE_MOVIE : e < 8000 ? ShowMem::S_N + 2 : ShowMem::S_N + 1;
+    // Five keys, two seconds each: MOVIES, SWT3K, NEXT, SHOWS, SLEEP.
+    const int key = e < 2000 ? REMOTE_FILMS : e < 4000 ? REMOTE_MOVIE : e < 6000 ? REMOTE_NEXT : e < 8000 ? REMOTE_SHOWS : ShowMem::S_N + 1;
     int x, y, w, h; remoteCell(key, x, y, w, h); ring(t, x, y, w, h, now);
-    const char* say = e < 2000 ? "TAP A SHOW: ON, FAV, OFF. FAV MEANS MORE OF IT."
-                    : e < 4000 ? "NEXT: ON TO THE NEXT BIT. LIKE FLIPPING CHANNELS."
-                    : e < 6000 ? "MOVIE: STRAIGHT TO MOVIE NIGHT. IT STAYS UNTIL YOU HIT NEXT."
-                    : e < 8000 ? "SPEED: 1/2X FOR NAPS. 2X FOR CAFFEINE."
+    const char* say = e < 2000 ? "MOVIES AND GAMES: PICK ONE OFF THE SD CARD."
+                    : e < 4000 ? "SWT3K: STRAIGHT TO MOVIE NIGHT. NEWSROOM BRINGS YOU BACK."
+                    : e < 6000 ? "NEXT: ON TO THE NEXT BIT. LIKE FLIPPING CHANNELS."
+                    : e < 8000 ? "SHOWS: TURN THE NEWS BITS ON, FAV OR OFF."
                                : "SLEEP: THE SHOW GOES OFF. YOU GO TO BED.";
     char b[64]; snprintf(b, sizeof b, "%s", say);
-    const uint8_t c = sf(F_ROUND, 11); const char* ln[2]; const int n = wrapPx(b, c, W - SX(16), ln, 2), LH = sfLine(c), ch = n * LH + SY(10);
+    const uint8_t c = sf(F_ROUND, 11); const char* ln[4]; const int n = wrapPx(b, c, W - SX(16), ln, 4), LH = sfLine(c), ch = n * LH + SY(10);
     const int hh = SY(36) > ch ? SY(36) : ch;
     // Over the remote's header, clear of its keys; for NEXT, which lives in
     // the header, across the middle instead.

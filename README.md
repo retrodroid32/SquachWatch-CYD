@@ -420,9 +420,26 @@ MODE moves you on to TERMINAL MODE.
   one ROUNDUP.
 - **Movie night.** Every third episode: a feature picked from what the board
   heard tonight, a 1950s safety short, trailers and serials, heckled from
-  the back row. **MOVIE** on the remote stays at the movies. Only a tracker
+  the back row. **SWT3K** on the remote stays at the movies. Only a tracker
   that has followed you through two stops interrupts, and the movie picks up
   after.
+- **SquachWatch Theater.** Boards with a microSD slot play real films and
+  games from the card: unzip a movie pack onto it (the flasher's MOVIE PACK
+  button, or the zips on the
+  [v1.55.2 release page](https://github.com/skizzophrenic/SquachWatch-CYD/releases/tag/v1.55.2))
+  and the remote grows **MOVIES** and **GAMES**. Five films with the back row
+  talking through every one (A Trip to the Moon, A Is for Atom,
+  Design for Dreaming, Destination Earth, and Tears of Steel,
+  (CC) Blender Foundation, mango.blender.org), five
+  pick-what-happens games (HACK THE PLANET, SQUACHY ON THE MOON, MARS NEEDS
+  A SASQUATCH, BLURRY, and THE THING IN THE PINES, a campfire horror with
+  nine endings and things to find), and bumpers between the shows. NOW
+  SHOWING lists what the card holds; a game puts its choices in big buttons
+  under the picture, and **TV** on the strip opens the remote if you want
+  out. The regular pack is
+  for the classic ESP32 boards, the HD pack for the S3 boards and the Tab5;
+  the flasher offers the one your board plays. Films keep playing with the
+  detector running, and a catch still gets its ticker line.
 - **It remembers.** Episodes count up, devices seen on three days join THE
   CAST OF HTP, mornings, Fridays and holidays look different, Sundays get THIS
   WEEK ON HTP, and from 3 to 6 AM the channel turns into **[sw] squachwatch**
@@ -450,7 +467,8 @@ MODE moves you on to TERMINAL MODE.
 
 | Do this | What happens |
 |---|---|
-| Tap an empty spot | The remote: **NEXT** skips, **MOVIE** goes to the movies, each segment can be on, a favourite or off, plus sound (speaker boards), a sleep timer and **SPEED** (1/2X to 2X). It closes itself after 15 seconds |
+| Tap an empty spot | The remote: **NEXT** skips, **SWT3K** goes to the show's own movie night, **MOVIES** and **GAMES** list the card (NOW SHOWING), **SHOWS** sets each segment on, favourite or off, plus sound (speaker boards), a sleep timer and **SPEED** (1/2X to 2X). It closes itself after 15 seconds |
+| **MODE** and the **☰** key on the remote | MODE steps to TERMINAL MODE (then the desk, then Squachy); ☰ opens Settings, and BACK returns to the show |
 | Tap the faint **[sw]** in the remote's bottom-left corner | [sw] squachwatch now, or back to the news if it's on |
 | Tap during WE INTERRUPT | Back to the show straight away |
 | Tap **IN RANGE** on the strip | Opens the LOG; BACK comes back to the show |
@@ -968,6 +986,7 @@ None of this finds anything. All of it is why you leave him on.
 | **Regulars** | Automatic | A device seen on three different days gets a name, on its LOG row and when he greets it |
 | **TERMINAL MODE** | MODE on the main screen (Settings on the StickS3) | Swaps Squachy and the pets for a desktop of windows: a LOG you can sort by time, kind, device or signal (tap a heading, tap again to flip), the AIR graph, COUNTS by kind and the LATEST catch. Tap a picked line again, or LATEST, and its alert card opens; closing it goes back to the terminal. For when you just want a detector (it used to be BORING MODE) |
 | **DESK MODE** | MODE on the main screen; its settings in Settings → DESK SETTINGS | The clock, [above](#desk-mode) |
+| **NEWSROOM** | MODE on the main screen (S3 boards and T-Deck; not the classic CYDs) | The log as a newscast, with movie night every third episode and films and games from a microSD card, [above](#newsroom) |
 
 And he can be thrown: press and hold him until he notices, drag, and let go
 while your finger is still moving. Some of the pets can be thrown too. They

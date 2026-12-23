@@ -27,6 +27,7 @@ void uiSignalBreaking(const Detection& d, uint32_t now);
 // Movie night keeps the screen: true while a movie is on and this catch is not
 // a tag that is following you, the one thing that stops the movie.
 bool uiSignalMovieHolds(const Detection& d);
+bool uiSignalCanBreak();
 // The guest on the monitor right now: its MAC, to find the row a tap opens
 // (the show keeps copies; the log moves under it). nullptr when nobody is on.
 const uint8_t* uiSignalStoryMac();
@@ -71,6 +72,45 @@ bool    uiSignalRemoteUp();
 bool    uiSignalHitRange(int x, int y);
 // YAH, I KNOW was tapped on BREAKING: the device to snooze (once).
 bool    uiSignalTakeSnooze(uint8_t* mac);
+// MENU was tapped on the remote: open the main Settings menu (once).
+bool    uiSignalTakeMenu();
+bool    uiSignalTakeMode();   // the remote's MODE key: the main screen's next mode, as the bottom bar's MODE chip steps it
+// Every loop the show is up: is a finger on the screen? (a game's hold to hide)
+void uiSignalTouch(bool down);
+// The keys of a board with no touch panel (main.cpp's stickPoll). KeyAt: where
+// a letter's button is right now, for a scripted tap there: M MODE, T TV,
+// I the guest's card, L the log of what's here, C CALL, Y the snooze. False
+// when it is not on the screen. RemoteBack: one step back out of the remote.
+bool    uiSignalKeyAt(char c, int& x, int& y);
+void    uiSignalRemoteBack();
+// What the show tells people to press, by board.
+#if defined(CARDPUTER_ADV)
+#define SHOW_K_REMOTE "PRESS ENTER"
+#define SHOW_K_LEAVE  "ESC LEAVES THE SHOW"
+#define SHOW_K_INFO   "PRESS I"
+#define SHOW_K_GUEST  "PRESS I."
+#define SHOW_K_LIT    "PRESS I FOR THE LIT ONE"
+#define SHOW_K_CALL   "AND PRESS C AT|THE DESK TO CALL|IN. I'LL PICK UP."
+#define SHOW_K_CALLIN "PRESS C AT THE DESK"
+#define SHOW_K_SKIP   "RIGHT ARROW SKIPS"
+#define SHOW_K_BAR    "PRESS T"
+#define SHOW_K_TAP    "ENTER"
+#define SHOW_K_HOLD   "HOLD ENTER"
+#else
+#define SHOW_K_REMOTE "TAP ANYWHERE"
+#define SHOW_K_LEAVE  "HOLD THE SCREEN TO LEAVE THE SHOW"
+#define SHOW_K_INFO   "TAP"
+#define SHOW_K_GUEST  "TAP THE MONITOR."
+#define SHOW_K_LIT    "TAP THE LIT ONE"
+#define SHOW_K_CALL   "AND TAP CALL|UP TOP TO CALL|IN. I'LL PICK UP."
+#define SHOW_K_CALLIN "TAP CALL ON THE DESK"
+#define SHOW_K_SKIP   "TAP TO SKIP"
+#define SHOW_K_BAR    "TAP THIS BAR"
+#define SHOW_K_TAP    "TAP"
+#define SHOW_K_HOLD   "HOLD THE SCREEN"
+#endif
+// A game's hold to hide is near or on: holding the screen must not leave the show.
+bool uiSignalWantsHold();
 uint8_t uiSignalRemoteKeys(int16_t* x, int16_t* y, int16_t* w, int16_t* h, uint8_t cap);
 // The sleep timer ran out and the show has signed off: true once.
 bool uiSignalSleepDue();
