@@ -1,2 +1,2 @@
-V151-TRIAL-38
-New flasher page (upstream polish: find your board, INSTALL ON <board>, finish line, Didnt work? box, tools per board); ARCADE cabinets open NEWSROOM GAMES
+V151-TRIAL-39
+Install counter on (SQUACHWATCHES IN THE WILD, the fork's own Cloudflare counter); otherwise as TRIAL-38
