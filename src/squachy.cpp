@@ -1264,12 +1264,17 @@ static const OutfitDef OUTFITS[] = {
     { "BLACK HOODIE",   0 },
     // Fork: open from the start on the S3 boards; not in the classic CYDs'
     // two-slot builds, which have no flash to spare for them.
+#if SQW_OUTFITS_PLUS
     { "GHILLIE",        OUTFIT_PLUS },
     { "LAB COAT",       OUTFIT_PLUS },
     { "LUMBERJACK",     OUTFIT_PLUS },
     { "DJ",             OUTFIT_PLUS },
     { "8-BIT",          OUTFIT_PLUS },
     { "DISGUISE",       OUTFIT_PLUS },
+#else
+    {"", OUTFIT_PLUS}, {"", OUTFIT_PLUS}, {"", OUTFIT_PLUS},   // (unnamed here: never unlocked)
+    {"", OUTFIT_PLUS}, {"", OUTFIT_PLUS}, {"", OUTFIT_PLUS},   // (unnamed here: never unlocked)
+#endif
 };
 static const uint8_t OUTFITS_N = sizeof(OUTFITS) / sizeof(OUTFITS[0]);
 static_assert(OUTFITS_N == (uint8_t)OutfitId::COUNT, "OUTFITS must match OutfitId");

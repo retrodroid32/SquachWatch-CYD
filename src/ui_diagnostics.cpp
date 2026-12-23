@@ -111,7 +111,9 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
                  info.usingCapTouch ? "capacitive" : "resistive");
     // Fork: the build, so a tester can tell which LAB trial is on the board
     // (a lab build's version is its trial: lab-v151-trial-36).
+#if !defined(SQW_STEPPING_STONE)   // the classic two-slot builds: VIEW DIARY has it (no flash to spare)
     y = drawLine(t, y, Theme::CYAN, "FIRMWARE:", "%s", FIRMWARE_VERSION);
+#endif
 #if SQUACH_LORA
     {
         // Fork: the LoRa radio, or why there is none -- the Freenove add-on's
