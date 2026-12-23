@@ -1,5 +1,13 @@
 // SquachWatch-CYD — SQUACHWATCH THEATER: a real film from the SD card.
 // See include/theater.h; reels are made by tools/theater/make_reel3.py.
+#if defined(SQW_STEPPING_STONE)
+// Fork: the classic CYDs' two-slot builds have no NEWSROOM, so nothing here
+// can play; ART PACKS still lets go of a reel through close(), and the SD log
+// finds no reelPark (weak). About the Theater's whole code size back on the
+// 3.2" CYD, which upstream v1.56 put over the 99% alarm.
+#include "theater.h"
+namespace Theater { void close() {} }
+#else
 #include "film_sound.h"
 #include "theater.h"
 #include <Arduino.h>
@@ -1072,3 +1080,5 @@ const char* riffAt(uint32_t ms, int* who) {
 }
 
 }  // namespace Theater
+
+#endif  // !SQW_STEPPING_STONE
