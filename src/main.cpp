@@ -10358,8 +10358,6 @@ void loop() {
     // over, and the one flash write that follows a batch of marks.
 #if defined(ARDUINO_ARCH_ESP32) && defined(PRIM_BENCH)
     if (g_benchPrimNow) { g_benchPrimNow = false; runPrimBench(); }
-#elif defined(ARDUINO_ARCH_ESP32)
-    if (g_benchPrimNow) { g_benchPrimNow = false; Serial.println("[prim] not in this build"); }
 #endif
     Bingo::tick(now);
     Dex::tick(now);
