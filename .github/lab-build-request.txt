@@ -1,2 +1,2 @@
-V151-TRIAL-35
-Six new outfits on the S3 boards (GHILLIE, LAB COAT, LUMBERJACK, DJ, 8-BIT, DISGUISE); Freenove LoRa add-on; README
+V151-TRIAL-36
+Upstream master (v1.56.0 notes: Theater, Alley Cat on the 3.5"); SPECTRUM, SERVER ROOM, ARCADE, PIPES; one card for new outfits; FIRMWARE and LORA in DIAGNOSTICS
