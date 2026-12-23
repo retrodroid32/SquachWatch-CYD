@@ -1,3 +1,4 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — LORA CHATS. See include/ui_lorachat.h.
 //
 // The message ring lives in the sniffer, behind its lock, 256 deep and both
@@ -17,7 +18,7 @@
 // defines it.
 #if SQUACH_LORA || SQUACH_LORA_FAKE
 #include "ui_lorachat.h"
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 #include "ui_wifipass.h"
 #endif
 #include "lora_sniffer.h"
@@ -28,7 +29,7 @@
 #include "settings.h"
 #include "theme.h"
 #include "privacy.h"
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || SQUACH_LORA_FAKE
+#if SQW_LORA_PAGES || SQUACH_LORA_FAKE
 #define LORACHAT_COMPOSE 1
 #include "ui_lorasettings.h"   // uiLoraMyName(): what MeshCore shows before the colon
 #else
@@ -314,7 +315,7 @@ void drawCompose(TFT_eSPI& t, int w, int y, uint32_t now) {
     if (s_status[0] && now - s_statusAt < 2500) { msg = s_status; col = Theme::VAPOR_YELLOW; }
     else if (!Settings::loraTxDbm() && !s_composeN) { msg = "TYPE HERE  (LORA TX IS OFF: SETTINGS)"; col = Theme::blend(Theme::BG, Theme::WHITE, 120); }
     else if (s_tab == 2 && !s_peer) { msg = "TAP A NAME TO MESSAGE THEM"; col = Theme::blend(Theme::BG, accent, 170); }
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
     if (!msg && !s_composeN) msg = "TAP TO WRITE";
 #endif
     if (msg) {
@@ -578,7 +579,7 @@ LoraChatHit uiLoraChatHit(TFT_eSPI& t, int x, int y) {
     // The chip, with a few pixels of slack round it.
     if (x >= s_chipX - 4 && x < s_chipX + s_chipW + 4 && y >= s_chipY - 4 && y < s_chipY + s_chipH + 4)
         return LoraChatHit::CHANNEL;
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
     if (x >= 4 && x < s_chipX - 4 && y >= s_chipY - 3 && y < s_chipY + s_chipH + 3 && (s_tab != 2 || s_peer))
         return LoraChatHit::COMPOSE;
 #endif
@@ -590,7 +591,7 @@ LoraChatHit uiLoraChatHit(TFT_eSPI& t, int x, int y) {
     return k <= 0 ? LoraChatHit::TAB_MESHTASTIC : k == 1 ? LoraChatHit::TAB_MESHCORE : LoraChatHit::TAB_DMS;
 }
 
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 void uiLoraChatEditText(TFT_eSPI& t) {
     uiWifiPassInitText(t, "SEND", s_tab == 2 ? "DIRECT MESSAGE" : s_tab == 1 ? "MESHCORE" : "MESHTASTIC", s_compose, s_tab == 1 ? 120 : 160, false);
 }

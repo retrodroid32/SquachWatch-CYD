@@ -1,3 +1,4 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — LORA, the T-Deck's landing page. See include/ui_lorahome.h.
 //
 // Laid out for 320x240 exactly: the dish in a 104-wide column on the left,
@@ -6,9 +7,9 @@
 // 226.
 // SQUACH_LORA_FAKE: the PC emulator's one-shot renderer, which drives this
 // page off sim/lora_sim.cpp. No board defines it.
-#if (SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))) || SQUACH_LORA_FAKE
+#if SQW_LORA_PAGES || SQUACH_LORA_FAKE
 #include "ui_lorahome.h"
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 #include "ui_wifipass.h"
 #endif
 #include "ui_lorachat.h"
@@ -1009,7 +1010,7 @@ void drawCompose(TFT_eSPI& t, uint32_t now) {
     } else if (!Settings::loraTxDbm() && !s_composeN) {
         smallClipBg(t, 8, COMPOSE_Y + 2, "LORA TX IS OFF: SETTINGS", dim(Theme::WHITE, 120), bg, w - 8);
     } else if (!s_composeN) {
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
         smallClipBg(t, 8, COMPOSE_Y + 2, "TAP TO WRITE", dim(accent, 170), bg, w - 8);
 #else
         smallClipBg(t, 8, COMPOSE_Y + 2, "TYPE TO SEND, ENTER SENDS", dim(accent, 170), bg, w - 8);
@@ -1173,7 +1174,7 @@ LoraHomeHit uiLoraHomeHit(TFT_eSPI& t, int x, int y) {
     // the switch's slack begins.
     if (y >= COMPOSE_Y - 3 && y < COMPOSE_Y + COMPOSE_H + 2 && x >= s_chipX - 3) return LoraHomeHit::CHANNEL;
     if (y >= BAR_Y - 4) return x < 80 ? LoraHomeHit::CHATS : LoraHomeHit::NONE;
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
     if (y >= COMPOSE_Y - 2 && !s_dmTab) return LoraHomeHit::COMPOSE;
 #endif
     if (y >= COMPOSE_Y - 2) return LoraHomeHit::NONE;
@@ -1204,7 +1205,7 @@ void uiLoraHomeKey(char c, uint32_t now) {
     if (s_composeN < cap) { s_compose[s_composeN++] = c; s_compose[s_composeN] = '\0'; }
 }
 
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 void uiLoraHomeEditText(TFT_eSPI& t) {
     uiWifiPassInitText(t, "SEND", s_net ? "MESHCORE" : "MESHTASTIC", s_compose, s_net ? 120 : 160, false);
 }

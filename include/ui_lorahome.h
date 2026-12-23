@@ -1,3 +1,4 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — LORA, the T-Deck's landing page for its radio.
 //
 // One screen with everything the radio knows right now: a radar of the
@@ -50,7 +51,7 @@ uint8_t     uiLoraHomeNet();
 // '\n' sends what is typed on the switch's network.
 void        uiLoraHomeKey(char c, uint32_t now);
 
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 void uiLoraHomeEditText(TFT_eSPI& t);
 void uiLoraHomeFinishText(bool save, uint32_t now);
 #endif

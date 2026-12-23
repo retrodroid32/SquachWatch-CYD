@@ -1,3 +1,4 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — settings screen implementation
 #include "ui_settings.h"
 #include "gnss.h"
@@ -317,7 +318,7 @@ static const SettingsRow SYSTEM_ROWS[] = {
 #if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(WS_C5_35) || defined(ZLX_ESP32_2)
     SettingsRow::BOARD_BATTERY,
 #endif
-#if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQW_LORA_PAGES
     // The T-Deck's LoRa radio: the watch's two rows, on the page it has, and
     // its own LORA TX (it has a keyboard to type with).
     SettingsRow::WATCH_LORA_CHATS, SettingsRow::WATCH_LORA, SettingsRow::LORA_TX,
@@ -544,7 +545,7 @@ static const char* groupName(RowGroupId g) {
         case RowGroupId::ALERTS:     return "ALERT CARD";
         case RowGroupId::WARDRIVE:   return "WARDRIVE";
         case RowGroupId::JOURNAL:    return "FIELD JOURNAL";
-#if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_PAGES
         case RowGroupId::WATCH:      return "LORA";    // the T-Deck has the watch's LoRa rows and nothing else of the watch's
 #else
         case RowGroupId::WATCH:      return "WATCH";
@@ -643,6 +644,9 @@ static uint8_t buildDisplayList(DisplayItem* out) {
         // TEXT has one size off the large panels (it never grows): no
         // slider, rather than one with a single stop.
         if (r == SettingsRow::FONT_TEXT && !Theme::large()) continue;
+        // The Freenove's LoRa add-on: its rows only when the chip answered at boot.
+        if ((r == SettingsRow::WATCH_LORA || r == SettingsRow::WATCH_LORA_CHATS || r == SettingsRow::LORA_TX) &&
+            !loraFitted()) continue;
         // A compact screen draws its own mini tiles, at one size.
         if (r == SettingsRow::FONT_XP && Theme::compact()) continue;
 #if SQW_SOUND_ROWS && !defined(ESP32)
