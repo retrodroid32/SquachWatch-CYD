@@ -6,8 +6,14 @@
 #if SQUACH_MESH
 #include "meshtalk.h"
 #endif
+#if SQUACH_LORA
+#include "lora_sniffer.h"   // the LORA line
+#endif
 #include <Arduino.h>
 #include <stdarg.h>
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "unknown"
+#endif
 #if __has_include(<nvs.h>)
 #include <nvs.h>
 #define SQW_HAVE_NVS_STATS 1
@@ -103,6 +109,18 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
 
     y = drawLine(t, y, Theme::CYAN, "BOARD:", "%s (%s)", info.boardName,
                  info.usingCapTouch ? "capacitive" : "resistive");
+    // Fork: the build, so a tester can tell which LAB trial is on the board
+    // (a lab build's version is its trial: lab-v151-trial-36).
+    y = drawLine(t, y, Theme::CYAN, "FIRMWARE:", "%s", FIRMWARE_VERSION);
+#if SQUACH_LORA
+    {
+        // Fork: the LoRa radio, or why there is none -- the Freenove add-on's
+        // wiring is checked here, no USB cable needed.
+        char lora[64];
+        Lora::statusLine(lora, sizeof lora);
+        y = drawLine(t, y, Lora::present() ? Theme::GREEN : Theme::AMBER, "LORA:", "%s", lora);
+    }
+#endif
     y = drawLine(t, y, Theme::CYAN, "RESET:", "%s", info.resetReason);
     // Only after an actual panic, and only when the breadcrumb survived. A
     // blank line here means a clean boot, not a missing feature.

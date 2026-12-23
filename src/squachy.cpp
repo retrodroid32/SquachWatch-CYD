@@ -743,6 +743,8 @@ static uint32_t s_lastDetectionAt     = 0;  // millis() of the last catch, for t
 // they are shown one popup at a time. Runtime-only -- s_outfitAnnounced is
 // what actually persists, and it is written the moment a popup is consumed.
 static uint8_t  s_outfitQueue[8];
+static uint32_t s_outfitBatchPending = 0;   // fork: a batch waiting for its card (outfitUnlockBatch)
+static uint32_t s_outfitBatchShown   = 0;   // the batch of the card handed out last
 static uint8_t  s_outfitQueueN = 0;
 static bool     s_haveLastDetection   = false;
 
@@ -1355,8 +1357,23 @@ static void refreshOutfitUnlocks() {
         }
     }
 
-    const uint32_t fresh = nowMask & ~s_outfitAnnounced;
+    uint32_t fresh = nowMask & ~s_outfitAnnounced;
     if (!fresh) return;
+    // Fork: two or more of the free-from-the-start ones at once means an
+    // update just added them. They share one card (see outfitUnlockBatch()):
+    // the first is queued, carrying the rest, and the rest are marked seen.
+    uint32_t batch = 0;
+    for (uint8_t i = 1; i < OUTFITS_N; i++)
+        if ((fresh & (1u << i)) && OUTFITS[i].threshold == 0) batch |= (1u << i);
+    if (batch & (batch - 1)) {
+        uint8_t first = 0;
+        while (!(batch & (1u << first))) first++;
+        s_outfitBatchPending = batch;
+        fresh &= ~batch;
+        fresh |= (1u << first);
+        s_outfitAnnounced |= batch & ~(1u << first);
+        s_petPrefs.putUInt("outfitSeen", s_outfitAnnounced);
+    }
     for (uint8_t i = 1; i < OUTFITS_N; i++) {
         if (!(fresh & (1u << i))) continue;
         if (s_outfitQueueN >= (uint8_t)(sizeof(s_outfitQueue) / sizeof(s_outfitQueue[0]))) break;
@@ -2732,6 +2749,8 @@ void unlockWolfPelt() {
 bool consumeOutfitUnlock(uint8_t& outIdx) {
     if (s_outfitQueueN == 0) return false;
     outIdx = s_outfitQueue[0];
+    s_outfitBatchShown = (s_outfitBatchPending & (1u << outIdx)) ? s_outfitBatchPending : 0;
+    if (s_outfitBatchShown) s_outfitBatchPending = 0;
     for (uint8_t i = 1; i < s_outfitQueueN; i++) s_outfitQueue[i - 1] = s_outfitQueue[i];
     s_outfitQueueN--;
     // Marked seen at the moment it is handed out, not when the popup is
@@ -2741,6 +2760,13 @@ bool consumeOutfitUnlock(uint8_t& outIdx) {
     s_outfitAnnounced |= (1u << outIdx);
     s_petPrefs.putUInt("outfitSeen", s_outfitAnnounced);
     return true;
+}
+
+uint8_t outfitUnlockBatch(uint8_t* out, uint8_t cap) {
+    uint8_t n = 0;
+    for (uint8_t i = 1; i < OUTFITS_N && n < cap; i++)
+        if (s_outfitBatchShown & (1u << i)) out[n++] = i;
+    return n ? n : 1;
 }
 
 const char* outfitNameAt(uint8_t idx) {

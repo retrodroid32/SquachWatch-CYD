@@ -482,5 +482,7 @@ void channelKeyPreview(uint8_t row, char* out, size_t cap) {
 namespace Lora {
 bool begin() { return true; }
 void tick(uint32_t) {}
+bool present() { return true; }
+void statusLine(char* out, size_t cap) { snprintf(out, cap, "SX1262 (emulated) tcxo 1.8  BOTH  914.875 MHz"); }
 }
 #endif
