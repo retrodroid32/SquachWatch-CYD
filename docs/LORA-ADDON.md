@@ -71,14 +71,17 @@ start with the module attached, unplug SCK/MOSI, boot, and tell us.
 
 ## Checking it
 
-The quick check: the LORA rows show up under Settings > SYSTEM. For
-detail, the USB console (115200) at boot:
+The quick check: the LORA rows show up under Settings > SYSTEM, and
+Settings > DIAGNOSTICS has a LORA line: the chip and its oscillator when it
+is working, "no module (none wired on)" when nothing answered, or
+"SX126x found, setup failed (err N)" when the chip answered but would not
+start (RF_SW or the TCXO). For more, the USB console (115200) at boot:
 
     [lora] slot: BUSY fell after reset; version register "SX1261 V2D 2D02" -> an SX126x
     [lora] begin with TCXO 1.8 V: err 0, device errors 0x000
 
 "no module" means the version read failed: check SCK, MOSI, MISO, NSS and
-power. A version but an error on begin usually means RF_SW or the TCXO.
+power. "setup failed" usually means RF_SW or the TCXO.
 
 Region, presets, your node name and TX power are in the LORA page's
 SETTINGS. TX is off until you set a power.

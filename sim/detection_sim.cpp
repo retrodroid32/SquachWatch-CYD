@@ -134,6 +134,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     _log[_logHead] = d;
     _log[_logHead].prevRssi = d.rssi;                 // no trend on a first sight
     _log[_logHead].prevAt   = (uint8_t)(millis() >> 11);
+    _log[_logHead].firstAgoMin = 0;                   // a new row: its first sighting is this visit
     _log[_logHead].owed = MustHear::PAID;
     _log[_logHead].alongTold = 0;
     MustHear::owe(_log[_logHead], true);
@@ -156,7 +157,7 @@ void DetectionEngine::pushLog(const Detection& d) {
 // Radio-fed entry points: inert here, nothing calls them in the sim.
 // A Wi-Fi frame: nothing is classified here, but WATCH and HUNT hear it as on
 // the board, channel and all.
-void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool, bool) {
+void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool, bool, bool) {
     if (!mac) return;
     checkWatchWifi(mac, rssi);
     checkHuntWifi(mac, rssi, channel);

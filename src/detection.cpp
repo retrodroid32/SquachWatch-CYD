@@ -632,10 +632,15 @@ class BleScanCallbacks : public NimBLEScanCallbacks {
         // The matched row's own label, for the types that cover several
         // devices -- see where the vendor is written, below.
         const char* label = nullptr;
-        // Manufacturer data
-        if (adv->haveManufacturerData()) {
+        // Manufacturer data. Every block, not just the first (fork, from PR
+        // #227): a device can advertise one manufacturer block and put a
+        // second in its scan response, and NimBLE hands both over in one
+        // payload. The first block that names a kind wins; at most eight
+        // are looked at, read in place, nothing allocated on this task.
+        const uint8_t mfgN = AdFields::count(advPl.data(), advPl.size(), 0xFF);
+        for (uint8_t mfgI = 0; mfgI < mfgN && mfgI < 8 && det.type == DetectionType::UNKNOWN; mfgI++) {
             const uint8_t* mfg;
-            const size_t mfgLen = AdFields::find(advPl.data(), advPl.size(), 0xFF, 0, &mfg);
+            const size_t mfgLen = AdFields::find(advPl.data(), advPl.size(), 0xFF, mfgI, &mfg);
             if (mfgLen >= 2) {
                 uint16_t mfgId = (uint8_t)mfg[0] | ((uint8_t)mfg[1] << 8);
                 det.type = lookupMfgId(mfgId);
@@ -994,16 +999,18 @@ static void onWifiFrame(const uint8_t* frame, uint16_t sigLen, uint16_t avail, i
         // weak Flock prefix count (fork extra).
         g_engine->postWiFi(frame + 10, rssi, channel, nullptr, false, false, false,
                            isWifiWildcardProbe(frame, avail));
-    } else if (type == 0 && subtype == 5) {
-        // A probe response: addr1 is whoever asked. A sleeping camera can be
-        // silent through our look at the channel and still turn up here when
-        // an access point answers it. Second-hand, so no wildcard flag.
-        g_engine->postWiFi(frame + 4, rssi, channel);
     } else if (type == 2) {
         // Data frame: addr1 (DA) and addr2 (SA) both interesting
         g_engine->postWiFi(frame + 4,  rssi, channel);
         g_engine->postWiFi(frame + 10, rssi, channel);
-    } else if (type == 0 && subtype == 8) {
+    } else if (type == 0 && (subtype == 8 || subtype == 5)) {
+        // A probe response (5) is laid out as a beacon is, and it is how a
+        // karma attack answers: a phone asks for its home network by name
+        // and the Pineapple says yes, from its own address. Probe responses
+        // take the same SSID parse and go to the karma check and the
+        // signature tables, but not the AP table (see processWiFiQ) or the
+        // wardrive, Remote ID and pwnagotchi reads, which are about beacons.
+        const bool probeResp = subtype == 5;
         // Beacon: fixed params (timestamp+interval+capability) run
         // 12 bytes after the 24-byte header, then the information
         // elements. They end four bytes before the end of the frame (the
@@ -1037,7 +1044,7 @@ static void onWifiFrame(const uint8_t* frame, uint16_t sigLen, uint16_t avail, i
 #if defined(TWATCH_S3) || defined(CYD_GPS)
         // Wardriving: every access point, with its security read from the
         // RSN and WPA elements.
-        if (Wardrive::enabled() && ieLen) {
+        if (!probeResp && Wardrive::enabled() && ieLen) {
             const uint16_t cap = (uint16_t)(frame[34] | (frame[35] << 8));
             Wardrive::noteWifi(frame + 16, ssid, WifiAuth::parse(cap, ies, ieLen), channel, rssi);
         }
@@ -1050,7 +1057,13 @@ static void onWifiFrame(const uint8_t* frame, uint16_t sigLen, uint16_t avail, i
         // all of them) never touches the aircraft table or its lock; a drone
         // is then merged into its own record there.
         RemoteId::Info rid;
-        if (ieLen && RemoteId::mergeBeacon(ies, ieLen, rid, 0)) {
+        if (probeResp) {
+            // Whoever asked (addr1) as before -- a sleeping camera can turn up
+            // only here, when an access point answers it -- and now the one
+            // answering, with its SSID, for the karma check.
+            g_engine->postWiFi(frame + 4, rssi, channel);
+            g_engine->postWiFi(frame + 16, rssi, channel, ssid, enc, false, false, false, true);
+        } else if (ieLen && RemoteId::mergeBeacon(ies, ieLen, rid, 0)) {
             g_engine->mergeRemoteIdBeacon(frame + 10, ies, ieLen, &rid);
             g_engine->postWiFi(frame + 10, rssi, channel, rid.haveBasic ? rid.serial : "", false, false, true);
         } else if (pwnagotchiName(frame, (uint32_t)(avail < sigLen ? avail : sigLen), pwnName, sizeof(pwnName))) {
@@ -2002,7 +2015,9 @@ void DetectionEngine::loop() {
     decayChannelActivity();
     saveLifetime(millis());
     drainBlackBox(millis());
-    if (_sdQTail != _sdQHead) {
+    // Every row waiting, not one a pass (fork, upstream PR #216): a burst of
+    // new devices outran one a frame. The SD log batches the writes itself.
+    while (_sdQTail != _sdQHead) {
         _sd.logEvent(_sdQ[_sdQTail]);
         _sdQTail = (uint8_t)((_sdQTail + 1) % SD_Q_CAP);
     }
@@ -2183,7 +2198,7 @@ void DetectionEngine::outSeenClear(int type) {
 
 void IRAM_ATTR DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel,
                                          const char* ssid, bool encrypted,
-                                         bool pwnagotchi, bool drone, bool wildcardProbe) {
+                                         bool pwnagotchi, bool drone, bool wildcardProbe, bool probeResp) {
     if (!mac) return;
     // Group-addressed (broadcast/multicast) destinations can never be a
     // real device: bit 0 of byte 0 is the I/G bit, and every OUI in
@@ -2229,6 +2244,7 @@ void IRAM_ATTR DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_
     e.pwnagotchi = pwnagotchi;
     e.drone      = drone;
     e.wildcardProbe = wildcardProbe;
+    e.probeResp  = probeResp;
     _wifiQHead = next;
 }
 
@@ -2330,7 +2346,7 @@ void DetectionEngine::processDeauthQ() {
                 row.channel   = e.channel;
                 row.hits      = burst;
                 row.lastSeen  = now;
-                row.firstSeen = now;
+                detectionRevisit(row, now);   // the first sighting stays (PR #230)
                 row.restored  = 0;
                 // One qualifying burst is one sighting, whatever its frame count.
                 noteRepeat(row, !row.active);
@@ -2344,6 +2360,7 @@ void DetectionEngine::processDeauthQ() {
                 _latest = &row;
                 _latestNew = false;      // the row the first flood made
                 _latestSeq = _latestSeq + 1;
+                queueSd(row);
                 queueBlackBox(row, true);
                 return;
             }
@@ -2423,13 +2440,14 @@ void DetectionEngine::postBle(Detection d) {
             if (reactivating) {
                 _log[slot].hits++;
                 _log[slot].active = true;
+                detectionRevisit(_log[slot], millis());   // fresh visit for the alert; first sighting kept
                 _log[slot].restored = 0;
-                _log[slot].firstSeen = millis();   // fresh sighting for alert purposes
                 _typeCounts[(uint8_t)d.type]++;
                 MustHear::owe(_log[slot], false);
                 _latest = &_log[slot];
                 _latestNew = false;                // ...but a device we had already
                 _latestSeq = _latestSeq + 1;
+                queueSd(_log[slot]);
                 queueBlackBox(_log[slot], true);
             }
             return;
@@ -2523,11 +2541,12 @@ void DetectionEngine::postLora(Detection d) {
         }
         if (gone) {
             row.hits++;
+            detectionRevisit(row, d.firstSeen);   // a fresh visit, for the alert; the caller's stamp
             row.restored  = 0;
-            row.firstSeen = d.firstSeen;       // a fresh sighting, for the alert; the caller's stamp
             _latest = &row;
             _latestNew = false;
             _latestSeq = _latestSeq + 1;
+            queueSd(row);
             queueBlackBox(row, true);
         }
         return;
@@ -2959,6 +2978,51 @@ int8_t DetectionEngine::mineByBssid(const uint8_t* mac) const {
     return -1;
 }
 
+#if !defined(SQW_FLASH_TIGHT)
+// See the karma table's comment in detection.h.
+bool DetectionEngine::noteKarma(const uint8_t* bssid, const char* ssid) {
+    const uint32_t now = millis() | 1u;   // 0 marks an empty slot
+    uint32_t h = 2166136261u;
+    for (const char* p = ssid; *p; p++) { h ^= (uint8_t)*p; h *= 16777619u; }
+    KarmaEntry* k = nullptr;
+    KarmaEntry* victim = nullptr;
+    for (uint8_t i = 0; i < KARMA_CAP; i++) {
+        KarmaEntry& e = _karma[i];
+        if (e.since && memcmp(e.bssid, bssid, 6) == 0) { k = &e; break; }
+        // An empty slot first; then the oldest one-name address; then the
+        // oldest of anything.
+        if (!e.since) { if (!victim || victim->since) victim = &e; continue; }
+        if (!victim) { victim = &e; continue; }
+        if (!victim->since) continue;
+        const bool vOne = victim->n <= 1, eOne = e.n <= 1;
+        if (eOne != vOne) { if (eOne) victim = &e; continue; }
+        if (now - e.seen > now - victim->seen) victim = &e;
+    }
+    if (!k) {
+        k = victim;
+        memset(k, 0, sizeof(*k));
+        memcpy(k->bssid, bssid, 6);
+        k->since = now;
+    } else if (now - k->seen > KARMA_WINDOW_MS || (!k->flagged && now - k->since > KARMA_WINDOW_MS)) {
+        // Quiet for a whole window, or a window gone by without tripping:
+        // count again from this name.
+        k->n = 0;
+        k->flagged = false;
+        k->since = now;
+    }
+    k->seen = now;
+    if (k->flagged) return true;
+    for (uint8_t i = 0; i < k->n; i++) if (k->names[i] == h) return false;
+    k->names[k->n++] = h;
+    if (k->n < KARMA_NAMES) return false;
+    k->flagged = true;
+    Serial.printf("[karma] %02x:%02x:%02x:%02x:%02x:%02x went by %u network names in %lu s, the last \"%s\"\n",
+                  bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5], (unsigned)KARMA_NAMES,
+                  (unsigned long)((now - k->since) / 1000), ssid);
+    return true;
+}
+#endif
+
 void DetectionEngine::processWiFiQ() {
     while (_wifiQTail != _wifiQHead) {
         LogLock lock;   // per frame, so the host task is never kept waiting long
@@ -3013,6 +3077,7 @@ void DetectionEngine::processWiFiQ() {
         // network somebody might be impersonating.
         bool evilTwin = false;
         EvidenceKind evidence = EvidenceKind::UNKNOWN;
+        bool karma = false;
         // MY ALERTS: the owner's own patterns. After the evil-twin check, so
         // the AP tracker still hears every named network, and ahead of the
         // signature tables: somebody who typed "veh*" wants to hear about
@@ -3027,7 +3092,17 @@ void DetectionEngine::processWiFiQ() {
             t = DetectionType::DRONE;
             conf = confidenceFor(t);
             evidence = EvidenceKind::WIFI_REMOTEID;
-        } else if ((evilTwin = (e.ssid[0] && noteApBeacon(e.mac, e.ssid, e.encrypted)))) {
+#if !defined(SQW_FLASH_TIGHT)
+        } else if ((karma = (e.ssid[0] && noteKarma(e.mac, e.ssid)))) {
+            // Ahead of the evil-twin check: a karma box is also an evil twin
+            // of every name it answers to, and filed under that it would be
+            // one row per network it copied rather than one row for the box.
+            // MEDIUM: the behaviour is the tool's, but it is behaviour, not
+            // a signature.
+            t = DetectionType::HACKER;
+            conf = Confidence::MED_CONF;
+#endif
+        } else if ((evilTwin = (e.ssid[0] && !e.probeResp && noteApBeacon(e.mac, e.ssid, e.encrypted)))) {
             t = DetectionType::EVILTWIN;
             evidence = EvidenceKind::WIFI_EVILTWIN;
         } else if (e.ssid[0] && (mine = MyAlerts::match(e.ssid)) >= 0) {
@@ -3108,13 +3183,14 @@ void DetectionEngine::processWiFiQ() {
                 Trail::noteSighting(_log[slot], e.rssi, millis());
                 if (reactivating) {
                     _log[slot].active = true;
+                    detectionRevisit(_log[slot], millis());   // first sighting kept
                     _log[slot].restored = 0;
-                    _log[slot].firstSeen = millis();
                     _typeCounts[(uint8_t)t]++;
                     MustHear::owe(_log[slot], false);
                     _latest = &_log[slot];
                     _latestNew = false;            // came back; not new to the log
                     _latestSeq = _latestSeq + 1;
+                    queueSd(_log[slot]);
                     queueBlackBox(_log[slot], true);
                 }
                 merged = true;
@@ -3136,6 +3212,11 @@ void DetectionEngine::processWiFiQ() {
         // impersonated, so the SSID goes in as the name.
         if (t == DetectionType::EVILTWIN) {
             d.vendor = "EvilTwin";
+            strncpy(d.name, e.ssid, sizeof(d.name) - 1);
+        } else if (karma) {
+            // The name it was answering to when it tripped: the network it is
+            // pretending to be.
+            d.vendor = "Karma";
             strncpy(d.name, e.ssid, sizeof(d.name) - 1);
         } else if (e.pwnagotchi) {
             d.vendor = "Pwnagotchi";
@@ -3218,6 +3299,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     }
     _log[_logHead] = d;
     _log[_logHead].repeats = 1;
+    _log[_logHead].firstAgoMin = 0;
     _log[_logHead].owed = MustHear::PAID;
     _log[_logHead].alongTold = 0;
     MustHear::owe(_log[_logHead], true);
@@ -3261,13 +3343,27 @@ void DetectionEngine::pushLog(const Detection& d) {
     _lifetimeDirty = true;
     Bingo::note(d.type);
     Dex::note(d.type, d.rssi);
-    const uint8_t next = (uint8_t)((_sdQHead + 1) % SD_Q_CAP);
-    if (next != _sdQTail) { _sdQ[_sdQHead] = d; _sdQHead = next; }
-    else _sd.noteDropped();
+    queueSd(d);
     queueBlackBox(d, false);
 }
 
 static portMUX_TYPE s_bbMux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_sdQMux = portMUX_INITIALIZER_UNLOCKED;
+
+// A row for the SD log (fork, upstream PR #216): every first sight, and every
+// return of a device the log already held (the black box's "again"), so a
+// day's file has everything the screen showed that day. Filled from the
+// Bluetooth host task and loop() both, so under a lock; drained by loop().
+void DetectionEngine::queueSd(const Detection& d) {
+    if (!_sd.ready()) return;
+    bool full;
+    portENTER_CRITICAL(&s_sdQMux);
+    const uint8_t next = (uint8_t)((_sdQHead + 1) % SD_Q_CAP);
+    full = next == _sdQTail;
+    if (!full) { _sdQ[_sdQHead] = d; _sdQHead = next; }
+    portEXIT_CRITICAL(&s_sdQMux);
+    if (full) _sd.noteDropped();
+}
 
 
 void DetectionEngine::queueBlackBox(const Detection& d, bool again) {
@@ -3350,7 +3446,7 @@ void logDump() {
         if (!d) break;
         char when[16];
         if (d->restored) Clock::formatEpochStamp(d->firstSeen, when, sizeof when);
-        else             Clock::formatStamp(d->firstSeen, when, sizeof when);
+        else             Clock::formatStamp(firstSightingMs(*d), when, sizeof when);
         Serial.printf("%u,%s,%02x:%02x:%02x:%02x:%02x:%02x,%d,%u,%s,%s\n",
                       (unsigned)i, detectionTypeName(d->type),
                       d->mac[0], d->mac[1], d->mac[2], d->mac[3], d->mac[4], d->mac[5],
