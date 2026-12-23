@@ -1,6 +1,7 @@
 // SquachWatch-CYD -- SIGNAL MODE. See ui_signal.h.
 // Not in the old two-slot stepping-stone build (extra_script.py).
 #if !defined(SQW_STEPPING_STONE)
+#include "fork_backgrounds.h"   // fork: SPECTRUM, SERVER ROOM, ARCADE, PIPES
 #include <string>
 #include "ui_signal.h"
 #include "kittens_back.h"   // movie night: Kittens from behind
@@ -1107,7 +1108,7 @@ void drawBg(TFT_eSPI& t, Settings::Background bg, const DetectionEngine& eng, ui
         case Settings::Background::SNOWFALL:  Theme::drawSnowfall(t, now, y0, y1); break;
         case Settings::Background::SPECTRUM:  Theme::drawGibson(t, now, y0, y1, eng); break;
         case Settings::Background::SYNTHWAVE: Theme::drawSynthwave(t, now, y0, y1); break;
-        default:                              Theme::drawDigitalRain(t, now, y0, y1, true); break;
+        default:                              if (!Theme::drawForkBackground(t, bg, now, y0, y1)) Theme::drawDigitalRain(t, now, y0, y1, true); break;
     }
 }
 // A picture inside a box, cut off at the box's edges, the way a broadcast

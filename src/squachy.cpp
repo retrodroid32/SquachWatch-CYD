@@ -1470,6 +1470,11 @@ static const char* const BG_LINES[][3] = {
     // is how the last set of stale lines got in.
     /* BLACK     */ { "Nothing on the walls today.", "Just us and the dark. Suits me.", "Minimalist phase. It happens." },
     /* ALLEY     */ { "Rainy alley. The cat was here first.", "That cat has seen things. Respect.", "If it fits, it sits. Same, honestly." },
+    // Fork: the four S3 backgrounds (fork_backgrounds.h).
+    /* WATERFALL */ { "That's the 2.4 gig band, live.", "Bright stripe? Somebody's busy.", "Channels 1, 6, 11. The usual crowd." },
+    /* SERVERS   */ { "Server room. Loud in here.", "One red light. Not my problem.", "Somebody should dust these racks." },
+    /* ARCADE    */ { "Arcade's open. Got quarters?", "High score's mine. Probably.", "Nobody beats the attract mode." },
+    /* PIPES     */ { "Pipes. The screensaver of champions.", "It never crosses itself. Respect.", "Plumbing, but make it art." },
 };
 static_assert(sizeof(BG_LINES) / sizeof(BG_LINES[0]) == Settings::BACKGROUND_COUNT,
               "BG_LINES must have exactly one row per Settings::Background value -- "

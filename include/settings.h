@@ -5,6 +5,14 @@
 // that need the TFT/backlight objects (tft.invertDisplay, ledcWrite)
 // stay in main.cpp, which reads these getters after a change.
 #pragma once
+
+// Fork: SPECTRUM, SERVER ROOM, ARCADE and PIPES are drawn on the S3 boards
+// (and in the emulator) only -- see fork_backgrounds.h.
+#if defined(SQW_S3) || !defined(ARDUINO_ARCH_ESP32)
+#define SQW_BG_PLUS 1
+#else
+#define SQW_BG_PLUS 0
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include "signatures.h"   // Confidence
@@ -35,9 +43,12 @@ namespace Settings {
         // SD card every frame (include/alley_bg.h). In the ring only while a
         // good pack is on the card; saved like any other, so a card that is
         // out for a while comes back to it.
-        ALLEY = 12
+        ALLEY = 12,
+        // Fork, the S3 boards only (fork_backgrounds.h). WATERFALL is the one
+        // shown as SPECTRUM: that name's enum value (8) is THE GIBSON's.
+        WATERFALL = 13, SERVERS = 14, ARCADE = 15, PIPES = 16
     };
-    static const uint8_t BACKGROUND_COUNT = 13;
+    static const uint8_t BACKGROUND_COUNT = 17;
 
     // Whether a background can be reached from the BACKGROUND row right
     // now. Everything except BLACK and ALLEY always can.

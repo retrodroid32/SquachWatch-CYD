@@ -1,4 +1,5 @@
 // SquachWatch-CYD — theme implementation
+#include "fork_backgrounds.h"   // fork: SPECTRUM, SERVER ROOM, ARCADE, PIPES
 #include "theme.h"
 #include "draw_band.h"
 #include "info_card.h"
@@ -5117,6 +5118,7 @@ void drawAlley(TFT_eSPI& t, uint32_t now, int yStart, int yEnd, bool advance) {
 void drawActiveBackground(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
                           const DetectionEngine& eng, bool advance) {
     if (stillBackdrop(t)) return;
+    setForkBackgroundEngine(&eng);
     const uint32_t bgT0 = micros();
     // The frame's worth of motion for every per-call stepper -- see s_animK.
     // Zero on a non-advancing call (cyd35's second band), which is also
@@ -5156,7 +5158,7 @@ void drawActiveBackground(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         // background started repainting the whole band. Drawing nothing
         // here would smear rather than go black.
         case Settings::Background::BLACK:      t.fillRect(0, yStart, t.width(), yEnd - yStart, BG); break;
-        default:                               drawDigitalRain(t, now, yStart, yEnd, advance); break;
+        default:                               if (!Theme::drawForkBackground(t, Settings::background(), now, yStart, yEnd)) drawDigitalRain(t, now, yStart, yEnd, advance); break;
     }
     const uint32_t bgDt = micros() - bgT0;
     s_bgUsAvg = s_bgUsAvg ? s_bgUsAvg + ((int32_t)bgDt - (int32_t)s_bgUsAvg) / 8 : bgDt;

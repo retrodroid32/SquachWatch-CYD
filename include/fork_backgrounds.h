@@ -1,0 +1,22 @@
+// SquachWatch-CYD (fork) -- SPECTRUM, SERVER ROOM, ARCADE and PIPES.
+//
+// On the S3 boards (and the emulator) only: the classic CYDs' two-slot builds
+// have no flash for them, so there they are never in the background ring
+// (Settings::backgroundSelectable()) and drawForkBackground() draws nothing.
+#pragma once
+#include <TFT_eSPI.h>
+#include "settings.h"
+
+// SQW_BG_PLUS is set in settings.h, next to the enum.
+
+class DetectionEngine;
+
+namespace Theme {
+// The engine SPECTRUM reads its channel activity from. drawActiveBackground()
+// hands it over every frame; the screens that draw a background without one
+// get the last one it gave.
+void setForkBackgroundEngine(const DetectionEngine* eng);
+// Draws one of the four into rows [yStart, yEnd). False for any other
+// background (or in a build without them), so the caller draws its own.
+bool drawForkBackground(TFT_eSPI& t, Settings::Background b, uint32_t now, int yStart, int yEnd);
+}
