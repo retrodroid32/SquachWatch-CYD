@@ -4,6 +4,7 @@
 // and the DetectionEngine.
 
 #include <Arduino.h>
+#include "serial_drain.h"
 #include "serial_flush.h"
 #include <SPI.h>
 #if defined(ESP32)
@@ -93,7 +94,7 @@ static bool senseNeedsNoBle() { return !psramFound(); }
 static bool s_senseNoBleBoot = false;   // this boot skipped Bluetooth for it
 [[noreturn]] static void senseRestart(const char* why) {
     Serial.printf("[sense] restarting %s\n", why);
-    Serial.flush();
+    serialDrain();
     delay(200);
     ESP.restart();
     for (;;) {}
@@ -203,6 +204,16 @@ static void cydGpsTick(uint32_t now);
 #include "ui_cryptid_guide.h"
 #include "regulars.h"
 #include "places.h"
+#include "sdr_radio.h"
+#if SQW_SPECTRUM
+#include "spectrum_engine.h"
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#include <esp_bt.h>
+#endif
+#include "spectrum_model.h"
+#include "spectrum_sigs.h"
+#include "ui_spectrum.h"
+#endif
 #include "notices.h"
 #include "theme.h"            // the crash card on the splash
 #include "clock.h"
@@ -295,6 +306,36 @@ static void takeHealCount() {
     g_healWord = 0;
     s_healCount = ((esp_reset_reason() == ESP_RST_DEEPSLEEP || esp_reset_reason() == ESP_RST_SW) && (v & 0xFFFF0000u) == HEAL_MAGIC) ? (uint8_t)(v & 0xFF) : 0;
 }
+#endif
+#if SQW_SPECTRUM
+// SPECTRUM is a boot of its own: the capture needs 64 KB at one fixed address
+// and the radio to itself, which a running board has neither of. The row
+// restarts into it, BACK restarts out. Same RTC-memory shape as the flags
+// above, and used once, so a crash in there comes back as SquachWatch.
+static const uint32_t SPECBOOT_MAGIC = 0x5BEC7201u;
+RTC_NOINIT_ATTR static uint32_t g_specBoot;
+static bool s_specBoot = false;
+static void takeSpecBoot() {
+    const uint32_t v = g_specBoot;
+    g_specBoot = 0;
+    if (esp_reset_reason() != ESP_RST_SW || v != SPECBOOT_MAGIC) return;
+    s_specBoot = SdrRadio::claimBank();
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    // Bluetooth never runs in this boot: its reserved 60 KB joins the heap.
+    if (s_specBoot) esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
+#endif
+}
+[[noreturn]] static void spectrumRestart(bool into) {
+    g_specBoot = into ? SPECBOOT_MAGIC : 0;
+    Serial.printf("[spectrum] restarting %s\n", into ? "into it" : "back to SquachWatch");
+    serialDrain();
+    delay(150);
+    esp_restart();
+    for (;;) {}
+}
+#endif
+#if SQW_SPECTRUM
+void consoleSpectrum() { spectrumRestart(true); }
 #endif
 static WipeBoot takeWipeBoot() {
     const uint32_t v = g_wipeBoot;
@@ -524,6 +565,7 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include <XPowersLib.h>
 #endif
 #include "touch_cal.h"
+#include "serious.h"
 #include "settings.h"
 #include "board_audio.h"
 #include "signatures.h"
@@ -2719,6 +2761,9 @@ static TouchPoint stickPoll() {
 #if defined(CARDPUTER_ADV)
             StickPt at = { 0, 0, 0 };
             int kx, ky;
+#if SQUACH_MESH
+            if (s_cardHot == 'r') { s_cardHot = 0; uiSignalMailKey(now); s_stickStop = 0; s_stickPtsAt = 0; lastTouch = now; Serial.println("[keys] newsroom: mail"); return tp; }   // answer the squad
+#endif
             if (s_cardHot && uiSignalKeyAt(s_cardHot, kx, ky)) {
                 Serial.printf("[keys] newsroom: %c at %d,%d\n", s_cardHot, kx, ky);
                 s_cardHot = 0;
@@ -3990,10 +4035,10 @@ static bool alertMayInterruptCore(const Detection& d) {
         CrowBuzzer::chirp(BUZZ_CHIRP_MS);
 #endif
 #if SQW_SPEAKER
-    // The speaker's version of the same chirp, under the same four rules.
-    // The SOUND row, night and the dimmed screen are checked in play().
+    // The speaker's version of the same chirp, under the same four rules, and
+    // HOW OFTEN's: a drive past a hundred trackers is not a hundred sounds.
     if (isNew)
-        Sound::play(Sound::Id::NEW_DEVICE);
+        Sound::newDevice((uint8_t)d.type, MustHear::is(d));
 #endif
 #if SQUACH_MESH
     // And the squad, for the serious kinds: the same gate, so what this board
@@ -4587,6 +4632,7 @@ static bool s_backToDesk = false;
 static bool s_backToSignal = false;   // a card opened from SIGNAL MODE goes back to the show
 static bool s_settingsFromSignal = false;   // Settings opened from the show's remote (MENU): BACK is the show
 static bool s_logFromSignal = false;  // the LOG opened from the show's IN RANGE: its BACK is the show
+static bool s_mailFromSignal = false; // typing a message, or answering an invite, from the show: the same
 static void enterSignal();
 volatile bool g_consoleSignal = false;   // SIGNAL on the console: into the show, as MODE would
 static void enterDesk();
@@ -4689,6 +4735,7 @@ static void enterClear() {
     s_logClearArmedAt = 0;          // a CLR armed on LOG does not outlive it
     if (s_logFromSignal) { s_logFromSignal = false; s_backToSignal = true; }   // out of the LOG the show opened: back to the show
     if (s_settingsFromSignal) { s_settingsFromSignal = false; s_backToSignal = true; }   // out of Settings the remote opened: the same
+    if (s_mailFromSignal) { s_mailFromSignal = false; s_backToSignal = true; }   // sent, or put away: the same
     if (!s_backToSignal) Settings::signalActive(false);   // the main screen is the screen now, unless a card is on its way back to the show
     Theme::setLogClearArmed(false);
 #if SENSE_ARENA
@@ -4758,6 +4805,7 @@ static void enterPetUnlock() {
 // on the FIRE background, and CLEAR is the one screen both of those
 // paths land back on. Returns true if the screen changed.
 static bool maybeEnterOutfitUnlock() {
+    if (Settings::serious()) return false;      // earned all the same; the card waits
     uint8_t idx;
     if (Squachy::consumeOutfitUnlock(idx)) { enterOutfitUnlock(idx); return true; }
     // The pet after the outfits, not before: catching the lil guy can only
@@ -5200,6 +5248,7 @@ static void enterSettings() {
 
 static void enterDesk() {
     s_settingsFromSignal = false;    // a trip out of the show's Settings that ended here
+    s_mailFromSignal = false;
     Settings::signalActive(false);   // the desk is the screen now, not the show
 #if defined(STICKS3)
     // FOB MODE takes desk mode's place on the StickS3: the main screen with
@@ -5231,8 +5280,10 @@ static void showToTerminal() {
 // SIGNAL MODE: the broadcast as a home screen (ui_signal.h). The second stop
 // on MODE, after the main screen and before TERMINAL MODE.
 static void enterSignal() {
+    if (Settings::serious()) { Settings::signalActive(false); enterClear(); return; }   // no show in SERIOUS MODE
     s_backToSignal = false;
     s_logFromSignal = false;
+    s_mailFromSignal = false;
 #if defined(SQW_STEPPING_STONE)
     // The old two-slot build has no show (extra_script.py): MODE goes
     // straight back to the main screen, and a remembered show is forgotten.
@@ -7552,7 +7603,7 @@ static void tab5RadioProgress(uint32_t done, uint32_t total) {
                     nullptr, nullptr, (int)(done * 100 / total));
 }
 
-static void tab5RadioUpdatePrompt(bool forSensing = false) {
+static void tab5RadioUpdatePrompt(const char* wants = nullptr) {   // the screen that needs it, or nullptr at boot
     if (!Tab5Radio::needsUpdate()) return;
     if (Tab5Radio::updateTries() >= 2) {
         Serial.println("[c6] radio update tried twice without a hello; not offering again (" TAB5_DOCS ")");
@@ -7561,14 +7612,16 @@ static void tab5RadioUpdatePrompt(bool forSensing = false) {
         tab5RadioWaitTap();
         return;
     }
-    if (forSensing)
-        tab5RadioScreen("RADIO UPDATE", "HUMAN SENSING needs newer firmware on", "this " TAB5_NAME "'s radio. One update, about a",
+    char needs[48];
+    if (wants) snprintf(needs, sizeof needs, "%s needs newer firmware on", wants);
+    if (wants)
+        tab5RadioScreen("RADIO UPDATE", needs, "this " TAB5_NAME "'s radio. One update, about a",
                         "minute, then the " TAB5_NAME " restarts.", "LATER", "UPDATE", -1);
     else
         tab5RadioScreen("RADIO UPDATE", "This " TAB5_NAME "'s radio still runs its", "factory firmware. One update, about a",
                         "minute, and it hears WiFi and Bluetooth.", "LATER", "UPDATE", -1);
     if (tab5RadioWaitTap() != 1) {
-        Serial.println(forSensing ? "[c6] sensing radio update: LATER" : "[c6] radio update: LATER; booting with the radio off");
+        Serial.println(wants ? "[c6] radio update for a screen: LATER" : "[c6] radio update: LATER; booting with the radio off");
         return;
     }
     char why[64] = "";
@@ -7581,6 +7634,130 @@ static void tab5RadioUpdatePrompt(bool forSensing = false) {
     }
     tab5RadioScreen("RADIO UPDATE", "It did not work:", why, "Nothing changed. Try again next boot.", nullptr, "OK", -1);
     tab5RadioWaitTap();
+}
+#endif
+
+#if SQW_SPECTRUM
+// SPECTRUM's picture, a strip of rows at a time, straight to the glass.
+#if defined(FREENOVE_S3_35)
+static uint16_t* s_specDma = nullptr;
+static void spectrumStrip(int y, int w, int n, uint16_t* px) {
+    const size_t all = (size_t)w * n;
+    if (!s_specDma || all > 480 * 22) return;
+    // The panel is always addressed upright: turned here, as FramePush does.
+    const uint8_t rot = tft.getRotation() & 3;
+    int32_t x0, y0, pw, ph;
+    QspiTFT::toPanel(rot, 0, y, w, n, x0, y0, pw, ph);
+    St77922::wait();
+    uint16_t* d = s_specDma;
+    if (rot == 0)      memcpy(d, px, all * 2);
+    else if (rot == 2) for (size_t i = 0; i < all; i++) d[i] = px[all - 1 - i];
+    else for (int r = 0; r < w; r++) {
+        const uint16_t* s = rot == 1 ? px + (size_t)(n - 1) * w + r : px + (w - 1 - r);
+        const int step = rot == 1 ? -w : w;
+        for (int c = 0; c < n; c++, s += step) *d++ = *s;
+    }
+    St77922::setWindow(x0, y0, x0 + pw - 1, y0 + ph - 1);
+    St77922::queuePixels(s_specDma, all, true);
+}
+#elif defined(TAB5)
+static void spectrumStrip(int y, int w, int n, uint16_t* px) { Tab5Blit::strip565(y, w, n, px); }
+#else
+static void spectrumStrip(int y, int w, int n, uint16_t* px) {
+    const bool sw = tft.getSwapBytes();
+    tft.setSwapBytes(false);                 // they come in wire order
+    tft.startWrite();
+    tft.setAddrWindow(0, y, w, n);
+    tft.pushPixels(px, (uint32_t)w * n);
+    tft.endWrite();
+    tft.setSwapBytes(sw);
+}
+#endif
+// The same strips down the console: SHOT, for a screen with no frame to read.
+static void spectrumShot(int y, int w, int n, uint16_t* px) {
+    static const char HX[] = "0123456789abcdef";
+    char b[65];
+    for (int j = 0; j < n; j++) {
+        Serial.printf("#R%d:", y + j);
+        for (int x = 0; x < w;) {
+            int k = 0;
+            for (; k < 64 && x < w; x++) { const uint16_t v = px[j * w + x]; b[k++] = HX[v >> 4 & 15]; b[k++] = HX[v & 15]; b[k++] = HX[v >> 12]; b[k++] = HX[v >> 8 & 15]; }
+            Serial.write((const uint8_t*)b, k);
+        }
+        Serial.println();
+    }
+}
+
+// The whole of a SPECTRUM boot: listen, draw, until BACK.
+[[noreturn]] static void spectrumRun() {
+    const int w = tft.width(), h = tft.height();
+    SpectrumModel::reset();
+    SpectrumSigs::reset();
+#if defined(FREENOVE_S3_35)
+    s_specDma = (uint16_t*)heap_caps_malloc(480 * 22 * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!s_specDma) Serial.println("[spectrum] no memory for the panel's buffer");
+#endif
+#if defined(TAB5)
+    // The C6 takes a few seconds to come up, and the link with it.
+    tab5RadioScreen("SPECTRUM", "Tuning in...", "", "", nullptr, nullptr, -1);
+#endif
+    if (!uiSpectrumInit(&tft, w, h)) Serial.println("[spectrum] no memory for the picture");
+    const bool up = SpectrumEngine::begin();
+    Serial.printf("[spectrum] %s; heap %u/%u\n", up ? "listening" : SdrRadio::lastError(),
+                  (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+    if (!up) spectrumRestart(false);
+    // Read twice a pass, or a quick tap falls between two of them; and a
+    // finger is only gone after two empty looks, which a resistive panel's
+    // dropouts in the middle of a drag are not.
+    int tx = 0, ty = 0, gone = 2;
+    auto hands = [&]() {
+        const TouchPoint tp = pollTouch();
+        if (tp.valid) { tx = tp.x; ty = tp.y; gone = 0; } else if (gone < 2) gone++;
+        if (uiSpectrumTouch(gone < 2, tx, ty, millis())) spectrumRestart(false);
+    };
+    uint32_t shown = 0, said = millis();
+    for (;;) {
+        SpectrumEngine::sweep();
+        SpectrumSigs::endSweep(millis());
+        uiSpectrumPushRow(millis());
+        hands();
+        const uint32_t t0 = micros();
+        uiSpectrumDraw(spectrumStrip, millis());
+        const uint32_t t1 = micros();
+        shown++;
+        hands();
+        if (millis() - said >= 5000) {
+            char a[40], b[48];
+            SpectrumModel::headline(a, sizeof a, b, sizeof b);
+            Serial.printf("[spectrum] %.1f fps sweep %u us tune %u draw %u floor %.1f lost %u heap %u/%u | %s | %s |",
+                          shown * 1000.0f / (millis() - said), (unsigned)SpectrumEngine::sweepUs, (unsigned)SpectrumEngine::tuneUs,
+                          (unsigned)(t1 - t0), SpectrumEngine::floorDb, (unsigned)SpectrumEngine::lost,
+                          (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), a, b);
+            for (int i = 0; i < SpectrumSigs::count(); i++) {
+                const auto& q = SpectrumSigs::at(i);
+                SpectrumSigs::name(q, b, sizeof b);
+                Serial.printf(" %s %u%%", b, q.sure);
+            }
+            Serial.println();
+            said = millis(); shown = 0;
+        }
+        while (Serial.available()) {
+            const int k = Serial.read();
+            if (k == 'B') spectrumRestart(false);      // BACK, from the console
+            if (k == 'S') {
+#if defined(SQW_S3) || defined(TAB5)
+                Serial.setTxTimeoutMs(250);            // see consoleFrameShot()
+#endif
+                Serial.printf("#SHOT %d %d rgb565\n", w, h);
+                uiSpectrumDraw(spectrumShot, millis());
+                Serial.println("#SHOT END");
+#if defined(SQW_S3) || defined(TAB5)
+                Serial.setTxTimeoutMs(0);
+#endif
+            } else uiSpectrumKey((char)k);
+        }
+        delay(1);
+    }
 }
 #endif
 
@@ -7599,6 +7776,9 @@ void setup() {
     // Before anything else can allocate: the breadcrumb has to be read out
     // while it is still the previous life's, not this one's.
     crashReportInit();
+#if SQW_SPECTRUM
+    takeSpecBoot();   // the capture bank, before anything else can land on it
+#endif
     Serial.begin(SERIAL_BAUD);
 #if SQW_BOOT_POWEROFF
     // POWER OFF left BOOT's pad on the RTC side for its wake, and a pad on
@@ -7937,6 +8117,11 @@ void setup() {
     // Tells, never installs. Skipped with no saved network, with the board
     // locked, or with UPDATE CHECK off.
     bool bootCheckRan = false;
+#if SQW_SPECTRUM
+    if (s_specBoot) {
+        // No update check: this boot has no memory and no time for one.
+    } else
+#endif
     if (takeBootCheckSkip()) {
         Serial.println("[ota] boot check skipped: the frame buffer failed after the last one");
 #if defined(SQW_BENCH_BOOTCHECK)
@@ -8100,7 +8285,16 @@ void setup() {
     // stays external on the C5 until something else makes room.
     heap_caps_malloc_extmem_enable(1u << 20);
 #endif
-    const bool frameOk = frame.createSprite(tft.width(), tft.height());
+#if SQW_SPECTRUM
+#if defined(TAB5)
+    const bool frameWanted = true;          // room for it, and "Tuning in..." is drawn in it
+#else
+    const bool frameWanted = !s_specBoot;   // drawn straight on the glass: see spectrumRun()
+#endif
+#else
+    const bool frameWanted = true;
+#endif
+    const bool frameOk = !frameWanted || frame.createSprite(tft.width(), tft.height());
 #if SQW_FRAME_FORCE_INTERNAL
     heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
 #endif
@@ -8152,6 +8346,9 @@ void setup() {
     // Builds a 512-byte lookup table and nothing else; it touches no bus
     // and can go anywhere after the display is up.
     FramePush::begin();
+#if SQW_LOOK_TABLE && !SQW_FRAME_PUSH
+    FramePush::relook();      // the panel came up before the settings did
+#endif
 
 #if defined(CYD35R)
     // The standalone XPT2046_Touchscreen library (own SPIClass, own
@@ -8209,6 +8406,7 @@ void setup() {
 #else
     Serial.println(usingCapTouch ? "Tab5 -- ST7123 touch through M5GFX."
                                  : "Tab5 -- no touch controller; no touch.");
+    Sound::begin();                       // the ES8388, on the bus the panel brought up
 #endif
     // Spelled out, because a brownout here looked like a lock-up on the
     // console until the reset reason was read (2026-10-19).
@@ -8370,6 +8568,9 @@ void setup() {
     gaugeBegin();
     { char b[20]; boardBatteryLine(b, sizeof b); Serial.printf("[batt] %s\n", b); }
     uiClearSetBatterySource(boardBatteryState);
+#endif
+#if SQW_SPECTRUM
+    if (s_specBoot) { initTouchFit(); spectrumRun(); }
 #endif
     // Recovery escape hatch: hold touch ANYWHERE for ~1s right here to
     // wipe a saved calibration back to defaults. A bad calibration can
@@ -9618,12 +9819,12 @@ static void cydGpsLogLine(uint32_t now, const char* note) {
 }
 // WARDRIVE SOUND: two rising beeps when a fix arrives, a falling slide when
 // it has been gone ten seconds, and a soft tick, at most every 1.5 s, while
-// new rows are being written. Its own switch, so not the SOUND row's.
+// new rows are being written. Its own switch, but SOUND on OFF means off.
 static void cydWardriveSoundTick(uint32_t now) {
     static bool     had = false;
     static uint32_t lostAt = 0, tickAt = 0, rowsWas = 0;
     const uint32_t rows = Wardrive::written();
-    if (!Wardrive::enabled() || !Wardrive::soundOn()) { had = false; lostAt = 0; rowsWas = rows; return; }
+    if (!Wardrive::enabled() || !Wardrive::soundOn() || !Settings::soundMode()) { had = false; lostAt = 0; rowsWas = rows; return; }
     const bool fix = Gnss::fresh(now) && !Gnss::faked();
     if (fix) {
         lostAt = 0;
@@ -9632,7 +9833,8 @@ static void cydWardriveSoundTick(uint32_t now) {
         if (!lostAt) lostAt = now ? now : 1;
         else if (now - lostAt >= 10000) { had = false; lostAt = 0; Sound::play(Sound::Id::WD_LOST, true); }
     }
-    if (rows != rowsWas && now - tickAt >= 1500) { tickAt = now; rowsWas = rows; Sound::play(Sound::Id::WD_TICK, true); }
+    // The tick is one of ALL's sounds: every second and a half is a lot to ask of ALERTS.
+    if (rows != rowsWas && now - tickAt >= 1500) { tickAt = now; rowsWas = rows; if (Settings::soundMode() == 2) Sound::play(Sound::Id::WD_TICK, true); }
 }
 static void cydGpsLogTick(uint32_t now) {
     cydGpsLogBackfill(now);
@@ -10371,7 +10573,7 @@ void loop() {
 #if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(WIO_TRACKER_L2_PRO) || defined(ZLX_ESP32_2)
     if (g_consoleBatt) { g_consoleBatt = false; boardBatteryPrintLog(); }
 #endif
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(STICKS3) || defined(CARDPUTER_ADV) || defined(WIO_TRACKER_L2_PRO) || defined(ZLX_ESP32_2)
+#if SQW_SPEAKER
     // The speaker's housekeeping: hushed while the saver has the screen
     // dimmed; a chime for a squad message that just landed (once per
     // message, by its arrival time); and the console's SOUND commands.
@@ -10390,6 +10592,7 @@ void loop() {
         const int8_t c = g_consoleSound; g_consoleSound = -1;
         if (c == 20)      { Sound::ampLow(false); Serial.println("[sound] amp enable is now HIGH = on"); }
         else if (c == 21) { Sound::ampLow(true);  Serial.println("[sound] amp enable is now LOW = on"); }
+        else if (c >= 64) { Serial.printf("[sound] alert %d as it is set\n", c - 64); Sound::sampleEvent((uint8_t)(c - 64)); }
         else if (c < (int8_t)Sound::Id::COUNT) { Serial.printf("[sound] play %d\n", c); Sound::play((Sound::Id)c, true); }
     }
 #endif
@@ -10431,13 +10634,13 @@ void loop() {
             case Bingo::Event::LINE:
                 snprintf(sub, sizeof sub, "%u line%s called", (unsigned)Bingo::linesCalled(),
                          Bingo::linesCalled() == 1 ? "" : "s");
-                Theme::showToast("BINGO!", sub, Theme::AMBER, 3000);
+                if (!Settings::serious()) Theme::showToast("BINGO!", sub, Theme::AMBER, 3000);
                 break;
             case Bingo::Event::FULL:
                 Theme::showToast("FULL CARD", "Sixteen for sixteen", Theme::AMBER, 4000);
                 break;
             case Bingo::Event::NEW_CARD:
-                Theme::showToast("NEW BINGO CARD", "A fresh sixteen", Theme::CYAN, 2500);
+                if (!Settings::serious()) Theme::showToast("NEW BINGO CARD", "A fresh sixteen", Theme::CYAN, 2500);
                 break;
             default: break;
         }
@@ -10712,7 +10915,7 @@ void loop() {
             // Not with a Monster C5 on the back, which senses instead.
             if (!Tab5Radio::senseCapable() && Tab5Radio::up() && !senseTab5MonsterSeen()) {
                 Tab5Radio::offerSenseUpdate();
-                tab5RadioUpdatePrompt(true);
+                tab5RadioUpdatePrompt("HUMAN SENSING");
                 FramePush::invalidate();
             }
 #endif
@@ -12273,11 +12476,12 @@ void loop() {
                     // MODE: normal -> NEWSROOM -> TERMINAL MODE -> desk -> normal.
                     // The show's MODE chip takes the second step; the desk's
                     // own MODE button takes the last.
-                    if (Settings::boringMode()) {
+                    if (Settings::serious()) enterDesk();   // SERIOUS MODE: home and the desk, nothing between
+                    else if (Settings::boringMode()) {
                         Settings::toggleBoringMode();
                         enterDesk();
                         if (state == AppState::DESK)
-                            Theme::showToast("DESK MODE", "MODE again for Squachy", Theme::AMBER);
+                            Theme::showToast("DESK MODE", Settings::serious() ? "MODE goes back" : "MODE again for Squachy", Theme::AMBER);
                     } else {
 #if defined(SQW_STEPPING_STONE)
                         // No show on the old two-slot build: straight on to TERMINAL MODE.
@@ -13072,6 +13276,32 @@ void loop() {
 #if defined(ESP32) && !defined(TWATCH_S3)
                         else if (pending == SettingsRow::CHARGE_MODE) s_chargeWanted = true;
 #endif
+#if defined(SENSE_CYD_APP)
+                        else if (pending == SettingsRow::SENSING) enterSensing();
+#endif
+#if SQW_SPECTRUM
+                        else if (pending == SettingsRow::SPECTRUM) {
+#if defined(TAB5)
+                            // An older radio image cannot capture: offer the new one here, where it is wanted.
+                            if (!Tab5Radio::specCapable()) {
+                                Tab5Radio::offerSpecUpdate();
+                                if (Tab5Radio::needsUpdate()) tab5RadioUpdatePrompt("SPECTRUM");
+                                else Theme::showToast("SPECTRUM", "The radio is not running", Theme::AMBER);
+                                FramePush::invalidate();
+                                gestureActive = false;
+                                break;
+                            }
+#endif
+                            PANEL.fillRect(0, 0, tft.width(), tft.height(), Theme::BG);
+                            PANEL.setTextFont(1);
+                            PANEL.setTextSize(1);
+                            PANEL.setTextColor(Theme::CYAN, Theme::BG);
+                            PANEL.setCursor((tft.width() - PANEL.textWidth("TUNING IN...")) / 2, tft.height() / 2 - 4);
+                            PANEL.print("TUNING IN...");
+                            panelShow();
+                            spectrumRestart(true);
+                        }
+#endif
 #if SQW_WIGLE_UPLOAD
                         else if (pending == SettingsRow::WD_UPLOAD) {
                             if (WigleUp::start()) Theme::showToast("UPLOAD TO WIGLE", "Joining the saved WiFi", Theme::CYAN);
@@ -13177,6 +13407,16 @@ void loop() {
                         gestureActive = false;
                         break;
                     }
+#if SQW_SOUND_ROWS
+                    // PICK EACH SOUND: a tap picks the next one and plays it.
+                    if (row >= SettingsRow::SOUND_EV0 && row <= SettingsRow::SOUND_EV_LAST) {
+                        const uint8_t ev = (uint8_t)((uint8_t)row - (uint8_t)SettingsRow::SOUND_EV0);
+                        Settings::cycleSoundPick(ev);
+                        Sound::sampleEvent(ev);
+                        gestureActive = false;
+                        break;
+                    }
+#endif
                     switch (row) {
                         case SettingsRow::SYSTEM:
                             uiSettingsOpenPage(SettingsPage::SYSTEM);
@@ -13232,21 +13472,41 @@ void loop() {
                             if (Settings::buzzerOn()) CrowBuzzer::chirp(BUZZ_CHIRP_MS);
                             break;
 #endif
-#if SQW_SPEAKER
-                        case SettingsRow::SOUND:
-                            // Each level plays something it unlocks: ALERTS
-                            // the new-device blips, ALL the squad chime. OFF
-                            // is silent, so the tap never sounds like a test
-                            // that passed while sound is actually off.
+#if SQW_SOUND_ROWS
+                        case SettingsRow::SOUND:      uiSettingsOpenPage(SettingsPage::SOUND); break;
+                        case SettingsRow::SOUND_EACH: uiSettingsOpenPage(SettingsPage::SOUND_EACH); break;
+                        case SettingsRow::SOUND_MODE:
+                            // Each level plays something it unlocks: ALERTS a
+                            // tracker, ALL the message chime. OFF is silent, so
+                            // the tap never sounds like a test that passed while
+                            // sound is actually off.
                             Settings::cycleSoundMode();
-                            if (Settings::soundMode() == 1) Sound::play(Sound::Id::NEW_DEVICE, true);
-                            else if (Settings::soundMode() == 2) Sound::play(Sound::Id::MESSAGE, true);
+                            if (Settings::soundMode() == 1) Sound::sampleEvent(SoundKit::EV_TRACKER);
+                            else if (Settings::soundMode() == 2) Sound::sampleEvent(SoundKit::EV_MSG);
                             break;
+                        case SettingsRow::SOUND_SET:
+                            Settings::cycleSoundSet();
+                            Sound::sampleEvent(SoundKit::EV_TRACKER);
+                            break;
+                        case SettingsRow::SOUND_OFTEN:
+                            Settings::cycleSoundOften();
+                            Theme::showToast(Settings::soundOftenName(),
+                                             Settings::soundOften() == SoundKit::CALM ? "Each kind once, then it rests"
+                                             : Settings::soundOften() == SoundKit::RARE ? "Only the serious ones" : "Every new device",
+                                             Theme::CYAN);
+                            break;
+                        case SettingsRow::SHOW_SOUND:   ShowMem::setSound(!ShowMem::sound()); break;
+                        case SettingsRow::SHOW_BUMPERS: Settings::toggleBumperSound(); break;
+                        case SettingsRow::SHOW_VOLUME: {
+                            const int d = uiSettingsStepHit(*canvas, gestureStartX, gestureStartY, tft.width(), tft.height());
+                            if (d) Settings::adjustShowVolume((int8_t)(d * 5));
+                            break;
+                        }
                         case SettingsRow::SOUND_VOLUME: {
-                            // Five percent a press, and the blips at the new
+                            // Five percent a press, and a sample at the new
                             // level so the number means something.
                             const int d = uiSettingsStepHit(*canvas, gestureStartX, gestureStartY, tft.width(), tft.height());
-                            if (d) { Settings::adjustSoundVolume((int8_t)(d * 5)); Sound::play(Sound::Id::NEW_DEVICE, true); }
+                            if (d) { Settings::adjustSoundVolume((int8_t)(d * 5)); Sound::sampleEvent(SoundKit::EV_TRACKER); }
                             break;
                         }
 #endif
@@ -13259,11 +13519,10 @@ void loop() {
                         case SettingsRow::DETECTION_FILTER: enterDetFilter(); break;
                         case SettingsRow::POWER_SAVER: enterPower(); break;
 #if defined(SENSE_CYD_APP)
-                        case SettingsRow::SENSING:
-                            // Opens HUMAN SENSING; the detector pauses while it is up.
-                            Theme::showToast("HUMAN SENSING", "Detector paused while this is open", Theme::CYAN);
-                            enterSensing();
-                            break;
+                        case SettingsRow::SENSING: uiSettingsSetConfirm(row); break;    // says detection stops, first
+#endif
+#if SQW_SPECTRUM
+                        case SettingsRow::SPECTRUM: uiSettingsSetConfirm(row); break;   // says detection stops, first
 #endif
                         case SettingsRow::EXT_SCREEN:
                             Settings::toggleExtScreen();
@@ -13444,6 +13703,13 @@ void loop() {
                         case SettingsRow::REPLAY_INTRO:
                             uiSettingsSetConfirm(row);
                             break;
+#if SQW_SERIOUS
+                        case SettingsRow::SERIOUS:
+                        case SettingsRow::SERIOUS_LOOK:
+                            if (row == SettingsRow::SERIOUS) Settings::setSerious(!Settings::serious()); else Settings::stepSeriousLook();
+                            FramePush::relook(); FramePush::invalidate();
+                            break;
+#endif
                         case SettingsRow::BORING_MODE:
                             // No panel either way. It had one on the way in
                             // when this was BORING MODE, a blank screen worth
@@ -13566,7 +13832,7 @@ void loop() {
                 if (hit == ComposeHit::TYPE) { enterPhoneMessage(uiMeshComposeTyped()); break; }
                 // "?" replays the tutorial, which runs on the main screen.
 #if !defined(SQW_SMALL)   // no walkthrough on the StickS3
-                if (hit == ComposeHit::HELP) MeshTutor::start();
+                if (hit == ComposeHit::HELP) { s_mailFromSignal = false; MeshTutor::start(); }
 #endif
                 // BACK without sending returns to SQUAD when that opened it.
                 if (hit == ComposeHit::BACK && s_composeFromSquad) { enterSquad(); break; }
@@ -14747,10 +15013,10 @@ void loop() {
                     // MODE: the step after the desk is the main screen, Squachy
                     // and all (not the settings it may have come through).
                     lastTouch = now;
-                    if (Settings::boringMode()) Settings::toggleBoringMode();
+                    if (!Settings::serious() && Settings::boringMode()) Settings::toggleBoringMode();
                     s_backToDesk = false;
                     enterClear();
-                    Theme::showToast("NORMAL MODE", "Squachy's back", Theme::CYAN);
+                    if (!Settings::serious()) Theme::showToast("NORMAL MODE", "Squachy's back", Theme::CYAN);
                 } else if (uiDeskHitSettings(tp.x, tp.y, tft.width(), tft.height())) {
                     // The desk's own page in Settings, and back to the desk on
                     // the way out. (The title bar's icon opens the main list.)
@@ -14859,6 +15125,14 @@ void loop() {
                 uiSignalTick(t, now, engine, advance);
                 Theme::drawToast(t, now);
             });
+#if SQUACH_MESH
+            // The mail card's TYPE, and an invite tapped on the news bar. Both
+            // come back to the show (enterClear).
+            if (uiSignalTakeType())   { lastTouch = now; s_composeFromSquad = false; s_mailFromSignal = true; enterPhoneMessage(""); break; }
+            if (uiSignalTakeInvite() && MeshTalk::inviteState() == MeshTalk::InviteState::ASKED && !Security::locked()) {
+                lastTouch = now; s_mailFromSignal = true; enterInvite(); break;
+            }
+#endif
             if (uiSignalSleepDue()) {
                 // The sleep timer ran out and the show signed off.
                 Settings::signalActive(false);
@@ -15172,11 +15446,22 @@ void loop() {
                     lastTouch = now;
                     Settings::markColorChecked();
                     if (s_colorCheckFromSettings) enterSettings();
+#if SQW_SERIOUS
+                    else if (!Settings::seriousAsked()) { state = AppState::SERIOUS_ASK; transitionStart = millis(); }
+#endif
                     else                           enterClear();
                 }
             }
             break;
         }
+#if SQW_SERIOUS
+        case AppState::SERIOUS_ASK: {
+            drawTwoBand([&](TFT_eSPI& t, bool) { Serious::ask(t, now); });
+            const int pick = touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS ? Serious::askHit(tp.x, tp.y, tft.width(), tft.height()) : -1;
+            if (pick >= 0) { lastTouch = now; Settings::setSerious(pick == 1); FramePush::relook(); FramePush::invalidate(); enterClear(); }
+            break;
+        }
+#endif
         case AppState::DIARY: {
             drawTwoBand([&](TFT_eSPI& t, bool) { uiDiaryTick(t, now, engine); });
             // Simple read-only info panel — any tap takes you back,

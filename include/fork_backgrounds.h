@@ -1,4 +1,4 @@
-// SquachWatch-CYD (fork) -- SPECTRUM, SERVER ROOM, ARCADE and PIPES.
+// SquachWatch-CYD (fork) -- WATERFALL, SERVER ROOM, ARCADE and PIPES.
 //
 // On the S3 boards (and the emulator) only: the classic CYDs' two-slot builds
 // have no flash for them, so there they are never in the background ring
@@ -13,7 +13,7 @@ class DetectionEngine;
 
 #if SQW_BG_PLUS
 namespace Theme {
-// The engine SPECTRUM reads its channel activity from. drawActiveBackground()
+// The engine WATERFALL reads its channel activity from. drawActiveBackground()
 // hands it over every frame; the screens that draw a background without one
 // get the last one it gave.
 void setForkBackgroundEngine(const DetectionEngine* eng);

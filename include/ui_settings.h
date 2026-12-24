@@ -1,13 +1,16 @@
 // SquachWatch-CYD — settings screen (theme, background, invert,
 // brightness, alert confidence filter, calibration entry, reset stats)
 #pragma once
+#include "sdr_radio.h"
 #include <TFT_eSPI.h>
 #include "detection.h"
+#include "sound_kit.h"
+#include <sound.h>   // SQW_SPEAKER; not "sound.h": the Cardputer Zero has its own, first on its path
 
 // The speaker's two rows: on the boards with one, and in the emulator, where
 // they are listed only with SQUACHSIM_SPEAKER set (for the release clip) so
 // the web emulator never offers a sound it cannot make.
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(STICKS3) || defined(CARDPUTER_ADV) || defined(WS_C5_35) || defined(ZLX_ESP32_2) || !defined(ESP32)
+#if SQW_SPEAKER || !defined(ESP32)
 #define SQW_SOUND_ROWS 1
 #else
 #define SQW_SOUND_ROWS 0
@@ -87,8 +90,16 @@ enum class SettingsRow : uint8_t {
     BUZZER,          // the CrowPanel 7 only, the one board with a buzzer: OFF, or NEW ONLY
 #endif
 #if SQW_SOUND_ROWS
-    SOUND,           // Audio output mode on boards which have a speaker: OFF, ALERTS or ALL
+    SOUND,           // the boards with a speaker: opens the SOUND page
+    SOUND_MODE,      // on it: DEVICE SOUNDS, OFF / ALERTS / ALL
     SOUND_VOLUME,    // and how loud: 0-100% on its - and + buttons
+    SOUND_SET,       // which set they come from
+    SOUND_EACH,      // opens PICK EACH SOUND
+    SOUND_OFTEN,     // how often new devices may speak
+    SHOW_SOUND,      // the movies' and bumpers' switch, the TV remote's SOUND key
+    SHOW_VOLUME,     // their own volume
+    SHOW_BUMPERS,    // whether the bumpers between them may use it
+    SOUND_EV0, SOUND_EV_LAST = SOUND_EV0 + SoundKit::EV_COUNT - 1,   // PICK EACH SOUND: one row per event
 #endif
 #if SQW_WIFI_5G
     WIFI_BANDS,      // a chip with 5 GHz only (the NM-CYD-C5): 2.4+5, or 2.4
@@ -118,6 +129,9 @@ enum class SettingsRow : uint8_t {
 #if defined(SENSE_CYD_APP)
     SENSING,         // HUMAN SENSING: WiFi motion sensing on the CYD's own radio (opens the screen)
 #endif
+#if SQW_SPECTRUM
+    SPECTRUM,        // the 2.4 GHz band, live: restarts into a mode of its own (ui_spectrum.h)
+#endif
     MY_ALERTS,       // MY ALERTS: the owner's own WiFi names to alert on (opens the screen)
     ALERT_RULES,     // ALERT RULES (fork extra): per-type alert rules (opens the screen)
     SNOOZE_MANAGER,  // SNOOZED DEVICES (fork extra): opens the SNOOZES page
@@ -145,6 +159,8 @@ enum class SettingsRow : uint8_t {
     JOURNAL_9,
     NEWS_FEED,        // on the SYSTEM page: real headlines for NEWSROOM, fetched at boot
     RESTORE_DEFAULTS, // on the SYSTEM page: every setting back to new; data and unlocks stay (asks first)
+    SERIOUS,          // SERIOUS MODE, first on the main page
+    SERIOUS_LOOK,     // ...and its colours, while it is on
     BACK,
     COUNT,
     NONE = 255
@@ -174,10 +190,11 @@ void    uiSettingsBarHeld(uint8_t part);
 // puts you where you were instead of at the top -- the list is long enough
 // that losing your place was the most-felt annoyance on this screen.
 // SNOOZES (fork extra): every snoozed device, with its time left; a tap on
-// one ends its snooze.
-enum class SettingsPage : uint8_t { MAIN = 0, APPEARANCE = 1, SYSTEM = 2, DESK = 3, WATCH = 4, FONTS = 5, ALERT_CARD = 6, WARDRIVE = 7, JOURNAL = 8, SNOOZES = 9 };
-constexpr uint8_t SETTINGS_PAGE_COUNT = 10;   // ui_settings.cpp keeps one scroll per page
-// Where UP goes from a page: FONTS sits inside APPEARANCE, the rest inside MAIN.
+// one ends its snooze. After upstream's SOUND pages.
+enum class SettingsPage : uint8_t { MAIN = 0, APPEARANCE = 1, SYSTEM = 2, DESK = 3, WATCH = 4, FONTS = 5, ALERT_CARD = 6, WARDRIVE = 7, JOURNAL = 8, SOUND = 9, SOUND_EACH = 10, SNOOZES = 11, COUNT };
+constexpr uint8_t SETTINGS_PAGE_COUNT = (uint8_t)SettingsPage::COUNT;   // ui_settings.cpp keeps one scroll per page
+// Where UP goes from a page: FONTS sits inside APPEARANCE, SOUND_EACH inside
+// SOUND, the rest inside MAIN.
 SettingsPage uiSettingsParentPage();
 void         uiSettingsOpenPage(SettingsPage p);
 SettingsPage uiSettingsCurrentPage();

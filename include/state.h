@@ -365,8 +365,9 @@ enum class AppState : uint8_t {
 #if defined(WIO_TRACKER_L2_PRO) || (SQUACH_LORA && defined(SQW_LORA_ADDON))   // fork: lora_board.h SQW_LORA_TOUCH
     LORA_TEXT        = 48, // touch editor for the handheld radio pages (upstream's 44: the fork's 44-47 were taken)
 #endif
-    SIGNAL           = 49  // SIGNAL MODE (upstream v1.55's NEWSROOM): the broadcast as a home screen.
+    SIGNAL           = 49, // SIGNAL MODE (upstream v1.55's NEWSROOM): the broadcast as a home screen.
                            // Upstream's 45; the fork's 45-48 were taken. See ui_signal.h.
+    SERIOUS_ASK      = 50  // first boot: Squachy, or SERIOUS MODE (upstream's 46). See serious.h
 };
 
 enum class ButtonId : uint8_t {

@@ -1,6 +1,7 @@
 // Art packs onto the SD card over the cable -- see include/art_packs.h.
 #include <errno.h>
 #include <string.h>
+#include "serial_drain.h"
 #include "art_packs.h"
 #include "alley_bg.h"
 #include "sd_log.h"
@@ -471,7 +472,7 @@ bool rmTheater(const char* name) {
 void endTheater() {
     if (!s_frameGone) { Serial.println("[theater] end"); return; }
     Serial.println("[theater] end: restarting to get the screen's memory back");
-    Serial.flush(); delay(100);
+    serialDrain(); delay(100);
     ESP.restart();
 }
 
