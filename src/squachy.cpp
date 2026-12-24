@@ -3735,6 +3735,7 @@ static const Exchange HANG_EXCHANGES[] = {
       "Has to be."                           },
     { "You ever count them?",           "Every one.",
       "Same."                                },
+#if !defined(SQW_FLASH_TIGHT)   // fork: the 3.2" CYD keeps the first half, at its flash limit
     { "Whose sky is this?",             "Nobody's. That's the appeal.",
       nullptr                                },
     { "Ever want a day off?",           "And miss this?",
@@ -3799,6 +3800,7 @@ static const Exchange HANG_EXCHANGES[] = {
       "On what charge?"                                 },
     { "Stay frosty.",                                "I'm a screen, I'm always frosty.",
       "That's the spirit. Or a bug."                    },
+#endif
 };
 static const uint8_t HANG_EXCHANGES_N =
     sizeof(HANG_EXCHANGES) / sizeof(HANG_EXCHANGES[0]);
