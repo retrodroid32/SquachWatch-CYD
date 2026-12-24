@@ -264,6 +264,29 @@ namespace Settings {
     bool       boringMode();
     void       toggleBoringMode();
 
+    // SERIOUS MODE (serious.h): the whole board as an instrument, nobody in
+    // it. boringMode() is true while it is on, so all TERMINAL MODE quiets
+    // stays quiet too.
+    // Left out of the RL Phantom's old flash layout, which has no room for it.
+#ifndef SQW_SERIOUS
+#if defined(RLPHANTOM) && !defined(BOOT_SIGNAL)
+#define SQW_SERIOUS 0
+#else
+#define SQW_SERIOUS 1
+#endif
+#endif
+#if SQW_SERIOUS
+    bool       serious();
+    void       setSerious(bool on);
+    bool       seriousAsked();          // the first-boot question has been answered
+    uint8_t    seriousLook();           // 0 FIELD, 1 NIGHT RED, 2 DAYLIGHT
+    const char* seriousLookLabel();
+    void       stepSeriousLook();
+#else
+    constexpr bool serious() { return false; }
+    constexpr uint8_t seriousLook() { return 0; }
+#endif
+
     // 32..255 — floor keeps the backlight from going fully dark and
     // unreadable via the settings screen itself.
     uint8_t    brightness();
@@ -424,17 +447,33 @@ namespace Settings {
     void        toggleBuzzer();
 
     // ---- SOUND -----------------------------------------------------------
-    // The Freenove S3 boards' speaker (sound.h). SOUND is 0 OFF (the
-    // default: opt in, like the buzzer), 1 ALERTS (a new device, a watch-list
-    // hit, a low battery) or 2 ALL (those plus the squad, the throws, the
-    // pets and the lamp's cable). VOLUME is a percent, 0..100 in steps of
-    // ten from the row's - and + buttons (like BRIGHT). Only the boards with
-    // a speaker show the rows; the values are kept everywhere.
+    // The speaker (sound.h). DEVICE SOUNDS are 0 OFF (the default: opt in,
+    // like the buzzer), 1 ALERTS (a new device, a watch-list hit, the squad's
+    // heads-up, a low battery) or 2 ALL (those plus messages, visitors, throws,
+    // the pets and the cable). Only the boards with a speaker show the rows.
     uint8_t     soundMode();
     const char* soundModeName();
     void        cycleSoundMode();
     uint8_t     soundVolume();                    // 0..100
     void        adjustSoundVolume(int8_t delta);  // clamps, persists
+    // Which set each event (SoundKit::Event) plays from, or PICK_OFF.
+    constexpr uint8_t SOUND_MIX = 254;            // soundSet(): not all from one
+    uint8_t     soundPick(uint8_t ev);
+    void        cycleSoundPick(uint8_t ev);       // through the sets, then silent
+    uint8_t     soundSet();                       // the set they all share, PICK_OFF, or SOUND_MIX
+    const char* soundSetName();
+    void        setSoundSet(uint8_t set);
+    void        cycleSoundSet();
+    uint8_t     soundOften();                     // SoundKit::Often
+    const char* soundOftenName();
+    void        cycleSoundOften();
+    // The show's: a volume for films and bumpers, and whether bumpers (which
+    // nobody asked for) may use it. The switch for both is the TV remote's
+    // SOUND key (ShowMem::sound).
+    uint8_t     showVolume();
+    void        adjustShowVolume(int8_t delta);
+    bool        bumperSound();
+    void        toggleBumperSound();
 
     // ---- LORA ------------------------------------------------------------
     // The wireless slot: OFF, FOCUS on one profile, or SURVEY over the band

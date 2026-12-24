@@ -1,10 +1,10 @@
 // SquachWatch-CYD (fork) -- four more backgrounds for the S3 boards:
-// SPECTRUM, SERVER ROOM, ARCADE and PIPES. See include/fork_backgrounds.h.
+// WATERFALL, SERVER ROOM, ARCADE and PIPES. See include/fork_backgrounds.h.
 //
-// Every one is a function of the clock (and, for SPECTRUM, a short history of
+// Every one is a function of the clock (and, for WATERFALL, a short history of
 // the radio), not of how many times it has been called: the 3.5" CYD draws a
 // frame in two bands with the same `now`, and anything that stepped per call
-// would tear between them. SPECTRUM's history is the one piece of state, and
+// would tear between them. WATERFALL's history is the one piece of state, and
 // it moves by the clock too (a row every ROW_MS), so the second band of a
 // frame finds the same rows the first did.
 #include "fork_backgrounds.h"
@@ -39,7 +39,7 @@ void thick(TFT_eSPI& t, int x0, int y0, int x1, int y1, int w, uint16_t c) {
     t.drawWideLine(x0, y0, x1, y1, w, c);
 }
 
-// ---- SPECTRUM ---------------------------------------------------------------
+// ---- WATERFALL ---------------------------------------------------------------
 // A waterfall of the 2.4 GHz band: channels 1 to 13 across, time running
 // down, newest at the top. The rows are the engine's own per-channel WiFi
 // activity (what THE GIBSON's packets come from), sampled every ROW_MS, over a

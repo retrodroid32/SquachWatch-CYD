@@ -425,7 +425,8 @@ MODE moves you on to TERMINAL MODE.
   have been said.
 - **BREAKING NEWS.** A serious catch cuts in, but only the first time the
   show sees that device, and again if a tracker starts following you.
-  Repeats stay in the log and the stories. Its WHAT TO DO card has a
+  Repeats stay in the log and the stories. Its WHAT TO DO card has steps for
+  that kind of device, and a
   **YAH, I KNOW** button in the ticker: a tap snoozes that device for an
   hour, the same as SNOOZE on the alert card. Three or more at once share
   one ROUNDUP.
@@ -450,7 +451,9 @@ MODE moves you on to TERMINAL MODE.
   out. The regular pack is
   for the classic ESP32 boards, the HD pack for the S3 boards and the Tab5;
   the flasher offers the one your board plays. Films keep playing with the
-  detector running, and a catch still gets its ticker line.
+  detector running, and a catch still gets its ticker line. On the S3 boards
+  with a speaker a film can carry a soundtrack (a `.wav` beside it; Tears of
+  Steel in the HD pack has one); **SOUND** on the remote turns it on and off.
 - **It remembers.** Episodes count up, devices seen on three days join THE
   CAST OF HTP, mornings, Fridays and holidays look different, Sundays get THIS
   WEEK ON HTP, and from 3 to 6 AM the channel turns into **[sw] squachwatch**
@@ -478,7 +481,7 @@ MODE moves you on to TERMINAL MODE.
 
 | Do this | What happens |
 |---|---|
-| Tap an empty spot | The remote: **NEXT** skips, **SWT3K** goes to the show's own movie night, **MOVIES** and **GAMES** list the card (NOW SHOWING), **SHOWS** sets each segment on, favourite or off, plus sound (speaker boards), a sleep timer and **SPEED** (1/2X to 2X). It closes itself after 15 seconds |
+| Tap an empty spot | The remote: **NEXT** skips, **SWT3K** goes to the show's own movie night, **MOVIES** and **GAMES** list the card (NOW SHOWING), **SHOWS** sets each segment on, favourite or off. Along the bottom: **SOUND** (speaker boards), a **SLEEP** timer, **SPEED** (1/2X to 2X) and **TEXT**. It closes itself after 15 seconds |
 | **MODE** and the **☰** key on the remote | MODE steps to TERMINAL MODE (then the desk, then Squachy); ☰ opens Settings, and BACK returns to the show |
 | Tap the faint **[sw]** in the remote's bottom-left corner | [sw] squachwatch now, or back to the news if it's on |
 | Tap during WE INTERRUPT | Back to the show straight away |
@@ -504,6 +507,7 @@ NETWORKS** first), pings the router fifty times a second, and watches how
 the radio signal between them changes. A person moving through that path
 changes it a lot; an empty room barely at all. It takes about 15 seconds
 to learn the empty room, so keep still while it says PLEASE STAND BY.
+Detection is off while it is open, and it says so before it opens.
 
 The screen shows **SPECTRUM** (how fast the signal is changing, the newest
 on top and the last 11 seconds sliding down), the **NOW / FLOOR / PEAK /
@@ -543,6 +547,37 @@ the network's name and address off the screen and the console. Every
 ESP32 and ESP32-S3 board has it, and so does the Tab5, which senses with
 its own ESP32-C6 radio (it joins your network over the C6, so add one in
 **SETTINGS > WIFI NETWORKS** first). The ESP32-C5 boards do not yet.
+
+### Spectrum
+
+**SETTINGS > SPECTRUM** shows the whole 2.4 GHz band live: not just the WiFi
+and Bluetooth the detector can read, but anything using it, a microwave oven
+and an analog video camera included. The board restarts into the screen and
+restarts again when you press **BACK**. **Detection is off while it is open, so
+there are no alerts**: there is one radio. It asks before it opens, and says so
+at the top.
+
+**MODE** turns the page:
+
+| Page | What it shows |
+|---|---|
+| **SIGNAL CITY** | A skyline, one building per slice of the band, taller where it is busier. The river underneath is the last while: tap it to go back in time |
+| **SCANNER** | Tap a signal and it says what it probably is and how sure it is. **NAME** gives it a name the board remembers |
+| **BUG SWEEP** | A plain signal meter for walking a room: how strong, which way it is going, and what is not usually here. **LEARN THIS PLACE** teaches it what is normal, **LOG** notes the level at a door, a clock, a vent |
+| **SURF REPORT** | The band as waves coming in, and Squachy surfing the biggest one |
+
+**LOOK** changes the colors, **-** and **+** zoom, and a tap puts a marker on
+one frequency.
+
+**What BUG SWEEP cannot do:** a WiFi camera looks like any other WiFi, and one
+that records to a card says nothing at all. CLEAR means no jammer and no
+non-stop video sender on 2.4 GHz. It does not mean the room is clean.
+
+It only listens, and only on WiFi channels 1 to 13. It is on the ESP32 and
+ESP32-S3 boards with a touch screen, except the 3.5" and 4" CYDs, the CrowPanel 7
+and the Wio Tracker L2 Pro; an ESP32 board needs the new flash layout. The Tab5
+has it too: the first time you open it there, it offers a one-minute update for
+the Tab5's radio. It is new: the names it gives signals are guesses.
 
 ## The alert card
 
@@ -701,10 +736,11 @@ to three characters. It changes the screen only; nothing stored changes.
 - **POWER OFF** on the Freenove ESP32-S3 3.5": hold **BOOT** for three
   seconds; press it to turn the board back on. (CHARGE MODE is on the
   Settings list there.) The 2.8" doesn't use its BOOT button yet.
-- **The speaker** on the Freenove ESP32-S3 2.8" and 3.5", the T-Deck Plus, the StickS3 and
-  the Cardputer ADV: SOUND in Settings is OFF,
-  ALERTS or ALL, with VOLUME on - and + buttons. Quiet at night and while
-  the screen is dimmed, except for a watch-list hit.
+- **The speaker** on the Freenove ESP32-S3 2.8" and 3.5", the T-Deck Plus, the Tab5, the StickS3 and
+  the Cardputer ADV: SOUND in Settings opens a page with six sound sets, a
+  pick for each kind of alert, how often it may speak, and a separate switch
+  and volume for movies and bumpers. OFF until you turn it on. Quiet at night
+  and while the screen is dimmed, except for a watch-list hit.
 - **BATTERY** (Settings → SYSTEM) on the Freenove ESP32-S3 boards, the
   Marauder V8 and the T-Deck Plus: the charge as a percentage and a voltage,
   or NONE with no battery plugged in.
@@ -976,7 +1012,7 @@ None of this finds anything. All of it is why you leave him on.
 |---|---|---|
 | **THEME** | Settings → APPEARANCE | Seven palettes: VAPRW4VE, CYB3RGR33N, AMB3RTERM, BUBBL3GUM, GH0ST, BL00D and DU5K, the dusk the alert card skins were designed in |
 | **ALERT CARD** | Settings → APPEARANCE | The alert card's window: TRAIL or one of eleven operating-system skins, picked from a live card with arrows; whether it opens with its animation; the sunset behind it or not (see [Alert card skins](#alert-card-skins)) |
-| **BACKGROUND** | Settings → APPEARANCE | Ten animated scenes: DIGITAL RAIN, STARFIELD, FLYING TOASTERS, AQUARIUM, TERMINAL LOG, FIREFLIES, FIRE, SNOWFALL, THE GIBSON (drawn from your own log) and SYNTHWAVE. On the Freenoves and the T-Deck four more: SPECTRUM (a live waterfall of the 2.4 GHz band from the board's own WiFi channel activity), SERVER ROOM, ARCADE and PIPES. Some of them hide things. A tap at the left or right edge of the main screen changes it too |
+| **BACKGROUND** | Settings → APPEARANCE | Ten animated scenes: DIGITAL RAIN, STARFIELD, FLYING TOASTERS, AQUARIUM, TERMINAL LOG, FIREFLIES, FIRE, SNOWFALL, THE GIBSON (drawn from your own log) and SYNTHWAVE. On the Freenoves and the T-Deck four more: WATERFALL (a live waterfall of the 2.4 GHz band from the board's own WiFi channel activity), SERVER ROOM, ARCADE and PIPES. Some of them hide things. A tap at the left or right edge of the main screen changes it too |
 | **SEASONAL** | Settings → APPEARANCE | AUTO: from December 1 to 26 the main screen snows, three strings of lights hang across the top (the bulbs are the detection colours, and one flares at each new catch) and he wears a Santa hat over any outfit. The first time it comes on each year a HOLIDAY MODE card offers KEEP IT or TURN OFF. OFF keeps December plain. It needs the board to know the date |
 | **LOCK BACKGROUND** | Settings → APPEARANCE | ON stops edge taps from changing the background, on the main screen and the desk |
 | **OUTFIT** | Settings → APPEARANCE | Pick from the costumes he has earned; see [Every outfit](#every-outfit) |
@@ -1012,7 +1048,7 @@ firmware in the emulator:
 
 <p align="center">
   <img src="docs/backgrounds-s3.png" width="640"
-       alt="Four backgrounds behind Squachy on a 320x240 screen: SPECTRUM, a blue waterfall of the 2.4 GHz band; SERVER ROOM, racks of blinking units under a cable tray; ARCADE, cabinets running their attract modes on loud carpet; and PIPES, the old screensaver's coloured pipes filling the screen.">
+       alt="Four backgrounds behind Squachy on a 320x240 screen: WATERFALL, a blue waterfall of the 2.4 GHz band; SERVER ROOM, racks of blinking units under a cable tray; ARCADE, cabinets running their attract modes on loud carpet; and PIPES, the old screensaver's coloured pipes filling the screen.">
 </p>
 
 ## Every outfit
@@ -1184,6 +1220,9 @@ SquachWatch-CYD/
   **justcallmekoko**. HUMAN SENSING's motion model is ported from
   [ESP32Marauder](https://github.com/justcallmekoko/ESP32Marauder)'s
   CsiMotionModel (MIT).
+- SPECTRUM's raw radio capture: from
+  [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) by **ESPARGOS**
+  (GPL-3.0-or-later).
 - Freenove ESP32-S3 Display 2.8" port: **greasy-electronics**.
 - Freenove 3.2" pin work: **DevOpsDAdams**.
 - 3.5" capacitive (ESP32-3248S035C) build: **VV-B0Y**.
