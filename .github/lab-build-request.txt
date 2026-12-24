@@ -1,2 +1,2 @@
-V151-TRIAL-39
-Install counter on (SQUACHWATCHES IN THE WILD, the fork's own Cloudflare counter); otherwise as TRIAL-38
+V151-TRIAL-40
+Upstream merge: SPECTRUM mode, Serious Mode, SOUND menu, NEWSROOM squad mail (S3 boards and T-Deck); fork background renamed WATERFALL; install counter on
