@@ -6,7 +6,11 @@
 // finds no reelPark (weak). About the Theater's whole code size back on the
 // 3.2" CYD, which upstream v1.56 put over the 99% alarm.
 #include "theater.h"
-namespace Theater { void close() {} }
+// scratch(): the alert card borrows the kilobyte (main.cpp), so it is here too.
+namespace Theater {
+void close() {}
+char* scratch(size_t* n) { static char kb[1024]; if (n) *n = sizeof kb; return kb; }
+}
 #else
 #include "film_sound.h"
 #include "theater.h"
