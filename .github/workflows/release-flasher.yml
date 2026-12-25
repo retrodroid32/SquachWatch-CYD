@@ -118,10 +118,16 @@ jobs:
         env:
           SQW_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3-40mhz freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
+          # The classic CYDs on the updater layout (their -next twins, TRIAL-41
+          # on): upstream's new code no longer fits a two-slot half. Each also
+          # builds its updater, flashed at 0x10000 (tools/lab_site.py).
+          for e in cyd-std-next cyd-ili9341-next cyd32-st7798-next freenove-s3-40mhz freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
             pio run -e "$e"
           done
-          python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3-40mhz freenove-s3-35 freenove-s3-35-40 tdeck-plus
+          for e in cyd-std-next cyd-ili9341-next cyd32-st7798-next; do
+            SQW_UPDATER=1 PLATFORMIO_BUILD_DIR=.pio/updater pio run -e "$e"
+          done
+          python3 tools/size_report.py cyd-std-next cyd-ili9341-next cyd32-st7798-next freenove-s3-40mhz freenove-s3-35 freenove-s3-35-40 tdeck-plus
       - name: Live site plus this lab build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,7 +136,7 @@ jobs:
           python3 tools/mirror_pages.py \
             --base "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" \
             --dest _site
-          python3 tools/lab_site.py --site _site --build .pio/build \
+          python3 tools/lab_site.py --site _site --build .pio/build --updater-build .pio/updater \
             --otadata "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" \
             --label "${{ steps.ver.outputs.label }}" --version "${{ steps.ver.outputs.version }}" \
             --page web-flasher/index.html

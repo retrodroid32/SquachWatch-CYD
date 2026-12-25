@@ -56,6 +56,8 @@
       "files": ["include/cyd_user_setup.h"] },
     { "env": "cyd32-st7798",    "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true,
       "files": ["include/cyd32_st7798_user_setup.h"] },
+    { "env": "cyd32-st7798-next", "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "upstream", "merged": true, "updater": true,
+      "files": ["include/cyd32_st7798_user_setup.h", "partitions_updater.csv", "src/updater_main.cpp", "src/updater_screen.cpp", "include/updater_screen.h", "include/updater_art.h", "*/ota_move.*"] },
     { "env": "cyd-std-next",     "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "upstream", "merged": true, "updater": true,
       "files": ["include/cyd_user_setup.h", "partitions_updater.csv", "src/updater_main.cpp", "src/updater_screen.cpp", "include/updater_screen.h", "include/updater_art.h", "*/ota_move.*"] },
     { "env": "cyd-ili9341",       "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true,

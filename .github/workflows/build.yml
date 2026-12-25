@@ -85,36 +85,45 @@ jobs:
         run: pip install --upgrade platformio esptool
       - name: Build the target boards
         run: |
-          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
+          for e in cyd-std-next cyd-ili9341-next cyd32-st7798-next freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
             pio run -e "$e"
           done
+          for e in cyd-std-next cyd-ili9341-next cyd32-st7798-next; do
+            SQW_UPDATER=1 PLATFORMIO_BUILD_DIR=.pio/updater pio run -e "$e"
+          done
       - name: Flash room per board
-        run: python3 tools/size_report.py cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus
+        run: python3 tools/size_report.py cyd-std-next cyd-ili9341-next cyd32-st7798-next freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus
       - name: RAM per symbol, 2.8" CYD (largest 60)
         run: |
           NM=$(ls ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-nm)
-          $NM -S --size-sort -t d -C .pio/build/cyd/firmware.elf | awk '$3 ~ /^[bBdD]$/' | tail -60
+          $NM -S --size-sort -t d -C .pio/build/cyd-std-next/firmware.elf | awk '$3 ~ /^[bBdD]$/' | tail -60
       - name: Flash per symbol, 3.2" CYD (largest 120)
         run: |
           NM=$(ls ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-nm)
-          $NM -S --size-sort -t d -C .pio/build/cyd32-st7798/firmware.elf | awk '$3 ~ /^[tTrRwW]$/' | tail -120
+          $NM -S --size-sort -t d -C .pio/build/cyd32-st7798-next/firmware.elf | awk '$3 ~ /^[tTrRwW]$/' | tail -120
       - name: Package merged images
         if: always()
         run: |
           set -e
           mkdir -p merged
           BOOT_APP0="$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
-          for e in cyd cyd-ili9341 cyd32-st7798 freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
+          for e in cyd-std-next cyd-ili9341-next cyd32-st7798-next freenove-s3 freenove-s3-35 freenove-s3-35-40 tdeck-plus; do
             d=".pio/build/$e"
             [ -f "$d/firmware.bin" ] || continue
             case "$e" in
               cyd*)  chip=esp32;   boot=0x1000; size=4MB ;;
               *)     chip=esp32s3; boot=0x0;    size=16MB ;;
             esac
+            # The -next twins are the updater layout: updater at 0x10000,
+            # SquachWatch at 0x110000.
+            case "$e" in
+              *-next) app="0x10000 .pio/updater/$e/firmware.bin 0x110000 $d/firmware.bin" ;;
+              *)      app="0x10000 $d/firmware.bin" ;;
+            esac
             python -m esptool --chip "$chip" merge_bin -o "merged/$e-merged.bin" \
               --flash_mode dio --flash_freq 40m --flash_size "$size" \
               "$boot" "$d/bootloader.bin" 0x8000 "$d/partitions.bin" \
-              0xe000 "$BOOT_APP0" 0x10000 "$d/firmware.bin"
+              0xe000 "$BOOT_APP0" $app
           done
           ls -l merged
       - uses: actions/upload-artifact@v4
