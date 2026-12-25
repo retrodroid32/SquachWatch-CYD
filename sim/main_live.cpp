@@ -129,6 +129,8 @@ static const char* stateName(AppState s) {
         case AppState::DESK: return "DESK";
         case AppState::SIGNAL: return "SIGNAL";
         case AppState::BUSY_LIST: return "BUSY_LIST";
+        case AppState::WATCH_TARGETS: return "WATCH_TARGETS";
+        case AppState::HUNT_TARGETS: return "HUNT_TARGETS";
         default: { static char b[8]; snprintf(b, sizeof b, "#%u", (unsigned)s); return b; }
     }
 }

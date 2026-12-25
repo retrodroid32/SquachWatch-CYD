@@ -5257,7 +5257,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     const bool tilesLow = true;
 #else
     const bool tilesLow = eng.watching() ||
-                          eng.huntKind()  != DetectionEngine::WatchKind::NONE
+                          eng.huntKind()  != DetectionEngine::WatchKind::NONE || TargetRoster::hunt().n > 0
 #if SQW_LORA_PAGES
                           || (Settings::loraListen() != 0 && loraFitted())   // the LORA pill is up whenever the radio is on (2026-10-15)
 #endif
@@ -5527,7 +5527,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // whenever either target is set.
     {
         const bool watching = eng.watching();
-        const bool hunting  = eng.huntKind()  != DetectionEngine::WatchKind::NONE;
+        const bool hunting  = eng.huntKind()  != DetectionEngine::WatchKind::NONE || TargetRoster::hunt().n > 0;
         // The flag goes inside the guard with the drawing it describes. Left
         // outside it, the pass that cannot reach the title bar would clear a
         // pill the other pass had just drawn, and it would stop being tappable.
@@ -5547,7 +5547,9 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
             // drawCornerClock()); -1 elsewhere, the old fixed reserve.
             if (watching || hunting)
                 drawWatchPill(t, w, watching, hunting, s_cornerClockPillR,
-                              (uint8_t)WatchList::count(), 0, (uint8_t)(hunting ? 1 : 0),
+                              (uint8_t)WatchList::count(),
+                              TargetRoster::watch().unreadCount([](const uint8_t* m, bool b) { return WatchList::find(m, b) >= 0; }),
+                              (uint8_t)(TargetRoster::hunt().n ? TargetRoster::hunt().n : (hunting ? 1 : 0)),
                               stacked ? stackTop : -1);
         }
     }

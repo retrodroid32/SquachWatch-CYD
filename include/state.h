@@ -374,7 +374,9 @@ enum class AppState : uint8_t {
                            // Upstream's 45; the fork's 45-48 were taken. See ui_signal.h.
     SERIOUS_ASK      = 50, // first boot: Squachy, or SERIOUS MODE (upstream's 46). See serious.h
     BUSY_LIST        = 51, // WHILE YOU WERE BUSY: what turned up during a hunt or in a menu (upstream's 48)
-    BATTERY_PAGE     = 52  // how much, how long and what uses it (SQW_BATTERY boards; upstream's 49)
+    BATTERY_PAGE     = 52, // how much, how long and what uses it (SQW_BATTERY boards; upstream's 49)
+    WATCH_TARGETS    = 53, // WATCH TARGETS (fork extra): the watch list ranked live. See ui_targets.h.
+    HUNT_TARGETS     = 54  // HUNT TARGETS (fork extra): up to eight to hunt, ranked. See ui_targets.h.
 };
 
 enum class ButtonId : uint8_t {

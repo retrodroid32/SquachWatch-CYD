@@ -2773,13 +2773,14 @@ void uiSettingsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
     // too, so the answer is cached here once a frame. Same pattern ui_clear.cpp
     // uses for the crowd's tap targets.
     s_hasWatch = eng.watching();
-    s_hasHunt  = eng.huntKind()  != DetectionEngine::WatchKind::NONE;
+    s_hasHunt  = eng.huntKind()  != DetectionEngine::WatchKind::NONE || TargetRoster::hunt().n > 0;   // fork: HUNT TARGETS
     s_dexCaught = uiDexCaught(eng);
     char pv[40];
     if (WatchList::count() == 1)  snprintf(s_watchLabel, sizeof s_watchLabel, "%s", Privacy::name(WatchList::name(0), pv, sizeof pv));
     else if (s_hasWatch)          snprintf(s_watchLabel, sizeof s_watchLabel, "%u OF %u", (unsigned)WatchList::count(), (unsigned)WatchList::MAX);
     else                          snprintf(s_watchLabel, sizeof s_watchLabel, "EMPTY");
-    if (s_hasHunt)  { strncpy(s_huntLabel,  Privacy::name(eng.huntLabel(),  pv, sizeof pv), sizeof(s_huntLabel)  - 1); s_huntLabel[sizeof(s_huntLabel)  - 1] = 0; }
+    if (TargetRoster::hunt().n > 1) snprintf(s_huntLabel, sizeof s_huntLabel, "%u DEVICES", (unsigned)TargetRoster::hunt().n);   // fork: HUNT TARGETS
+    else if (s_hasHunt)  { strncpy(s_huntLabel,  Privacy::name(TargetRoster::hunt().n ? TargetRoster::hunt().t[0].label : eng.huntLabel(),  pv, sizeof pv), sizeof(s_huntLabel)  - 1); s_huntLabel[sizeof(s_huntLabel)  - 1] = 0; }
 
     int top, bodyBottom, rowH, headerH, tallH;
     computeGeom(t, h, top, bodyBottom, rowH, headerH, tallH);
