@@ -1,2 +1,2 @@
-V151-TRIAL-41
-Upstream v1.57 work (new Squachy, watch list, plain-English alerts, HUNT rebuilt, Settings pass, NEWSROOM segments); classic CYDs on the updater layout: USB install, Serious Mode and NEWSROOM on them
+V151-TRIAL-42
+WATCH TARGETS and HUNT TARGETS back on top of upstream's watch list and HUNT (WATCH and HUNT pills); otherwise as TRIAL-41
