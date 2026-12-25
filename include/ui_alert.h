@@ -28,11 +28,18 @@ void uiAlertSetLastFree(bool lastFree);
 // verdict tab says SPAM FLOOD and the chip says how many fakes so far.
 void uiAlertSetSpam(bool spam, uint16_t fakes);
 // How many catches wait behind this card (the +N MORE chip). 0 hides it.
+// BACK TO SCAN, NEXT: MY KEYS: the queue button's place when nothing is in
+// the queue. A tap on it closes the card, like any other. "" for none.
+void uiAlertSetChip(const char* s);
 void uiAlertSetQueue(uint8_t n);
 // WATCH is held down while this device is the watched one.
 void uiAlertSetWatching(bool on);
 // SNOOZE was tapped: the four time chips are up over the facts until one is
 // picked or the card is tapped elsewhere.
+// IGNORE was tapped: a panel over the card says so and offers UNDO.
+void uiAlertSetIgnored(bool on);
+bool uiAlertIgnoredUp();
+bool uiAlertHitUndo(int x, int y, int w, int h);
 void uiAlertSetSnoozePicking(bool on);
 bool uiAlertSnoozePicking();
 // Kept for the callers that still set a label: no-ops on this card.

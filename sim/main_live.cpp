@@ -21,6 +21,7 @@
 //   R           report current AppState on stderr
 //   P <cmd>     the virtual SquachMesh peer -- see meshsim.h for <cmd>.
 //               (P for peer: M was already touch-move.)
+//   B <n>       button boards: 1 next, 2 back a stop, 3 BACK, 0 press, 9 let go
 //   K           the peer's pickers: one "CAT <json>" line on stdout
 //   Q           quit
 //
@@ -48,6 +49,9 @@
 // Defined by the firmware's main.cpp, which this target compiles.
 void setup();
 void loop();
+#if defined(CARDPUTER_ADV)
+void simCardKey(int what, bool down);
+#endif
 extern TFT_eSPI tft;
 extern AppState state;
 extern uint8_t  screenRotation;
@@ -103,7 +107,6 @@ static const char* stateName(AppState s) {
         case AppState::CRYPTID_GUIDE: return "CRYPTID_GUIDE";
         case AppState::ALERT_RULES:   return "ALERT_RULES";
         case AppState::WATCH_LIST:    return "WATCH_LIST";
-        case AppState::HUNT_LIST:     return "HUNT_LIST";
         case AppState::SD_FILES:      return "SD_FILES";
         case AppState::OUTFIT: return "OUTFIT";
         case AppState::RAWSCAN: return "RAWSCAN";
@@ -123,6 +126,9 @@ static const char* stateName(AppState s) {
         case AppState::WIFI_PASS: return "WIFI_PASS";
         case AppState::MESH_PHRASE: return "MESH_PHRASE";
         case AppState::MESH_COMPOSE: return "MESH_COMPOSE";
+        case AppState::DESK: return "DESK";
+        case AppState::SIGNAL: return "SIGNAL";
+        case AppState::BUSY_LIST: return "BUSY_LIST";
         default: { static char b[8]; snprintf(b, sizeof b, "#%u", (unsigned)s); return b; }
     }
 }
@@ -242,6 +248,11 @@ int main() {
                 if (cmd == 'W') engine.watchBle(s_lastInjected.mac, s_lastInjected.name);
                 else            engine.huntBle(s_lastInjected.mac, s_lastInjected.name);
             }
+#if defined(CARDPUTER_ADV)
+        } else if (cmd == 'B') {
+            const int k = atoi(line + 1);
+            simCardKey(k == 9 ? 0 : k, k != 9);
+#endif
         } else if (cmd == 'P') {
             MeshSim::command(line + 1);
         } else if (cmd == 'K') {

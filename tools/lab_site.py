@@ -24,9 +24,11 @@ from pathlib import Path
 # build env -> (lab id the picker lists, chip, name). The ids the fork's LAB
 # already used are kept, so the picker entries a tester knows still work.
 BOARDS = [
-    ("cyd",               "cyd",                "ESP32",    'CYD 2.8" (ST7789)'),
-    ("cyd-ili9341",       "cyd-ili9341",        "ESP32",    'CYD 2.8" (ILI9341)'),
-    ("cyd32-st7798",      "cyd32-st7798",       "ESP32",    'CYD 3.2" resistive (ST7798)'),
+    # The classic CYDs on the updater layout (TRIAL-41 on): the -next twins,
+    # under the lab ids they always had.
+    ("cyd-std-next",      "cyd",                "ESP32",    'CYD 2.8" (ST7789)'),
+    ("cyd-ili9341-next",  "cyd-ili9341",        "ESP32",    'CYD 2.8" (ILI9341)'),
+    ("cyd32-st7798-next", "cyd32-st7798",       "ESP32",    'CYD 3.2" resistive (ST7798)'),
     # The 2.8" at 40 MHz only: at 80 its screen tore and touch went astray.
     ("freenove-s3-40mhz", "freenove-s3",        "ESP32-S3", 'Freenove 2.8" (ESP32-S3)'),
     ("freenove-s3-35-40", "freenove35-st77922", "ESP32-S3", 'Freenove 3.5" (40 MHz)'),
@@ -87,6 +89,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--site", required=True, type=Path)
     ap.add_argument("--build", required=True, type=Path, help=".pio/build")
+    ap.add_argument("--updater-build", type=Path, help=".pio/updater: the updaters of the -next envs")
     ap.add_argument("--otadata", required=True, type=Path, help="the framework's boot_app0.bin")
     ap.add_argument("--label", required=True)
     ap.add_argument("--version", required=True)
@@ -103,12 +106,22 @@ def main() -> None:
         if not (src / "firmware.bin").is_file():
             raise SystemExit(f"no build for {env}")
         parts = []
-        for kind, offset, path in (
+        # The updater layout (partitions_updater.csv): the updater at 0x10000,
+        # SquachWatch at 0x110000.
+        upd = env.endswith("-next")
+        files = [
             ("bootloader", 0x1000 if chip == "ESP32" else 0x0, src / "bootloader.bin"),
             ("partitions", 0x8000, src / "partitions.bin"),
             ("otadata",    0xE000, a.otadata),
-            ("firmware",   0x10000, src / "firmware.bin"),
-        ):
+        ]
+        if upd:
+            u = (a.updater_build or Path(".pio/updater")) / env / "firmware.bin"
+            if not u.is_file():
+                raise SystemExit(f"no updater build for {env}")
+            files += [("updater", 0x10000, u), ("firmware", 0x110000, src / "firmware.bin")]
+        else:
+            files += [("firmware", 0x10000, src / "firmware.bin")]
+        for kind, offset, path in files:
             out = f"lab-{lab_id}-{kind}.bin"
             shutil.copyfile(path, a.site / out)
             # The build's version on the URL: the file names are the same

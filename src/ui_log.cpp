@@ -1,6 +1,7 @@
 // SquachWatch-CYD — log screen implementation
 #include "fork_backgrounds.h"   // fork: SPECTRUM, SERVER ROOM, ARCADE, PIPES
 #include "ui_log.h"
+#include "cold_ram.h"
 #include "ui_scroll.h"
 #include "clock.h"
 #include "serious.h"
@@ -14,6 +15,7 @@
 #include "trail.h"
 #include "ignore_list.h"
 #include "ui_clear.h"   // uiClearColumnHolds: one definition of what a column holds
+#include "plain_words.h"
 #include <Arduino.h>
 #include <string.h>
 
@@ -30,7 +32,8 @@ static int g_scroll = 0;
 // cache off for both cores twenty times a second. PAGE is a screenful of
 // rows plus room to scroll before it has to read again.
 static const uint8_t PAGE = 12;
-static BlackBox::DetRecord s_page[PAGE];
+static COLD_RAM BlackBox::DetRecord s_page[PAGE];
+COLD_CLEAR(s_page);
 static uint16_t s_pageFrom = 0;
 static uint8_t  s_pageGot  = 0;
 static bool     s_pageOk   = false;
@@ -412,17 +415,8 @@ void uiLogScroll(int delta) {
 // ui_rawscan.cpp's rowLayout(): rowH depends on live font metrics, not
 // a compile-time constant.
 static void rowLayout(TFT_eSPI& t, int bodyTop, int& detailY, int& rowH) {
-    if (Theme::compact()) {
-        // One line a row on a 135-row screen: type, name or address,
-        // signal, time. The address and the count are a press away, on
-        // MORE INFO.
-        t.setTextSize(1);
-        detailY = 3;
-        rowH = t.fontHeight() + 7;
-        (void)bodyTop;
-        return;
-    }
-    t.setTextSize(2);
+    // 135 rows: the same two lines, with the name in the small letters.
+    t.setTextSize(Theme::compact() ? 1 : 2);
     int nameH = t.fontHeight();
     Theme::bodyFontOn(t);           // the detail line's face (16 rows on the large panels)
     int detailH = t.fontHeight();
@@ -430,9 +424,9 @@ static void rowLayout(TFT_eSPI& t, int bodyTop, int& detailY, int& rowH) {
     // Each row is a card now, the same panel Settings draws: two pixels of
     // air above the type label, three below the detail line, and the card's
     // own two-pixel gap under that.
-    const int topPad = 3;
+    const int topPad = Theme::compact() ? 2 : 3;
     detailY = topPad + nameH;
-    rowH = topPad + nameH + detailH + 3 + 2;
+    rowH = topPad + nameH + detailH + (Theme::compact() ? 3 : 3 + 2);
     (void)bodyTop;
 }
 
@@ -498,11 +492,10 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         snprintf(title, sizeof(title), ">> %s  %u NOW / %u <<", uiLogCategoryLabel(s_cat),
                  (unsigned)s_catLive, (unsigned)s_catN);
     } else {
-        const bool events = g_view == LogView::EVENTS && tabsShown();
-        snprintf(title, sizeof(title), ">> LOG  (%u) <<",
-                 (unsigned)(events ? BlackBox::detectionsKept() : uiLogRowCount(eng)));
+        snprintf(title, sizeof(title), "LOG  (%u)", (unsigned)uiLogRowCount(eng));
     }
     Theme::drawTitleBar(t, title);
+    if (s_cat == DetectionType::UNKNOWN) Theme::titleStrip(t, title);
     if (tabsShown()) drawViewTabs(t);
     if (s_cat != DetectionType::UNKNOWN) {
         // The title bar draws no title any more (only its corner icons), so
@@ -665,7 +658,7 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
     // INDEX (2 means "built-in font #2", not "current font at size
     // 2"), which was silently querying an unrelated font's metrics
     // instead of the GLCD font actually being drawn here.
-    t.setTextSize(2);
+    t.setTextSize(Theme::compact() ? 1 : 2);
     int nameH = t.fontHeight();
     Theme::bodyFontOn(t);
     int detailH = t.fontHeight();
@@ -689,51 +682,6 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         if (Settings::serious()) { Serious::logRow(t, *d, y, rowH, w); y += rowH; continue; }
 #endif
         Theme::drawListRowPanel(t, w, y, rowH);
-        if (Theme::compact()) {
-            const bool kept = d->restored;
-            const uint16_t dim = Theme::W95_SHADOW;
-            t.setTextSize(1);
-            const int ty = y + detailY;
-            t.setTextColor(kept ? dim : Theme::colorFor(d->type), Theme::BG);
-            t.setCursor(6, ty);
-            t.print(detectionTypeName(d->type));
-            char ts[12];
-            if (d->restored) Clock::formatEpochStamp(d->firstSeen, ts, sizeof(ts));
-            else             Clock::formatStamp(firstSightingMs(*d), ts, sizeof(ts));
-            const int tsX = w - 10 - t.textWidth(ts);
-            t.setTextColor(kept ? dim : Theme::VAPOR_PINK, Theme::BG);
-            t.setCursor(tsX, ty);
-            t.print(ts);
-            char rs[8];
-            snprintf(rs, sizeof rs, "%d", d->rssi);
-            const int rsX = tsX - 6 - t.textWidth("-100");
-            t.setTextColor(kept ? dim : Theme::CYAN, Theme::BG);
-            t.setCursor(rsX + t.textWidth("-100") - t.textWidth(rs), ty);
-            t.print(rs);
-            // The name, or the regulars' name for it, or the address's tail.
-            char nm[40], pv[40];
-            const char* reg = Regulars::nameFor(d->mac);
-            if (reg)             snprintf(nm, sizeof nm, "%s", reg);
-            else if (d->name[0]) snprintf(nm, sizeof nm, "%s", Privacy::name(d->name, pv, sizeof pv));
-            else { char mac[24]; Privacy::mac(mac, sizeof mac, d->mac); const size_t ml = strlen(mac);
-                   snprintf(nm, sizeof nm, "%s", ml > 8 ? mac + ml - 8 : mac); }
-            if (IgnoreList::contains(d->mac)) { char tmp[40]; snprintf(tmp, sizeof tmp, "(IGN) %s", nm); snprintf(nm, sizeof nm, "%s", tmp); }
-#if defined(SQW_SMALL)
-            // After the type, whichever is wider: GOOGLE_TAG ran into the name.
-            int typeW = t.textWidth(detectionTypeName(d->type));
-            if (typeW < t.textWidth("EVIL TWIN")) typeW = t.textWidth("EVIL TWIN");
-            const int nx = 6 + typeW + 6, nmax = rsX - 6 - nx;
-#else
-            const int nx = 6 + t.textWidth("EVIL TWIN") + 6, nmax = rsX - 6 - nx;
-#endif
-            while (nm[0] && t.textWidth(nm) > nmax) nm[strlen(nm) - 1] = '\0';
-            t.setTextColor(kept ? dim : (reg ? Theme::VAPOR_PINK : Theme::WHITE), Theme::BG);
-            t.setCursor(nx, ty);
-            t.print(nm);
-            y += rowH;
-            continue;
-        }
-
         // A row the black box kept from an earlier boot is drawn faded: it
         // is history, and it sat beside live rows looking exactly like one.
         const bool kept = d->restored;
@@ -756,52 +704,33 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
             snprintf(lead, sizeof lead, "%s", detectionTypeName(d->type));
         }
         Theme::bodyFontOff(t);
-        t.setTextSize(2);
-        // Room left for the time at the right edge.
-        if (byName) while (lead[0] && t.textWidth(lead) > w - 92) lead[strlen(lead) - 1] = 0;
+        t.setTextSize(Theme::compact() ? 1 : 2);
         t.setTextColor(kept ? dim : Theme::colorFor(d->type), Theme::BG);
         t.setCursor(8, y + topPad);
-        t.print(lead);
-        const int labelEnd = 8 + t.textWidth(lead);
+        // The full name where it fits beside the time, else the short one.
+        const char* what = Plain::name(*d);
+        if (8 + t.textWidth(what) > w - 14 - 5 * 6 * (w >= 480 ? 2 : 1) - 8) what = Plain::shortName(*d);
+        t.print(what);
+        const int labelEnd = 8 + t.textWidth(what);
 
-        // MAC + RSSI line, in the body font (the system font at size 1
-        // everywhere but the large panels). The type, in a category list.
+        // How near and how sure, in the card's own words, then how often. The
+        // address and the numbers are on the card's INFO page.
         Theme::bodyFontOn(t);
-        t.setTextColor(kept ? dim : Theme::WHITE, Theme::BG);
-        char mac[24];
-        if (byName) snprintf(mac, sizeof mac, "%s", detectionTypeName(d->type));
-        else        Privacy::mac(mac, sizeof mac, d->mac);
-        t.setCursor(8, y + detailY);
-        t.print(mac);
-
-        // RSSI — MAC above runs "XX:XX:XX:XX:XX:XX" (17 chars, 102px
-        // in the system font) starting from x=8, so this column can't
-        // start before ~114 without drawing on top of it. Measured, so the
-        // body font's wider digits move the columns with them: 116 and 168
-        // in the system font, as they always were.
-        const int rssiX = 8 + t.textWidth("00:00:00:00:00:00") + 6;
-        const int hitsX = rssiX + t.textWidth("-100dBm") + 10;
+        char near[28];
+        snprintf(near, sizeof near, "%s, %s", Plain::rangeWord(d->rssi), Plain::sureWord(d->conf));
         t.setTextColor(kept ? dim : Theme::CYAN, Theme::BG);
-        t.setCursor(rssiX, y + detailY);
-        t.printf("%ddBm", d->rssi);
-        // Closer or further since a couple of seconds ago, for a row that is
-        // actually here: green up for nearer, red down for further, nothing
+        t.setCursor(8, y + detailY);
+        t.print(near);
+        // Closer or farther since a couple of seconds ago, for a row that is
+        // actually here: green up for nearer, red down for farther, nothing
         // for the few dB of wobble a still device makes. The same arrow, and
         // the same deadband, as the raw scan's NEARBY list.
-        // Once the trail holds the last few readings this is the trend over
-        // them (a cyan dash when it is holding steady); until then, the
-        // two-point arrow so a new row still shows which way it is going.
+        const int hitsX = 8 + t.textWidth("VERY CLOSE, LIKELY") + 16;
         if (!kept && d->active) {
-            const int ax = rssiX + t.textWidth("-100dBm") + 3, ay = y + detailY + (detailH - 7) / 2;
-            int dir;
-            if (d->sparkCount >= 4) dir = Trail::trend(*d);
-            else {
-                const int delta = (int)d->rssi - (int)d->prevRssi;
-                dir = delta >= 4 ? 1 : delta <= -4 ? -1 : 2;
-            }
-            if (dir == 1)       t.fillTriangle(ax, ay + 6, ax + 6, ay + 6, ax + 3, ay, Theme::GREEN);
-            else if (dir == -1) t.fillTriangle(ax, ay, ax + 6, ay, ax + 3, ay + 6, Theme::RED);
-            else if (dir == 0)  t.drawFastHLine(ax, ay + 3, 6, Theme::CYAN);
+            const int delta = (int)d->rssi - (int)d->prevRssi;
+            const int ax = 8 + t.textWidth(near) + 4, ay = y + detailY + (detailH - 7) / 2;
+            if (delta >= 4)       t.fillTriangle(ax, ay + 6, ax + 6, ay + 6, ax + 3, ay, Theme::GREEN);
+            else if (delta <= -4) t.fillTriangle(ax, ay, ax + 6, ay, ax + 3, ay + 6, Theme::RED);
         }
 
         // Hits
@@ -897,6 +826,15 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
         y += rowH;
     }
     Theme::bodyFontOff(t);
+
+    // Room left under the last row: say what a tap does.
+    if (y + 14 <= bodyBottom && w >= 200) {
+        t.setTextSize(1);
+        t.setTextColor(Theme::CYAN, Theme::BG);
+        const char* tip = "Tap a row to open it";
+        t.setCursor((w - t.textWidth(tip)) / 2, y + 5);
+        t.print(tip);
+    }
 
     // Scroll position indicator -- reserved 10px on the right edge
     // (the timestamp column above already stops short of the true

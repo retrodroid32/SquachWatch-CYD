@@ -39,8 +39,8 @@ namespace Theme {
     // above). Deliberately NOT part of the swappable palette — he
     // should look like Squachy no matter which UI theme is active.
     constexpr uint16_t FUR_DARK     = 0x38C0;  // #3d1800 shadow only
-    constexpr uint16_t FUR_MAIN     = 0x5941;  // #5a2808 body/head fill
-    constexpr uint16_t FUR_LIGHT    = 0x9326;  // #965a32 highlight/outline
+    constexpr uint16_t FUR_MAIN     = 0x4920;  // #492400 body/head fill
+    constexpr uint16_t FUR_LIGHT    = 0x9240;  // #924900 highlight/outline (both picked off the 8-bit frame: squachy_look.h has the shades)
     constexpr uint16_t SKIN_TAN     = 0xF60F;  // #f4c07a face patch
     constexpr uint16_t SKIN_DARK    = 0xCB88;  // #c87040 ear inner
 
@@ -186,7 +186,14 @@ namespace Theme {
     // caller skips its own moving background then.
     bool stillBackdrop(TFT_eSPI& t);
     void setCompact(bool on);
+#if defined(ESP_PLATFORM) && !defined(SQW_SMALL)
+    // Never, on a board with a full screen: a constant, so the small
+    // layouts cost those boards nothing.
+    constexpr bool s_compact = false;
+    constexpr bool compact() { return false; }
+#else
     bool compact();
+#endif
     // A panel 320 or more on its SHORT side: the 3.5" boards, 480x320 either
     // way up. The chrome that was drawn for 320x240 -- the XP tiles, his
     // bubble, the pets -- is drawn larger there, because at the same pixel
@@ -194,7 +201,30 @@ namespace Theme {
     void setLarge(bool on);
     bool large();
     int  listRowPad();          // added to the font height for a list row
-    void drawListHeading(TFT_eSPI& t, const char* text, uint16_t color);
+
+    // ---- one look for every page ----
+    // The home screen's own background, knocked back, over the whole page. A
+    // flat fill until pageEngine() has been told what to draw from: main.cpp
+    // withholds it while there is no frame buffer to draw behind.
+    void pageEngine(const DetectionEngine* e);
+    void pageBackdrop(TFT_eSPI& t, uint32_t now);
+    // A page with nothing on it yet: Squachy says what goes there. `shorter` is
+    // for panels without room for him. Serious Mode gets the words alone.
+    void emptyPage(TFT_eSPI& t, uint32_t now, int y0, int y1, const char* says, const char* shorter);
+    // Something solid for words to sit on, so they never run over the scene.
+    void textPanel(TFT_eSPI& t, int y, int h);
+    // The strip along the top: the page's name at the left, the version at
+    // the right, between the corner icons if drawTitleBar() put them there.
+    int  titleBarH();
+    void titleStrip(TFT_eSPI& t, const char* name);
+    // The button every page uses. `off` is one that would do nothing now.
+    // icon: 'w' WiFi, 'b' Bluetooth, 's' squad, '<' go back; 0 for none.
+    void drawPageButton(TFT_eSPI& t, int x, int y, int w, int h, const char* label, bool off = false, char icon = 0);
+    // A page arriving from the right (or back from the left), over the last
+    // drawn frame. For frames redrawn whole every time.
+    void drawTransitionSlide(TFT_eSprite& f, uint32_t elapsedMs, uint32_t totalMs, bool fromLeft);
+    // A screen's name in the row between the corner icons, for the screens
+    // whose rows start right under them.
 
     // The face for running text: paragraphs, captions, status lines. On the
     // large panels the 6x8 system font at size 1 reads at half its size on
@@ -225,7 +255,11 @@ namespace Theme {
     int  bubbleTextH();      // ascent + descent, the rows a line occupies
     int  bubbleAscent();
     void drawListRowPanel(TFT_eSPI& t, int w, int y, int hgt);
-    void drawPinnedBack(TFT_eSPI& t, const char* label);
+    void drawPinnedBack(TFT_eSPI& t);
+    // Fork pages from before upstream v1.57's one-look pass: a plain list
+    // heading, and BACK with its label (the label is no longer drawn).
+    void drawListHeading(TFT_eSPI& t, const char* text, uint16_t color);
+    inline void drawPinnedBack(TFT_eSPI& t, const char*) { drawPinnedBack(t); }
     bool pinnedBackHit(int x, int y, int screenW, int screenH);
 
     // Hides (or restores) the rotate icon drawTitleBar() would

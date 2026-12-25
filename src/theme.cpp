@@ -1,6 +1,10 @@
 // SquachWatch-CYD — theme implementation
 #include "fork_backgrounds.h"   // fork: WATERFALL, SERVER ROOM, ARCADE, PIPES
+#include "plain_words.h"
+#include "due.h"
 #include "theme.h"
+#include "ui_ask.h"
+#include "ota_core.h"
 #include "draw_band.h"
 #include "info_card.h"
 #include "frame_prof.h"
@@ -457,7 +461,69 @@ int listHeadingY(TFT_eSPI& t) {
                    : LIST_TOP + (listHeadingH() - t.fontHeight()) / 2;
 }
 
-void drawListHeading(TFT_eSPI& t, const char* text, uint16_t color) {
+static bool s_barIcons = false;     // drawTitleBar() ran for the page being drawn
+int titleBarH() { return large() ? 20 : 16; }
+void titleStrip(TFT_eSPI& t, const char* name) {
+    const int w = t.width(), h = titleBarH();
+    const int lo = s_barIcons ? TITLE_ICON_W : 0, hi = s_barIcons ? titleBarRightIconsX(w) : w;
+    s_barIcons = false;
+    const uint16_t fill = blend(BG, PURPLE, 70);
+    t.fillRect(lo, 0, hi - lo, h - 1, fill);
+    t.drawFastHLine(lo, h - 1, hi - lo, PURPLE);
+    t.setTextFont(1);
+    t.setTextWrap(false);
+    t.setTextSize(uiTextSize(t, 1));
+    if (t.textWidth(name) > hi - lo - 8) t.setTextSize(1);
+    const int y = (h - t.fontHeight()) / 2;
+    t.setTextColor(WHITE, fill);
+    t.setCursor(lo + 5, y); t.print(name);
+    const int used = lo + 5 + t.textWidth(name);
+    t.setTextSize(1);
+    const char* v = OtaCore::runningVersion();
+    const int vx = hi - 5 - t.textWidth(v);
+    if (vx > used + 12) {
+        t.setTextColor(blend(fill, WHITE, 120), fill);
+        t.setCursor(vx, (h - t.fontHeight()) / 2); t.print(v);
+    }
+}
+
+static const DetectionEngine* s_pageEng = nullptr;
+void pageEngine(const DetectionEngine* e) { s_pageEng = e; }
+void pageBackdrop(TFT_eSPI& t, uint32_t now) {
+    if (!s_pageEng) { t.fillRect(0, 0, t.width(), t.height(), BG); return; }
+    const Palette saved = dimPaletteForOverlay(179);
+    drawActiveBackground(t, now, 0, t.height(), *s_pageEng, DrawBand::has(0, 1));
+    restorePalette(saved);
+    dimRegion(t, 0, 0, t.width(), t.height(), 90);
+}
+void emptyPage(TFT_eSPI& t, uint32_t now, int y0, int y1, const char* says, const char* shorter) {
+    const int w = t.width(), room = y1 - y0;
+    const bool him = !Settings::serious() && room >= 110;
+    bodyFontOn(t);
+    const int lh = t.fontHeight() + 3, x = him && w >= 300 ? w / 3 : 4, pw = w - x - 4;
+    const char* s = room >= 110 ? says : shorter;
+    const int ph = Ask::words(t, s, 0, 0, pw - 14, lh, 12, false) * lh + 11;
+    if (him) {
+        // He is about 58 rows tall at 1.0: as big as what is left allows.
+        const int tall = x > 4 ? room : room - ph - 8;
+        float k = tall / 64.0f;
+        if (k > 2.6f) k = 2.6f;
+        if (k * 40 > (x > 4 ? x : w)) k = (x > 4 ? x : w) / 40.0f;
+        Squachy::drawWaving(t, x > 4 ? w / 6 : w / 2, y1 - 2, now, k);
+    }
+    t.fillRect(x, y0, pw, ph, BG);
+    t.drawRect(x, y0, pw, ph, PURPLE);
+    bodyFontOn(t);
+    t.setTextWrap(false);
+    t.setTextColor(WHITE, BG);
+    Ask::words(t, s, x + 7, y0 + 6, pw - 14, lh, 12, true);
+}
+void textPanel(TFT_eSPI& t, int y, int h) {
+    t.fillRect(3, y, t.width() - 6, h, BG);
+    t.drawRect(3, y, t.width() - 6, h, PURPLE);
+}
+
+void drawListHeading(TFT_eSPI& t, const char* text, uint16_t color) {   // fork pages
     t.setTextSize(large() && fontDelta(Settings::FontKind::TEXT) >= 0 ? 2 : 1);
     t.setTextColor(color, BG);
     t.setCursor(8, listHeadingY(t));
@@ -484,29 +550,34 @@ void drawListRowPanel(TFT_eSPI& t, int w, int y, int hgt) {
     t.drawRect(x0, y + 1, ww, hh, PURPLE);
 }
 
+#if defined(ESP_PLATFORM) && !defined(SQW_SMALL)
+void setCompact(bool) {}
+#else
 static bool s_compact = false;
 void setCompact(bool on) { s_compact = on; }
 bool compact()           { return s_compact; }
+#endif
 static bool s_large = false;
 void setLarge(bool on)   { s_large = on; }
 bool large()             { return s_large; }
 int  listRowPad()        { return s_compact ? 5 : 10; }
 int pinnedBackH(int panelW) { return s_compact ? 18 : (panelW >= 400 ? 36 : PINNED_BACK_H); }
 
-void drawPinnedBack(TFT_eSPI& t, const char* label) {
+// The way out, the same on every page: Settings draws its own to match,
+// because one of its pages splits it in two.
+void drawPinnedBack(TFT_eSPI& t) {
     const int w = t.width(), h = pinnedBackH(w), y = t.height() - h;
+    const uint16_t fill = blend(BG, CYAN, 16);
     t.fillRect(0, y, w, h, BG);
-    t.drawFastHLine(0, y, w, PURPLE);
-    // The font, not just the size. textfont is sticky state on the sprite and
-    // this helper inherits whatever drew last -- and FONT2 renders through
-    // setWindow(), which does not apply the viewport datum, so on the 3.5"'s
-    // second band it lands outside the buffer and draws nothing at all. A
-    // strip with no label on it. Shared helpers say what they want.
+    t.fillRect(3, y + 2, w - 6, h - 4, fill);
+    t.drawRect(3, y + 2, w - 6, h - 4, CYAN);
+    // The font, not just the size: textfont is sticky on the sprite, and
+    // whatever drew last may have left another one on.
     t.setTextFont(1);
     t.setTextSize(s_compact ? 1 : uiMenuTextSize(t));
-    t.setTextColor(CYAN, BG);
-    t.setCursor((w - t.textWidth(label)) / 2, y + (h - t.fontHeight()) / 2);
-    t.print(label);
+    t.setTextColor(CYAN, fill);
+    t.setCursor((w - t.textWidth("< BACK")) / 2, y + (h - t.fontHeight()) / 2);
+    t.print("< BACK");
 }
 
 bool pinnedBackHit(int x, int y, int screenW, int screenH) {
@@ -517,6 +588,7 @@ void drawTitleBar(TFT_eSPI& t, const char* title) {
     (void)title;
     int w = t.width();
     drawSettingsIcon(t, ICON_BOX_H);
+    s_barIcons = true;
     // Gone when rotation is locked, not just on AWOK. It used to keep
     // drawing while locked, on the reasoning that leaving the control
     // visible shows the switch exists -- but the tap handler has always
@@ -552,7 +624,7 @@ uint8_t uiTextSize(TFT_eSPI& t, uint8_t base) {
 }
 
 uint8_t uiMenuTextSize(TFT_eSPI& t) {
-    if (t.height() < 200) s_compact = true;
+    if (t.height() < 200) setCompact(true);
     const int s = (t.width() >= 400 ? 3 : 2) + fontDelta(Settings::FontKind::MENUS);
     return (uint8_t)(s < 1 ? 1 : s > 4 ? 4 : s);
 }
@@ -880,6 +952,55 @@ void drawButton(TFT_eSPI& t, int x, int y, int w, int h,
     t.setCursor(x + (w - tw) / 2, y + (h - th) / 2);
     t.print(label);
     if (font != 1) t.setTextFont(1);
+}
+
+static void pageGlyph(TFT_eSPI& t, char k, int cx, int cy, uint16_t c) {
+    switch (k) {
+        case 'w':                                   // three arcs and a dot
+            for (int i = 0; i < 3; i++) for (int d = -i - 1; d <= i + 1; d++)
+                t.drawPixel(cx + d, cy + 2 - 2 * i + (abs(d) > i ? 1 : 0), c);
+            t.fillRect(cx - 1, cy + 4, 2, 2, c);
+            break;
+        case 'b':                                   // the rune
+            t.drawFastVLine(cx, cy - 5, 11, c);
+            t.drawLine(cx, cy - 5, cx + 3, cy - 2, c); t.drawLine(cx + 3, cy - 2, cx - 3, cy + 3, c);
+            t.drawLine(cx, cy + 5, cx + 3, cy + 2, c); t.drawLine(cx + 3, cy + 2, cx - 3, cy - 3, c);
+            break;
+        case 's':                                   // two heads
+            for (int i = 0; i < 2; i++) { const int x = cx - 3 + i * 6; t.fillCircle(x, cy - 2, 2, c); t.fillRect(x - 2, cy + 2, 5, 3, c); }
+            break;
+        case '<':
+            for (int i = 0; i < 4; i++) t.drawFastVLine(cx - 4 + i, cy - i, 2 * i + 1, c);
+            t.fillRect(cx, cy - 1, 5, 3, c);
+            break;
+    }
+}
+void drawPageButton(TFT_eSPI& t, int x, int y, int w, int h, const char* label, bool off, char icon) {
+#if defined(CARDPUTER_ADV)
+    hotButton(x, y, w, h, label);
+#endif
+    const uint16_t fill = off ? BG : blend(BG, PURPLE, 56), edge = off ? blend(BG, PURPLE, 120) : PURPLE;
+    t.fillRect(x, y, w, h, fill);
+    t.drawRect(x, y, w, h, edge);
+    const int in = icon ? 26 : 0;
+    if (icon) {
+        const int cx = x + 15, cy = y + h / 2;
+        t.fillCircle(cx, cy, h < 20 ? 7 : 9, blend(BG, PURPLE, 130));
+        pageGlyph(t, icon, cx, cy, WHITE);
+    }
+    t.setTextWrap(false);
+    t.setTextFont(1); t.setTextSize(1);
+    uint8_t font = 1, size = 1;
+    if (large() && h >= 20) {
+        t.setTextFont(2);
+        if (t.textWidth(label) > w - 8 - in) t.setTextFont(1);
+        else font = 2;
+    }
+    labelFaceStep(t, label, font, size, w - 8 - in, h - 4);
+    t.setTextColor(off ? blend(BG, WHITE, 100) : WHITE, fill);
+    t.setCursor(icon ? x + in + 5 : x + (w - t.textWidth(label)) / 2, y + (h - t.fontHeight()) / 2);
+    t.print(label);
+    t.setTextFont(1); t.setTextSize(1);
 }
 
 void drawWin95Button(TFT_eSPI& t, int x, int y, int w, int h,
@@ -2235,7 +2356,7 @@ void drawStarfield(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         jNextAt  = now + (uint32_t)random(1500, 4000);
         junkInit = true;
     }
-    if (now >= jNextAt) {
+    if (due(now, jNextAt)) {
         for (uint8_t i = 0; i < NJ; i++) {
             if (jlive[i]) continue;
             // Just off the vanishing point, so it grows out of the tube
@@ -4125,7 +4246,7 @@ void drawAquarium(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
     // for watching the tank, now that it actually reaches the far edge
     // instead of getting stuck oscillating around center (see sharkDir's
     // comment above).
-    if (!sharkActive && now >= sharkNextAt) {
+    if (!sharkActive && due(now, sharkNextAt)) {
         sharkActive = true;
         sharkFast   = false;
         s_sharkHunting = false;             // a fresh crossing, a fresh chance
@@ -4251,7 +4372,7 @@ void summonXyzzy() { if (!s_xyzzyStart) s_xyzzyNextAt = 1; }
 static void drawXyzzy(TFT_eSPI& t, uint32_t now, int yStart, int bandH) {
     if (!s_xyzzyNextAt) s_xyzzyNextAt = now + (uint32_t)random(12000, 24000);
     if (!s_xyzzyStart) {
-        if (now < s_xyzzyNextAt) return;
+        if (pending(now, s_xyzzyNextAt)) return;
         s_xyzzyStart = now ? now : 1;
         s_xyzzyHitAt = 0;
     }
@@ -4299,9 +4420,9 @@ static const uint8_t TERM_COLS  = (SQW_BG_MAX_W >= 600) ? 3 : 2;
 struct TermCol { char lines[TERM_LINES][40]; bool special[TERM_LINES]; uint8_t count; uint32_t lastAdd; };
 
 static void termGenLine(char* out, size_t outSize) {
-    static const char* VERBS[] = { "INIT", "PROBE", "SCAN", "MOUNT", "AUTH", "PARSE", "TRACE", "PING", "SYNC", "LOAD" };
-    static const char* NOUNS[] = { "kernel", "rf-stack", "node", "socket", "buffer", "daemon", "cache", "uplink", "packet", "handshake" };
-    static const char* TAILS[] = { "OK", "DONE", "0x%02X", "READY", "--", "FAIL", "..." };
+    static const char* const VERBS[] = { "INIT", "PROBE", "SCAN", "MOUNT", "AUTH", "PARSE", "TRACE", "PING", "SYNC", "LOAD" };
+    static const char* const NOUNS[] = { "kernel", "rf-stack", "node", "socket", "buffer", "daemon", "cache", "uplink", "packet", "handshake" };
+    static const char* const TAILS[] = { "OK", "DONE", "0x%02X", "READY", "--", "FAIL", "..." };
     const char* v  = VERBS[random(0, 10)];
     const char* n  = NOUNS[random(0, 10)];
     const char* tl = TAILS[random(0, 7)];
@@ -4316,7 +4437,7 @@ static void termGenLine(char* out, size_t outSize) {
 // Rare easter-egg lines — a small chance each new line is one of these
 // instead of the usual generated boot chatter, rendered in a
 // different color so it actually stands out if you're watching.
-static const char* TERM_EGG_LINES[] = {
+static const char* const TERM_EGG_LINES[] = {
     "SQUACHY WAS HERE",
     "// hi mom",
     "sudo make me a squachwich",
@@ -4405,7 +4526,7 @@ void drawTerminalLog(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
         "ROOT SHELL OPEN", "TRACE COMPLETE",
     };
     if (!flashInited) { flashNextAt = now + (uint32_t)random(6000, 14000); flashInited = true; }
-    if (!flashOn && now >= flashNextAt) {
+    if (!flashOn && due(now, flashNextAt)) {
         flashOn = true;
         flashStart = now;
         flashLine = (uint8_t)random(0, 5);
@@ -7464,7 +7585,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
 
     // ---- weather -----------------------------------------------------
     if (step) {
-        if (now >= s_wxNextAt) {
+        if (due(now, s_wxNextAt)) {
             const long r = random(0, 100);
             s_wxTarget = (r < 50) ? 0.12f + (float)random(0, 18) / 100.0f
                        : (r < 82) ? 0.36f + (float)random(0, 24) / 100.0f
@@ -7942,7 +8063,7 @@ void drawSnowfall(TFT_eSPI& t, uint32_t now, int yStart, int yEnd) {
                 Rider& tg = s_rid[s_chaseTgt];
                 // They trade lines the whole way down, alternating, so it
                 // reads as an argument rather than as two monologues.
-                if (now >= s_sayNextAt) {
+                if (due(now, s_sayNextAt)) {
                     if ((s_sayNextAt & 1u) != 0u) {
                         s_saySkiTxt = SKI_TAUNT[random(0, 6)];  s_saySkiTil = now + 1500u;
                     } else {
@@ -9181,7 +9302,7 @@ void drawGibson(TFT_eSPI& t, uint32_t now, int yStart, int yEnd,
         if (i == 0 && locked) {
             t.setTextColor(lockCol);
             t.print("> ");
-            t.print(detectionTypeName(lockType));
+            t.print(Plain::shortName(lockType));
             t.print(" :: LOCKED");
         } else {
             t.setTextColor(blend(BG, GREEN, (uint16_t)(256 - i * 60)));
@@ -9691,6 +9812,25 @@ void drawGlitchText(TFT_eSPI& t, int y, const char* text,
     t.print(text);
 }
 
+void drawTransitionSlide(TFT_eSprite& f, uint32_t elapsedMs, uint32_t totalMs, bool fromLeft) {
+    uint8_t* p = (uint8_t*)f.getPointer();
+    if (!p || elapsedMs >= totalMs) return;
+    // Fast at first and settling: a square curve, over a third of the panel.
+#if defined(ESP_PLATFORM)
+    const int px = f.getColorDepth() / 8;
+#else
+    const int px = 2;                 // the emulator keeps two bytes a pixel at any depth
+#endif
+    const int w = f.width(), h = f.height();
+    const uint32_t left = totalMs - elapsedMs;
+    const int dx = (int)((uint32_t)(w / 3) * left / totalMs * left / totalMs);
+    if (dx <= 0 || px < 1) return;
+    for (int y = 0; y < h; y++, p += w * px) {
+        if (fromLeft) { memmove(p, p + dx * px, (w - dx) * px); memset(p + (w - dx) * px, 0, dx * px); }
+        else          { memmove(p + dx * px, p, (w - dx) * px); memset(p, 0, dx * px); }
+    }
+}
+
 void drawTransitionGlitch(TFT_eSPI& t, uint32_t elapsedMs, uint32_t totalMs) {
     if (elapsedMs >= totalMs) return;
     int w = t.width();
@@ -9832,7 +9972,7 @@ static uint32_t glitchHash(uint32_t x) {
 // see it's already armed instead of re-rolling.
 static bool updateGlitchState(uint32_t now) {
     if (s_glitchNextAt == 0) s_glitchNextAt = now + (uint32_t)random(5000, 10001);
-    if (now >= s_glitchNextAt && now >= s_glitchUntil) {
+    if (due(now, s_glitchNextAt) && due(now, s_glitchUntil)) {
         // Ambient, nobody-asked-for-it bursts always stay mild (level
         // 1) so idle screens read as consistent flavor, not a ramping
         // spectacle -- only an explicit triggerGlitchBurst() call asks
@@ -9841,7 +9981,7 @@ static bool updateGlitchState(uint32_t now) {
         s_glitchUntil  = now + BURST_MS_BY_LEVEL[s_glitchLevel];
         s_glitchNextAt = s_glitchUntil + (uint32_t)random(5000, 10001);
     }
-    return now < s_glitchUntil;
+    return pending(now, s_glitchUntil);
 }
 
 bool glitchActive() {

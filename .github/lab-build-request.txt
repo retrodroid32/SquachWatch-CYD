@@ -1,2 +1,2 @@
-V151-TRIAL-40
-Upstream merge: SPECTRUM mode, Serious Mode, SOUND menu, NEWSROOM squad mail (S3 boards and T-Deck); fork background renamed WATERFALL; install counter on
+V151-TRIAL-41
+Upstream v1.57 work (new Squachy, watch list, plain-English alerts, HUNT rebuilt, Settings pass, NEWSROOM segments); classic CYDs on the updater layout: USB install, Serious Mode and NEWSROOM on them

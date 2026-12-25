@@ -1,7 +1,7 @@
 // SquachWatch-CYD — watched-target alert screen implementation
+#include "plain_words.h"
 #include "ui_watchalert.h"
 #include "theme.h"
-#include "ui_fit.h"
 #include "privacy.h"
 #include "squachy.h"
 #include <Arduino.h>
@@ -55,6 +55,11 @@ static uint32_t s_lineAt   = 0;
 static bool     s_lineFirst = true;
 static char     s_line[96];
 static const uint32_t LINE_MS = 7000;
+static WatchList::Event s_event = WatchList::Event::BACK;
+static uint32_t s_away = 0;
+static bool     s_locked = false;
+void uiWatchAlertSetEvent(WatchList::Event e, uint32_t away, bool locked) { s_event = e; s_away = away; s_locked = locked; }
+static const char* headWord() { return s_event == WatchList::Event::LEFT ? "IT LEFT" : s_event == WatchList::Event::CLOSER ? "CLOSER" : "LOCKED ON"; }
 
 namespace {
 
@@ -73,12 +78,16 @@ WatchView gather(const DetectionEngine& eng) {
     v.type  = DetectionType::UNKNOWN;
     for (uint8_t i = 0; i < eng.logCount(); i++) {
         const Detection* d = eng.logAt(i);
-        if (d && (eng.isWatched(d->mac, true) || eng.isWatched(d->mac, false))) {
+        const int foc = eng.watchFocus();
+        if (d && foc >= 0 && WatchList::mac((uint8_t)foc) && memcmp(d->mac, WatchList::mac((uint8_t)foc), 6) == 0 &&
+            (d->channel == 0) == WatchList::ble((uint8_t)foc)) {
             v.type = d->type;
             if (!v.label || !v.label[0]) v.label = d->name;
             break;
         }
     }
+    // Kept from another day: the log has no row for it, the list knows.
+    if (v.type == DetectionType::UNKNOWN && eng.watchFocus() >= 0) v.type = WatchList::type((uint8_t)eng.watchFocus());
     if (!v.label || !v.label[0]) v.label = "UNKNOWN DEVICE";
     // Every line this screen draws or has Squachy say goes through v.label.
     static char pv[40];
@@ -116,7 +125,7 @@ void fitPrint(TFT_eSPI& t, int x, int y, const char* s, int w, uint8_t size, uin
 // Ten blocks, cold on the left and hot on the right: how close, at a glance.
 void trendLine(TFT_eSPI& t, int x, int y, const WatchView& v, uint16_t col, bool centreIn, int w) {
     char buf[32];
-    const char* word = v.trend > 0 ? "CLOSER" : v.trend < 0 ? "FURTHER" : "HOLDING";
+    const char* word = v.trend > 0 ? "CLOSER" : v.trend < 0 ? "FARTHER" : "STEADY";
     snprintf(buf, sizeof buf, "%d dBm  %s", (int)v.rssi, word);
     t.setTextSize(1);
     t.setTextColor(col);
@@ -195,7 +204,7 @@ void scope(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, const WatchVie
         }
     // A tag on a leader line: what it is, pinned to where it is.
     if (tag && v.type != DetectionType::UNKNOWN) {
-        const char* nm = detectionTypeName(v.type);
+        const char* nm = Plain::shortName(v.type);
         t.setTextSize(1);
         const int lw = t.textWidth(nm) + 6;
         const int dir = (cosf(b) > 0) ? -1 : 1;              // point the tag back toward the middle
@@ -232,7 +241,7 @@ void drawOperator(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int hin
         t.setTextSize(2);
         t.setTextColor(g3);
         t.setCursor(x0, 6);
-        t.print("LOCKED ON");
+        t.print(headWord());
         fitPrint(t, x0, 28, v.label, cw, 1, (uint16_t)0xB7F5, false);
         if (v.haveRssi) trendLine(t, x0, 40, v, g3, false, cw);
         (void)advance; (void)hintY;
@@ -269,12 +278,17 @@ void drawOperator(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int hin
     const int feet = rcy + (int)(26.5f * sc);
     (void)advance;
     Squachy::setHeadset(true);
-    Squachy::drawWaving(t, sx, feet, now, sc, s_line, now - s_lineAt < 2500, 0, false);
+    Squachy::setBubbleSmall(true);    // the big panels' own size covered his face
+    // Up off his face by as much of its two lines as there is room for.
+    int lift = feet - (int)(58.0f * sc) - 2;
+    lift = lift < 0 ? 0 : lift > 60 ? 60 : lift;
+    Squachy::drawWaving(t, sx, feet, now, sc, s_line, now - s_lineAt < 2500, 0, false, lift);
+    Squachy::setBubbleSmall(false);
     Squachy::setHeadset(false);
-    headline(t, rcx, bandBot + 2, "LOCKED ON", g3);
+    headline(t, rcx, bandBot + 2, headWord(), g3);
 
     // Beside the headline: what it is and how strong, then which way.
-    const int nx = rcx + Theme::bangersTextWidth("LOCKED ON", Theme::BangersSize::MD) / 2 + 10;
+    const int nx = rcx + Theme::bangersTextWidth(headWord(), Theme::BangersSize::MD) / 2 + 10;
     const int nw = w - nx - 6;
     char nb[40];
     if (v.haveRssi) snprintf(nb, sizeof nb, "%s  %d dBm", v.label, (int)v.rssi);
@@ -282,7 +296,7 @@ void drawOperator(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int hin
     Theme::bodyFontOn(t);
     fitPrint(t, nx, bandBot + 4, nb, nw, 1, (uint16_t)0xB7F5, false);
     if (v.haveRssi) {
-        const char* word = v.trend > 0 ? "CLOSER" : v.trend < 0 ? "FURTHER" : "HOLDING";
+        const char* word = v.trend > 0 ? "CLOSER" : v.trend < 0 ? "FARTHER" : "STEADY";
         const uint16_t ac = v.trend > 0 ? (uint16_t)0xF920 : v.trend < 0 ? g3 : (uint16_t)0xB7F5;
         const int ay = bandBot + 8 + t.fontHeight();
         if (v.trend > 0)      t.fillTriangle(nx, ay + 7, nx + 6, ay + 7, nx + 3, ay, ac);
@@ -298,165 +312,11 @@ void drawOperator(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, int hin
 
 }  // namespace
 
-// WATCH TARGETS order and scroll: rebuilt every draw, read by the hit test.
-static uint8_t s_watchOrder[DetectionEngine::WATCH_TARGET_CAP] = {0};
-static uint8_t s_watchCount = 0;
-static uint8_t s_watchScroll = 0;
-
-void uiWatchAlertInit(TFT_eSPI& t, bool resetRosterScroll) {
+void uiWatchAlertInit(TFT_eSPI& t) {
     t.fillRect(0, 0, t.width(), t.height(), Theme::BLACK);
     s_lineStep = 0;
     s_lineFirst = true;
-    if (resetRosterScroll) s_watchScroll = 0;
 }
-
-// ---- WATCH TARGETS (from the fork) ------------------------------------------
-static void watchListGeom(TFT_eSPI& t, int w, int h, int& top, int& bottom, int& rowH, int& visible) {
-    Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
-    top = 24;
-    bottom = bar.y - 4;
-    t.setTextSize(2); const int nameH = t.fontHeight();
-    t.setTextSize(1); const int detailH = t.fontHeight();
-    rowH = nameH + detailH + 5;
-    visible = (bottom - top) / rowH;
-    if (visible < 1) visible = 1;
-}
-
-static int watchScore(const DetectionEngine::WatchTargetInfo& info, uint32_t now) {
-    if (!info.seen || now - info.lastSeenMs > 10000) return -200;
-    return (int)info.rssi;
-}
-
-static void buildWatchOrder(const DetectionEngine& eng, uint32_t now) {
-    s_watchCount = eng.watchTargetCount();
-    for (uint8_t i=0;i<s_watchCount;i++) s_watchOrder[i]=i;
-    for (uint8_t i=1;i<s_watchCount;i++) {
-        const uint8_t key=s_watchOrder[i];
-        DetectionEngine::WatchTargetInfo ki; eng.watchTargetInfo(key,ki);
-        const int ks=watchScore(ki,now);
-        uint8_t j=i;
-        while(j>0){
-            DetectionEngine::WatchTargetInfo pi; eng.watchTargetInfo(s_watchOrder[j-1],pi);
-            if(watchScore(pi,now)>=ks) break;
-            s_watchOrder[j]=s_watchOrder[j-1]; j--;
-        }
-        s_watchOrder[j]=key;
-    }
-}
-
-static void drawWatchTrend(TFT_eSPI& t,int x,int y,const DetectionEngine::WatchTargetInfo& info){
-    RssiTrend tr=info.trend;
-    if(tr==RssiTrend::UNKNOWN && info.samples>=2){
-        const int d=(int)info.rssi-(int)info.previousRssi;
-        if(d>=4) tr=RssiTrend::APPROACHING; else if(d<=-4) tr=RssiTrend::MOVING_AWAY;
-    }
-    if(tr==RssiTrend::APPROACHING) t.fillTriangle(x,y+7,x+8,y+7,x+4,y,Theme::GREEN);
-    else if(tr==RssiTrend::MOVING_AWAY) t.fillTriangle(x,y,x+8,y,x+4,y+7,Theme::RED);
-    else if(tr==RssiTrend::STEADY) t.drawFastHLine(x,y+4,8,Theme::CYAN);
-}
-
-static void drawWatchList(TFT_eSPI& t,uint32_t now,const DetectionEngine& eng){
-    const int w=t.width(),h=t.height();
-
-    // Same full-frame ownership rule as the HUNT roster. The title helper
-    // assumes its caller has already painted the background, and the old
-    // body-only clear left stale CLEAR/alert pixels in the uncovered bands.
-    t.fillRect(0,0,w,h,Theme::BG);
-    Theme::drawTitleBar(t,">> WATCH TARGETS <<");
-    int top,bottom,rowH,visible; watchListGeom(t,w,h,top,bottom,rowH,visible);
-    buildWatchOrder(eng,now);
-    const int maxScroll=s_watchCount>visible?s_watchCount-visible:0;
-    if(s_watchScroll>maxScroll)s_watchScroll=(uint8_t)maxScroll;
-
-    for(uint8_t row=0;row<(uint8_t)visible;row++){
-        const uint8_t pos=(uint8_t)(s_watchScroll+row); if(pos>=s_watchCount)break;
-        DetectionEngine::WatchTargetInfo info; if(!eng.watchTargetInfo(s_watchOrder[pos],info))continue;
-        const int y=top+row*rowH; const bool fresh=info.seen && now-info.lastSeenMs<=10000;
-        t.drawFastHLine(6,y+rowH-1,w-12,Theme::PURPLE);
-        char fitted[28]; t.setTextSize(2);
-        char pv[40];
-        UiFit::fitMid(fitted,sizeof fitted,Privacy::name(info.label, pv, sizeof pv),UiFit::chars(w-104,2));
-        t.setTextColor(Theme::WHITE,Theme::BG); t.setCursor(8,y+1); t.print(fitted);
-        char rbuf[16]; if(fresh)snprintf(rbuf,sizeof rbuf,"%d dBm",(int)info.rssi); else if(info.seen)snprintf(rbuf,sizeof rbuf,"OUT"); else snprintf(rbuf,sizeof rbuf,"WAIT");
-        const int rw=t.textWidth(rbuf); t.setTextColor(fresh?Theme::CYAN:Theme::AMBER,Theme::BG); t.setCursor(w-rw-24,y+1); t.print(rbuf);
-        if(fresh)drawWatchTrend(t,w-17,y+5,info);
-        t.setTextSize(1); t.setTextColor(Theme::VAPOR_PURPLE,Theme::BG); t.setCursor(8,y+18);
-        t.print(info.kind==DetectionEngine::WatchKind::BLE?"BLE":"WIFI");
-        if(info.seen){ const uint32_t age=(now-info.lastSeenMs)/1000; t.printf("   seen %lus ago",(unsigned long)age); }
-        else t.print("   waiting for signal");
-        // The pill dot can represent several devices. Identify each
-        // unacknowledged target without sacrificing its RSSI reading.
-        if (info.needsAcknowledgement) {
-            t.setTextColor(Theme::AMBER,Theme::BG);
-            t.setCursor(w-15,y+18);
-            t.print("!");
-        }
-    }
-    Theme::ButtonBarGeom bar=Theme::computeButtonBar(w,h);
-    const int bw=120,bx=(w-bw)/2; Theme::drawButton(t,bx,bar.y,bw,bar.h,"[ BACK ]",false);
-}
-
-bool uiWatchAlertListHitBack(int x,int y,int screenW,int screenH){
-    Theme::ButtonBarGeom bar=Theme::computeButtonBar(screenW,screenH);
-    const int bw=120,bx=(screenW-bw)/2;
-    return x>=bx&&x<=bx+bw&&y>=bar.y&&y<screenH;
-}
-
-bool uiWatchAlertListTargetAt(TFT_eSPI& t, int x, int y,
-                              const DetectionEngine& eng,
-                              DetectionEngine::WatchTargetInfo& target) {
-    int top, bottom, rowH, visible;
-    watchListGeom(t, t.width(), t.height(), top, bottom, rowH, visible);
-    if (x < 6 || x >= t.width() - 6 || y < top || y >= bottom) return false;
-    const int row = (y - top) / rowH;
-    if (row < 0 || row >= visible) return false;
-    // The index ordering comes from the most recently drawn frame. A copy
-    // of the selected MAC+radio kind is kept when the long press starts.
-    const int idx = (int)s_watchScroll + row;
-    if (idx >= s_watchCount) return false;
-    return eng.watchTargetInfo(s_watchOrder[idx], target);
-}
-
-static void watchMenuRect(int w, int h, int& x, int& y) {
-    x = (w - 214) / 2;
-    y = (h - 168) / 2;
-}
-void uiWatchAlertListActionMenu(TFT_eSPI& t, const char* name) {
-    const int w=t.width(), h=t.height();
-    int x,y; watchMenuRect(w,h,x,y);
-    t.fillRoundRect(x,y,214,168,5,Theme::BG);
-    t.drawRoundRect(x,y,214,168,5,Theme::CYAN);
-    t.setTextSize(1); t.setTextWrap(false);
-    t.setTextColor(Theme::CYAN,Theme::BG);
-    const char* title="WATCH DEVICE";
-    t.setCursor(x+(214-t.textWidth(title))/2,y+8); t.print(title);
-    char label[25];
-    snprintf(label,sizeof label,"%s",name?name:"");
-    while(label[0] && t.textWidth(label)>202) label[strlen(label)-1]=0;
-    t.setTextColor(Theme::WHITE,Theme::BG);
-    t.setCursor(x+(214-t.textWidth(label))/2,y+23); t.print(label);
-    Theme::drawButton(t,x+9,y+40,196,32,"OPEN ALERT",false);
-    Theme::drawButton(t,x+9,y+80,196,32,"REMOVE FROM WATCH",false);
-    Theme::drawButton(t,x+9,y+120,196,32,"CANCEL",false);
-}
-WatchListAction uiWatchAlertListActionHit(int tx,int ty,int w,int h) {
-    int x,y; watchMenuRect(w,h,x,y);
-    if (tx<x+9 || tx>=x+205) return WatchListAction::NONE;
-    if (ty>=y+40 && ty<y+72) return WatchListAction::OPEN_ALERT;
-    if (ty>=y+80 && ty<y+112) return WatchListAction::REMOVE;
-    if (ty>=y+120 && ty<y+152) return WatchListAction::CANCEL;
-    return WatchListAction::NONE;
-}
-
-void uiWatchAlertListScroll(int delta){
-    int n=(int)s_watchScroll+delta; if(n<0)n=0; if(n>=s_watchCount)n=s_watchCount?s_watchCount-1:0; s_watchScroll=(uint8_t)n;
-}
-
-void uiWatchListTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
-    drawWatchList(t, now, eng);
-}
-
-
 
 void uiWatchAlertTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool advance) {
     const int w = t.width(), h = t.height();
@@ -470,11 +330,20 @@ void uiWatchAlertTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, boo
         const WatchView v = gather(eng);
         switch (s_lineStep) {
             case 0:
-                snprintf(s_line, sizeof s_line, "Heads up! The %s you're watching is back in range.", v.label);
+                if (s_event == WatchList::Event::LEFT)
+                    snprintf(s_line, sizeof s_line, "%s is gone. Not a peep for two minutes.", v.label);
+                else if (s_event == WatchList::Event::CLOSER)
+                    snprintf(s_line, sizeof s_line, "%s just moved a lot closer. To us. On purpose?", v.label);
+                else if (s_away >= 7200)
+                    snprintf(s_line, sizeof s_line, "%s is back! Gone %lu %s. No postcard.", v.label,
+                             (unsigned long)(s_away >= 172800 ? s_away / 86400 : s_away / 3600), s_away >= 172800 ? "days" : "hours");
+                else
+                    snprintf(s_line, sizeof s_line, "Heads up! %s is back in range.", v.label);
                 break;
             case 1:
                 snprintf(s_line, sizeof s_line, "%s",
-                         v.trend > 0 ? "It's getting closer. The nearer the middle, the nearer to you."
+                         s_event == WatchList::Event::LEFT ? "That dot is the last place I heard it. After that, nothing."
+                       : v.trend > 0 ? "It's getting closer. The nearer the middle, the nearer to you."
                        : v.trend < 0 ? "It's moving away. The dot drifts out as it goes."
                                      : "It's holding still. The nearer the middle, the nearer to you.");
                 break;
@@ -482,7 +351,7 @@ void uiWatchAlertTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, boo
 #if defined(SQW_SMALL)
                 snprintf(s_line, sizeof s_line, "BACK closes this. The button stops watching it.");
 #else
-                snprintf(s_line, sizeof s_line, "Tap anywhere to close this. The button stops watching it.");
+                snprintf(s_line, sizeof s_line, s_locked ? "Tap anywhere to close this." : "Tap anywhere to close this. The button stops watching it.");
 #endif
                 break;
         }
@@ -494,7 +363,7 @@ void uiWatchAlertTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, boo
     if (Theme::compact()) {
         int bx, by, bw, bh;
         removeRect(t, bx, by, bw, bh);
-        Theme::drawButton(t, bx, by, bw, bh, removeLabel(t, bw), false, 1);
+        if (!s_locked) Theme::drawButton(t, bx, by, bw, bh, removeLabel(t, bw), false, 1);
         return;
     }
 #if defined(SQW_SMALL)
@@ -507,6 +376,7 @@ void uiWatchAlertTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, boo
     t.setCursor((w - t.textWidth(tapMsg)) / 2, hintY);
     t.print(tapMsg);
     Theme::bodyFontOff(t);
+    if (s_locked) return;
     int bx, by, bw, bh;
     removeRect(t, bx, by, bw, bh);
     Theme::drawButton(t, bx, by, bw, bh, removeLabel(t, bw), false);

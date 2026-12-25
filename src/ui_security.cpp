@@ -2,6 +2,7 @@
 #include "fork_backgrounds.h"   // fork: SPECTRUM, SERVER ROOM, ARCADE, PIPES
 #include "ui_security.h"
 #include "ui_scroll.h"
+#include "ui_ask.h"
 #include "theme.h"
 #include "settings.h"
 #include "security.h"
@@ -9,6 +10,9 @@
 
 static const int TOP_MARGIN = 16;
 static int g_scroll = 0;
+static SecurityRow s_ask = SecurityRow::NONE;
+void uiSecurityAsk(SecurityRow r) { s_ask = r; }
+SecurityRow uiSecurityAsking()    { return s_ask; }
 
 static uint8_t rowCount() { return (uint8_t)SecurityRow::COUNT; }
 static SecurityRow rowAt(uint8_t i) { return (SecurityRow)i; }
@@ -25,6 +29,7 @@ static void computeGeom(TFT_eSPI& t, int screenH, int& top, int& bodyBottom, int
 
 void uiSecurityInit(TFT_eSPI& t) {
     g_scroll = 0;
+    s_ask = SecurityRow::NONE;
     t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
 }
 
@@ -134,7 +139,7 @@ void uiSecurityTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
     Theme::restorePalette(saved);
 
     Theme::drawTitleBar(t, ">> SECURITY <<");
-    Theme::drawListHeading(t, "SECURITY", Theme::VAPOR_PURPLE);
+    Theme::titleStrip(t, "SECURITY");
 
     const bool compact = (w < 300);
     uint8_t n = rowCount();
@@ -146,7 +151,11 @@ void uiSecurityTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
         y += rowH; idx++; visibleCount++;
     }
     Theme::drawScrollbar(t, w - 4, top, bodyBottom - top, n, visibleCount, g_scroll);
-    Theme::drawPinnedBack(t, "[ BACK ]");
+    Theme::drawPinnedBack(t);
+    if (s_ask == SecurityRow::WIPE_ON_FAIL)
+        Ask::draw(t, { "WIPE AFTER 10", "+erase after 10 wrong PINs\n+erase WiFi and squad phrase\n+erase LOG and ignore list\n-ask again when it happens\nThere is no getting it back.", "TURN ON", "LEAVE OFF", true });
+    else if (s_ask == SecurityRow::DURESS_PIN)
+        Ask::draw(t, { "DURESS PIN", "A second PIN, for when somebody makes you unlock it.\n+open the board like normal\n+erase WiFi, squad, LOG, ignores\n-show that it did", "SET ONE", "NOT NOW", true });
 }
 
 SecurityRow uiSecurityHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
