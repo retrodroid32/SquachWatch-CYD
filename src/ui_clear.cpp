@@ -1,7 +1,8 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — clear (idle) screen implementation
 #include "ui_clear.h"
 #include "ui_log.h"     // a category CLR restarts its pill (fork extra)
-#if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQW_LORA_PAGES
 #include "ui_lorachat.h"   // the LORA n NEW pill: the tiles drop under it while it is up
 #endif
 #include "clock.h"      // the watch's corner clock
@@ -15,6 +16,7 @@
 // above where the rest of this file pulls these in.
 #include "theme.h"
 #include "security.h"   // the lock icon the counter tiles keep clear of
+#include "serious.h"
 #include "settings.h"
 #include "meshtalk.h"
 #if SQUACH_MESH
@@ -2191,7 +2193,7 @@ static void drawBatteryGauge(TFT_eSPI& t, uint32_t now) {
 #if defined(TWATCH_S3)
 void twatchGpsBadge(TFT_eSPI& t);   // main.cpp: the GPS counter, top centre, while the GPS is on
 #endif
-#if SQUACH_LORA && (defined(TWATCH_S3) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQUACH_LORA && (defined(TWATCH_S3) || SQW_LORA_PAGES)
 void twatchLoraBadge(TFT_eSPI& t);  // main.cpp: LORA n NEW, under it, while chats are unread
 #endif
 #if defined(TWATCH_S3)
@@ -5255,8 +5257,8 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
 #else
     const bool tilesLow = eng.watchTargetCount() > 0 ||
                           eng.huntTargetCount() > 0
-#if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
-                          || Settings::loraListen() != 0   // the LORA pill is up whenever the radio is on (2026-10-15)
+#if SQW_LORA_PAGES
+                          || (Settings::loraListen() != 0 && loraFitted())   // the LORA pill is up whenever the radio is on (2026-10-15)
 #endif
                           ;
 #endif
@@ -5360,7 +5362,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
 #if defined(CYD_GPS)
     if (DrawBand::has(0, titleBottom)) s_cornerClockPillR = drawGpsLabel(t, w);
 #endif
-#if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))
+#if SQW_LORA_PAGES
     twatchLoraBadge(t);   // LORA n NEW, under the GPS label, under the bubbles
 #endif
     // Everything from here that moves by the call, not by the clock, moves
@@ -5956,7 +5958,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // strip under them every frame, margins and gaps included. Each
     // button fills its own box, so the labels stay on a dark ground.
     if (DrawBand::has(bar.y, bar.y + bar.h) && !s_fob)
-        Theme::drawButtonBar(t, ButtonId::NONE,
+        Theme::drawButtonBar(t, Squachy::pointsAtMode() && !scanMenu && (millis() / 400) % 2 ? ButtonId::CLR : ButtonId::NONE,
                              scanMenu ? Theme::ButtonBarMode::SCAN_PICKER : Theme::ButtonBarMode::MAIN);
 #if SQUACH_MESH
     // Last, so it sits over the counters and the buttons -- which it has

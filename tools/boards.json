@@ -37,7 +37,13 @@
     "         not only when a pull request changes it.",
     "updater  the board runs the updater layout (partitions_updater.csv): CI also",
     "         builds the env with SQW_UPDATER=1, and the manifest flashes it at",
-    "         0x10000 as <env>-updater.bin, with SquachWatch at 0x110000."
+    "         0x10000 as <env>-updater.bin, with SquachWatch at 0x110000.",
+    "frozen   an old two-slot classic build (the stepping stone: it only moves a",
+    "         board onto the updater layout, see include/ota_move.h), built for",
+    "         the last time in this release. Once that release exists, CI stops",
+    "         building it and every later release reuses those files: signed",
+    "         again, stamped with the new version, same bytes. Until it exists",
+    "         (and in that release itself) the board builds as usual."
   ],
   "families": {
     "esp32":   { "name": "ESP32 CYDs",  "pick": "cyd-fast"   },
@@ -46,15 +52,17 @@
     "esp32p4": { "name": "ESP32-P4",    "pick": "tab5"       }
   },
   "boards": [
-    { "env": "cyd",               "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true,
+    { "env": "cyd", "next": "cyd-std-next", "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true,
       "files": ["include/cyd_user_setup.h"] },
-    { "env": "cyd32-st7798",    "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true,
+    { "env": "cyd32-st7798", "next": "cyd32-st7798-next", "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true,
       "files": ["include/cyd32_st7798_user_setup.h"] },
-    { "env": "cyd-std-next",     "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "upstream", "merged": true, "updater": true,
+    { "env": "cyd32-st7798-next", "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true, "updater": true,
+      "files": ["include/cyd32_st7798_user_setup.h", "partitions_updater.csv", "src/updater_main.cpp", "src/updater_screen.cpp", "include/updater_screen.h", "include/updater_art.h", "*/ota_move.*"] },
+    { "env": "cyd-std-next",     "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true, "updater": true,
       "files": ["include/cyd_user_setup.h", "partitions_updater.csv", "src/updater_main.cpp", "src/updater_screen.cpp", "include/updater_screen.h", "include/updater_art.h", "*/ota_move.*"] },
-    { "env": "cyd-ili9341",       "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true,
+    { "env": "cyd-ili9341", "next": "cyd-ili9341-next", "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true,
       "files": ["include/cyd_ili9341_user_setup.h"] },
-    { "env": "cyd-ili9341-next", "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "upstream", "merged": true, "updater": true,
+    { "env": "cyd-ili9341-next", "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true, "updater": true,
       "files": ["include/cyd_ili9341_user_setup.h", "partitions_updater.csv", "src/updater_main.cpp", "src/updater_screen.cpp", "include/updater_screen.h", "include/updater_art.h", "*/ota_move.*"] },
     { "env": "awok", "next": "awok-next",              "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "upstream", "merged": true, "lab": false,
       "files": ["include/awok_user_setup.h"] },

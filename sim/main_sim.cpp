@@ -22,6 +22,7 @@
 #include <TFT_eSPI.h>
 #include "theme.h"
 #include "december.h"
+#include "serious.h"
 #include "settings.h"
 #include "squachy.h"
 #include "pet.h"
@@ -39,6 +40,9 @@
 #include "trail.h"
 #include "places.h"   // simMakeDetection(), for --alert on a kind the seeds lack
 #include "ui_diary.h"
+#include "ui_spectrum.h"
+#include "spectrum_model.h"
+#include "spectrum_sigs.h"
 #include "ui_hunt.h"
 #include "ui_rawscan.h"
 #include "squachmesh.h"
@@ -168,6 +172,9 @@ static std::vector<uint8_t> toRgb888(const std::vector<uint16_t>& src) {
     std::vector<uint8_t> out;
     out.reserve(src.size() * 3);
     for (uint16_t v : src) {
+#if SQW_SERIOUS
+        v = Serious::look(v);   // what the frame push's colour table does on a board
+#endif
         uint8_t r = (v >> 11) & 0x1F, g = (v >> 5) & 0x3F, b = v & 0x1F;
         out.push_back((uint8_t)((r << 3) | (r >> 2)));
         out.push_back((uint8_t)((g << 2) | (g >> 4)));
@@ -656,6 +663,13 @@ int main(int argc, char** argv) {
     if (getenv("SQUACHSIM_PRIVACY") && !Settings::privacyMode()) Settings::togglePrivacyMode();
     // SQUACHSIM_TERMINAL=1: TERMINAL MODE on (the dashboard in Squachy's place).
     // Set either way, since the NVS shim may remember a previous run.
+#if SQW_SERIOUS
+    // SQUACHSIM_SERIOUS=0..2: SERIOUS MODE on, in that look.
+    { extern void uiTerminalAirSim(int, uint8_t); for (int i = 0; i < 60; i++) uiTerminalAirSim(i, (uint8_t)(14 + i * 13 % 11 + (i > 22 && i < 34 ? 30 + i * 7 % 13 : 0))); }
+    Settings::setSerious(false);
+    if (const char* sr = getenv("SQUACHSIM_SERIOUS")) { Settings::setSerious(true); while (Settings::seriousLook() != atoi(sr) % 3) Settings::stepSeriousLook(); }
+    else
+#endif
     if ((getenv("SQUACHSIM_TERMINAL") != nullptr) != Settings::boringMode()) Settings::toggleBoringMode();
     // SQUACHSIM_TMSORT=3 (or 3-): the terminal LOG sorted by that heading, 0 TIME .. 3 dBm; '-' flips it.
     if (const char* ts = getenv("SQUACHSIM_TMSORT")) uiTerminalSetSort((uint8_t)atoi(ts), strchr(ts, '-') ? -1 : 1);
@@ -767,6 +781,7 @@ int main(int argc, char** argv) {
     }
 
     if (onboard) Squachy::trigger(Squachy::Event::BOOTED);
+    if (getenv("SQUACHSIM_NEWSTIP")) Squachy::armNewsTip();   // he brings up NEWSROOM, 20 s in
     // Runs every pose he has back to back, which is the only way to see
     // the whole set -- most are gated behind random idle rolls.
     if (showoff) Squachy::startShowOff();
@@ -807,6 +822,8 @@ int main(int argc, char** argv) {
     // same clock, which is what they are on the device.
     SimClock::virtualTime = true;
     SimClock::nowMs       = now;
+    // SQUACHSIM_EPOCH on the home screen: what he says at a given hour.
+    if (screen == "clear") if (const char* ep = getenv("SQUACHSIM_EPOCH")) Clock::setEpoch((uint32_t)strtoul(ep, nullptr, 10));
 
     // The LORA page's compose line, typed: one key every two frames from the
     // capture (SQUACHSIM_LORATYPE), then Enter.
@@ -827,12 +844,11 @@ int main(int argc, char** argv) {
         if      (screen == "clear")    { Theme::setRedGlyph(!Squachy::th3Unlocked()); uiClearEmoteTick(t); uiClearTick(frame, t, engine, true, false);
                                          if (headsUp || simToast || getenv("SQUACHSIM_POWEROFF")) Theme::drawToast(frame, t); }
         else if (screen == "log") {
-            const bool info = (infoType >= 0);
-            const DetectionType it = info ? (DetectionType)infoType : DetectionType::UNKNOWN;
-            uiLogTick(frame, t, engine, 0, false, "", info,
-                      info ? detectionTypeName(it) : nullptr,
-                      info ? DetectionInfo::explainLive(it, engine) : "",
-                      false, false, false);   // no confirm panel in the sim: nothing watched, nothing hunted
+            uiLogTick(frame, t, engine);
+            // --info on this screen: the MORE INFO panel by itself, for the clips.
+            if (infoType >= 0)
+                Theme::drawInfoPanel(frame, frame.width(), frame.height(), t, detectionTypeName((DetectionType)infoType),
+                                     DetectionInfo::explainLive((DetectionType)infoType, engine));
         }
         else if (screen == "alert")    {
             // SQUACHSIM_SNOOZE=1: SNOOZE tapped, its four time chips up.
@@ -885,6 +901,30 @@ int main(int argc, char** argv) {
         else if (screen == "diary")    uiDiaryTick(frame, t, engine);
         else if (screen == "desk")     uiDeskTick(frame, t, engine);
         else if (screen == "signal")   {
+            // SQUACHSIM_MAILAT="ms:NAME:TEXT;ms:NAME:#6": squad messages arriving
+            // at those show times ("#6" is canned line 6). Needs --msgs.
+            if (const char* mails = getenv("SQUACHSIM_MAILAT")) {
+                static uint32_t m0 = t, lastM = t; static uint32_t ctr = 100;
+                if (!Settings::meshTransmit() && getenv("SQUACHSIM_TX")) { const uint8_t own[6] = { 0x24, 0x0A, 0xC4, 0x01, 0x02, 0x03 }; MeshTalk::setOwnMac(own); Settings::setMeshConsent(true); if (!Settings::meshTransmit()) Settings::cycleMeshTransmit(); }   // answers can go out
+                for (const char* p = mails; p && *p; ) {
+                    unsigned ms = 0; char who[13] = "", txt[60] = "";
+                    if (sscanf(p, "%u:%12[^:]:%59[^;]", &ms, who, txt) == 3 && t - m0 >= ms && (lastM - m0 < ms || (t == m0 && !ms))) {
+                        const uint8_t from[6] = { 0x24, 0x0A, 0xC4, 0xBF, (uint8_t)who[0], (uint8_t)who[1] };
+                        if (txt[0] == '#') {
+                            uint8_t f[MeshMsg::CANNED_FRAME_LEN];
+                            MeshTalk::onFrame(from, f, MeshMsg::sealCanned(MeshCrypto::impl(), from, ctr++, (uint8_t)atoi(txt + 1), f, sizeof f), who);
+                        } else {
+                            const uint8_t total = MeshMsg::textParts(txt);
+                            if (!total) fprintf(stderr, "MAILAT: not a message: %s\n", txt);
+                            for (uint8_t q = 0; q < total; q++) { uint8_t f[MeshMsg::TEXT_FRAME_LEN]; MeshTalk::onFrame(from, f, MeshMsg::sealTextPart(MeshCrypto::impl(), from, ctr + q, txt, q, total, f, sizeof f), who); }
+                            ctr += total;
+                        }
+                        MeshTalk::tick(millis());
+                    }
+                    p = strchr(p, ';'); if (p) p++;
+                }
+                lastM = t;
+            }
             // SQUACHSIM_SIGTAPS="ms:x:y;ms:x:y": taps at those show times, for
             // filming the remote and the call-in line.
             static uint32_t t0 = t;
@@ -897,10 +937,58 @@ int main(int argc, char** argv) {
                 }
                 lastT = t;
             }
+            if (uiSignalTakeMenu()) fprintf(stderr, "[sim] remote MENU: the board opens Settings here\n");
+            if (uiSignalTakeMode()) fprintf(stderr, "[sim] remote MODE: the board steps to TERMINAL MODE here\n");
             uiSignalTick(frame, t, engine);
         }
         else if (screen == "zonecard") { uiClearTick(frame, t, engine, true, false); uiZoneCardDraw(frame, t); }
         else if (screen == "holidaycard") { December::setForce(1); uiClearTick(frame, t, engine, true, false); December::cardDraw(frame, t); }
+        else if (screen == "spectrum") {
+            // SQUACHSIM_SPECTRUM=quiet|wifi|camera|jammer: a made-up band.
+            // SQUACHSIM_SPECMARK=MHz puts the marker on.
+            static bool started = false;
+            const char* sc = getenv("SQUACHSIM_SPECTRUM"); if (!sc) sc = "wifi";
+            static TFT_eSprite* glass = &frame;
+            auto out = [](int y, int w, int n, uint16_t* px) { for (int j = 0; j < n; j++) for (int x = 0; x < w; x++) glass->drawPixel(x, y + j, px[j * w + x]); };
+            const bool first = !started;
+            if (!started) { SpectrumModel::reset(); SpectrumSigs::reset(); uiSpectrumInit(&frame, frame.width(), frame.height()); frame.setColorDepth(16); started = true; }
+            static uint32_t rs = 7; auto rnd = [&](int n) { rs = rs * 1103515245u + 12345u; return (int)((rs >> 16) % (uint32_t)n); };
+            static uint32_t n = 0; n++;
+            static int bt[6];
+            for (int& b : bt) b = rnd(SpectrumModel::BINS);
+            const bool ovOn = rnd(100) < 55; const int ovAt = 2450 + rnd(16);
+            const bool ap1 = rnd(100) < 22, ap6 = rnd(100) < 9, ap11 = rnd(100) < 55;
+            for (int h = 0; h < SpectrumModel::HOPS; h++) {
+                uint8_t lv[SpectrumModel::HOP_MAX], hit[SpectrumModel::HOP_MAX];
+                for (int i = 0; i < SpectrumModel::hopBins(h); i++) {
+                    const int b = SpectrumModel::HOP_AT[h] + i;
+                    int v = rnd(5), pct = 0;
+                    auto hump = [&](int mhz, int half, int top, int duty) {
+                        const int d = abs(b - SpectrumModel::mhzBin(mhz)), e = half * 64 / 10;
+                        if (d < e + 14) { const int x = d < e ? top : top - (d - e) * 6; if (x + rnd(7) > v) v = x + rnd(9) - 4; if (d < e && pct < duty) pct = duty; }
+                    };
+                    if (strcmp(sc, "quiet")) {
+                        if (ap1) hump(2412, 8, 34, 40); if (ap6) hump(2437, 8, 26, 30); if (ap11) hump(2462, 8, 70, 60);
+                        for (int k = 0; k < 6; k++) if (abs(b - bt[k]) < 4) { v = 40 + rnd(20); pct = 60; }
+                    }
+                    if (!strcmp(sc, "camera")) hump(2432, 4, 62, 100);
+                    if (!strcmp(sc, "oven") && ovOn) hump(ovAt, 6, 58, 80);
+                    if (!strcmp(sc, "jammer")) { v = 52 + rnd(26); pct = 100; }
+                    lv[i] = (uint8_t)(v < 0 ? 0 : v); hit[i] = (uint8_t)(pct * 16 / 100);
+                }
+                SpectrumModel::feed(h, lv, hit, 16);
+            }
+            SpectrumModel::endSweep(n * 60);
+            SpectrumSigs::endSweep(n * 60);
+            uiSpectrumPushRow(n * 60);
+            // SQUACHSIM_SPECKEYS: uiSpectrumKey()'s letters, pressed 40 frames before the end.
+            // SQUACHSIM_SPECTAP=x,y: a tap 10 frames before it.
+            const char* tapAt = getenv("SQUACHSIM_SPECTAP"); int tx = 0, ty = 0;
+            if (first && getenv("SQUACHSIM_SPECMARK")) { uiSpectrumDraw(out, n * 60); const int mx = (int)((atof(getenv("SQUACHSIM_SPECMARK")) - 2402) / 80 * frame.width()); uiSpectrumTouch(true, mx, frame.height() / 4, 0); uiSpectrumTouch(false, 0, 0, 60); }
+            if (n == 460) for (const char* k = getenv("SQUACHSIM_SPECKEYS"); k && *k; k++) uiSpectrumKey(*k);
+            if (tapAt && sscanf(tapAt, "%d,%d", &tx, &ty) == 2 && (n == 490 || n == 491)) uiSpectrumTouch(n == 490, tx, ty, n * 60);
+            uiSpectrumDraw(out, n * 60);
+        }
         else if (screen == "hunt")     uiHuntTick(frame, t, engine);
         // SQUACHSIM_SCANNING=1: still listening (the SCAN.LOG feed); =wifi for a WiFi scan.
         else if (screen == "rawscan")  uiRawScanTick(frame, t, engine, !(getenv("SQUACHSIM_SCANNING") && !strcmp(getenv("SQUACHSIM_SCANNING"), "wifi")),
@@ -916,6 +1004,9 @@ int main(int argc, char** argv) {
         else if (screen == "compose")  uiMeshComposeTick(frame, t, engine);
         else if (screen == "watchalert") uiWatchAlertTick(frame, t, engine, true);
         else if (screen == "colorcheck") uiColorCheckTick(frame, t);
+#if SQW_SERIOUS
+        else if (screen == "ask") Serious::ask(frame, t);
+#endif
         else if (screen == "icons") {
             // Every detection type's icon, large, on a black ground: an icon
             // sheet for mockups and docs. 6 across; --size sets the cell.
@@ -1102,6 +1193,16 @@ int main(int argc, char** argv) {
 
     // Per-screen init, where the screen has one.
     if      (screen == "clear" || screen == "zonecard" || screen == "holidaycard") {
+        // SQUACHSIM_FOLLOWED=1: the seeded AirTag has been with you across three places.
+        if (getenv("SQUACHSIM_FOLLOWED")) for (uint8_t i = 0; i < engine.logCount(); i++) {
+            Detection& r = *const_cast<Detection*>(engine.logAt(i));
+            if (r.type != DetectionType::AIRTAG || !r.active) continue;
+            const uint32_t t0 = 60000u, mn = 60000u;
+            Places::reset(); Places::forceNewAt(t0, 407128000, -740060000, true); Trail::noteSighting(r, -78, t0); Trail::noteSighting(r, -74, t0 + 4 * mn);
+            Places::forceNewAt(t0 + 17 * mn, 407210000, -739960000, false); Trail::noteSighting(r, -72, t0 + 17 * mn); Trail::noteSighting(r, -70, t0 + 22 * mn);
+            Places::forceNewAt(t0 + 34 * mn, 407260000, -739900000, false); for (int n = 0; n < 12; n++) Trail::noteSighting(r, -58, t0 + 41 * mn - (11 - n) * 4100u);
+            break;
+        }
         uiClearInit(frame);
         // SQUACHSIM_ZONE=<index into Clock's table> shows the zone card on
         // that zone, for rendering one of them.
@@ -1116,7 +1217,7 @@ int main(int argc, char** argv) {
         // Three sightings in the black box, so the list shows the rows held
         // in RAM and then carries on into the ones kept in flash.
         BlackBox::begin();
-        for (uint8_t i = 0; i < 3; i++) {
+        for (uint8_t i = 0; i < 3 && !noSeed; i++) {   // --noseed: an empty log
             Detection old{};
             for (int b2 = 0; b2 < 6; b2++) old.mac[b2] = (uint8_t)(0xA0 + i * 8 + b2);
             old.type = (DetectionType)(1 + i * 5);
@@ -1190,6 +1291,7 @@ int main(int argc, char** argv) {
         // out the page count, so the turn is taken on every frame after it).
     }
     else if (screen == "colorcheck") uiColorCheckInit(frame);
+    else if (screen == "ask")        {}
     else if (screen == "icons")      {}
     else if (screen == "boot")       uiBootInit(frame);
     else if (screen == "update")     { uiUpdateInit(frame); if (getenv("SQUACHSIM_UPDATEQR")) uiUpdateShowQr(true); }   // USB LINK open
@@ -1440,6 +1542,8 @@ int main(int argc, char** argv) {
             engine.checkHuntSwap(nm, -63, ADV, sizeof ADV, millis());
         } else
         engine.huntBle(hm, poseIdx == 1 ? "BIGFOOT" : "AirTag");
+        // --pose 3: a walk towards it, with the wobble a real signal has.
+        if (poseIdx == 3) for (int i = 0; i < 40; i++) { engine.checkHuntBle(hm, (int8_t)(-88 + i * 3 / 4 + (i * 7 % 5) - 2 - (i > 14 && i < 21 ? 7 : 0))); SimClock::nowMs += 2100; }
         if (poseIdx == 1) {
             engine.checkHuntBle(hm, -36); SimClock::nowMs += 2100;
             engine.checkHuntBle(hm, -34);

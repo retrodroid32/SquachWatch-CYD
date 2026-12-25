@@ -7,6 +7,10 @@
 v1.24.0 is built on upstream **v1.55.2**, with this fork's own GPS, SD,
 mesh, display and flasher work on top, for the boards listed under
 [Boards](#boards). Flash it from **[this fork's web flasher](https://retrodroid32.github.io/SquachWatch-CYD/)**.
+The next release, v1.25.0, is in test builds now (the flasher's
+[`?lab=1`](https://retrodroid32.github.io/SquachWatch-CYD/?lab=1) page): it brings
+in upstream's v1.56 work, including [Spectrum](#spectrum),
+[Serious Mode](#serious-mode) and squad mail on [NEWSROOM](#newsroom).
 
 SquachWatch-CYD sniffs WiFi and Bluetooth for known wireless signatures
 of Flock Safety cameras, Axon body cameras, recording glasses, card
@@ -63,6 +67,22 @@ From the main screen MODE opens NEWSROOM (on the boards that have it), then
 TERMINAL MODE, then the desk, then Squachy again. On the CYDs it goes straight
 to TERMINAL MODE.
 
+### Serious Mode
+
+<p align="center">
+  <img src="docs/serious.png" width="660"
+       alt="SERIOUS MODE on a 320x240 screen: 4 DETECTED, then one row per kind (PLATE READERS, TRACKERS, SMART GLASSES, CAMERAS, MICS) with its signal, a Bluetooth traffic graph, and SCAN, LOG and MODE; in amber FIELD, NIGHT RED and the light DAYLIGHT colors; and the first-boot question HOW SHOULD IT LOOK?, Squachy with JOKES AND ALL beside SERIOUS with a big -58, JUST THE TOOL.">
+</p>
+
+For when you want the detector and nothing else. **Serious Mode** is the same
+detection and the same alerts as a plain instrument: no Squachy, no pets, no
+NEWSROOM, no jokes. The home screen is a count and a row per kind of device,
+with its signal. **COLORS** picks FIELD (amber), NIGHT RED or DAYLIGHT.
+
+A new board asks at first boot (**HOW SHOULD IT LOOK?**), and **SETTINGS >
+SERIOUS MODE** switches it either way later. On the Freenove ESP32-S3 boards
+and the T-Deck Plus. The classic CYDs in this fork have no flash to spare for it.
+
 ## What it detects
 
 | Type | What | How |
@@ -84,7 +104,7 @@ to TERMINAL MODE.
 | `EVILTWIN` | Rogue / spoofed access points | One SSID beaconing from two BSSIDs that disagree about encryption |
 | `IBEACON` | Retail proximity beacons | Exact Apple header `4C 00 02 15` — **off by default**, see below |
 | `MY ALERT` | WiFi networks whose names match your own patterns | Settings → MY ALERTS; see [Alert controls](#alert-controls) |
-| `HACKER` | Flipper Zero, Pwnagotchi, WiFi Pineapple, ESP deauthers, wardrivers (WardriveESP, GhostESP, Piglet), a Biscuit | Flipper Zero's service UUIDs `0x3081`–`0x3083` and its name (not Flipper's company ID or OUI, which the BUSY Bar desk sign uses); the Pwnagotchi's own beacon payload; `Pineapple_` and `pwned` SSIDs |
+| `HACKER` | Flipper Zero, Pwnagotchi, WiFi Pineapple, ESP deauthers, wardrivers (WardriveESP, GhostESP, Piglet), a Biscuit | Flipper Zero's service UUIDs `0x3081`–`0x3083` and its name (not Flipper's company ID or OUI, which the BUSY Bar desk sign uses); the Pwnagotchi's own beacon payload; `Pineapple_` and `pwned` SSIDs; one radio using four or more network names in two minutes (karma; not on the 3.2" CYD) |
 | `LISTENER` | Smart speakers with microphones (Sonos, HomePod; Echo and Google speakers only while being set up) | 15 Sonos WiFi OUI, Sonos company ID `0x05A7` and UUID `0xFE07`, a HomePod's "Hey Siri" block, the `GoogleHome` setup hotspot — **off by default**, see below. PLAUD AI voice recorders (company ID `0x0FB2` + their OUI) have a **RECORDER** switch of their own, **on by default** |
 | `LORAWAN` | A LoRaWAN operator's network in range (a utility's meters, city sensors, The Things Network) | LoRa boards only, with LORA set to LORAWAN: the DevAddr prefix of a data frame, looked up in the LoRa Alliance NetID registry. One alert per operator, not per device |
 
@@ -136,8 +156,8 @@ This fork builds and tests these boards, and every one is on
 | 2.8" CYD — ESP32-2432S028R, ST7789 | CYD (ST7789) | The usual screen. The SD card mounts at boot; DIAGNOSTICS shows its state |
 | 2.8" CYD — ESP32-2432S028R, ILI9341 | CYD (ILI9341) | The older batches. A solid white screen on one build means try the other |
 | 3.2" CYD — ST7798 (E32R32P) | 3.2" ST7798 | Resistive touch, GPS on RX 35 for wardriving |
-| Freenove ESP32-S3 2.8" — FNK0104 | Freenove S3 2.8" | Capacitive touch, SDMMC card slot, WS2812 light. Runs its screen at 40 MHz only, which fixes the garbled and torn picture |
-| Freenove ESP32-S3 3.5" — FNK0104N | Freenove 3.5" | The black 3.5": 320×480 on its own QSPI driver, capacitive touch, SD. 40 MHz by default; an 80 MHz build is under the flasher's options for a smoother picture if your panel takes it |
+| Freenove ESP32-S3 2.8" — FNK0104 | Freenove S3 2.8" | Capacitive touch, SDMMC card slot, WS2812 light. Runs its screen at 40 MHz only, which fixes the garbled and torn picture. Optional **LoRa** with a wired-on Seeed Wio-SX1262: [docs/LORA-ADDON.md](docs/LORA-ADDON.md) |
+| Freenove ESP32-S3 3.5" — FNK0104N | Freenove 3.5" | The black 3.5": 320×480 on its own QSPI driver, capacitive touch, SD. 40 MHz by default; an 80 MHz build is under the flasher's options for a smoother picture if your panel takes it. Optional **LoRa** with a wired-on Seeed Wio-SX1262 (experimental on this board): [docs/LORA-ADDON.md](docs/LORA-ADDON.md) |
 | LilyGo T-Deck Plus | T-Deck Plus | Keyboard, trackball, GPS for **wardriving**, SD card, battery, and **LoRa** (Meshtastic and MeshCore). WiGLE files download from it in the flasher. LoRa details in [docs/LORA.md](docs/LORA.md#on-the-lilygo-t-deck-plus) |
 
 Upstream supports many more boards (the ESP32-C5 boards, the T-Watch,
@@ -210,6 +230,15 @@ bigger slot. This fork does not: its CYDs keep the two-copy layout they had
 in v1.22.0, so they update from v1.22.0 over WiFi or Bluetooth with nothing
 to move, and **SWITCH TO** still goes back to the previous version. The
 catch is room: each copy is about 1.9 MB and v1.24.0 fills 98.5 to 99% of it.
+
+So some things stay on the S3 boards and the T-Deck: NEWSROOM and its
+Theater (films and games from the card), [Spectrum](#spectrum),
+[Serious Mode](#serious-mode), the six newer outfits and the four newer
+backgrounds. Upstream v1.56 also ends its two-slot builds and offers
+MOVE + UPDATE by itself after an install; this fork turns that off, since its
+site has no new-layout builds to move to. The 3.2" CYD is the fullest of all,
+and leaves out the karma check, the boot clock join (its GPS sets the time),
+and a few of Squachy's boot, 3 AM and hang-out lines.
 
 When a WiFi update can't get through, the screen says which thing is in the
 way: a hotel or school network that wants a sign-in page first, a network
@@ -286,7 +315,8 @@ none of the saved networks is in range. REMOVE takes one off the list.
 
 If a microSD card is present, every detection is also appended to
 `squachwatch-YYYYMMDD.log`, one file per day (`squachwatch-nodate.log` until
-the clock is set). Each row is CSV: `time,type,rssi,mac,channel,vendor,name`,
+the clock is set). A device that went quiet and comes back gets a row of its
+own too, so a day's file has everything the screen showed that day. Each row is CSV: `time,type,rssi,mac,channel,vendor,name`,
 where the time is UTC once the clock is set and milliseconds since boot
 before that. Boards with GPS add `lat,lon,accuracy` columns, filled in
 while they have a fresh fix.
@@ -307,7 +337,9 @@ Plus, the Marauder V8, the Cardputer ADV with a Grove GPS, and the GPS
 builds for the 2.8" CYD and the Freenove S3) set their clock from it when
 they have a fix. The board never joins a network to scan. But it
 does join one for the update check at boot, and for UPDATE OVER WIFI, and the
-clock rides along: one NTP round trip while the radio is up anyway, about a
+clock rides along (with UPDATE CHECK off, the 2.8" CYDs and the Freenoves
+still join your saved network once at boot when a power cut lost the time,
+for the time alone, then restart once; the SD log's dated files need it): one NTP round trip while the radio is up anyway, about a
 second. The zone is yours to pick, and there are three ways: the web
 flasher sends this computer's clock and zone down the same cable after
 every install (and its **Set Time & Zone** button does it again any time); the first time the clock is set
@@ -412,17 +444,47 @@ MODE moves you on to TERMINAL MODE.
   the outfits and pets, viewer mail from your squad, bloopers, and the band
   playing out. The lines come off a deck, so nobody repeats until the rest
   have been said.
+- **Squad mail.** A message from your squad shows in the bottom bar as
+  **SQUAD MAIL**. Tap the bar (or **MAIL** on the remote) for the message and
+  three ready answers that fit it, or **TYPE...** your own on the keyboard. Opening it is what
+  sends the read receipt.
+
+<p align="center">
+  <img src="docs/squad-mail.png" width="480"
+       alt="NEWSROOM with Lefty at the desk and a COMING UP list; along the bottom, SQUAD MAIL with the start of a message, FLOCK CAM, beside IN RANGE 7 and MODE.">
+</p>
+
 - **BREAKING NEWS.** A serious catch cuts in, but only the first time the
   show sees that device, and again if a tracker starts following you.
-  Repeats stay in the log and the stories. Its WHAT TO DO card has a
+  Repeats stay in the log and the stories. Its WHAT TO DO card has steps for
+  that kind of device, and a
   **YAH, I KNOW** button in the ticker: a tap snoozes that device for an
   hour, the same as SNOOZE on the alert card. Three or more at once share
   one ROUNDUP.
 - **Movie night.** Every third episode: a feature picked from what the board
   heard tonight, a 1950s safety short, trailers and serials, heckled from
-  the back row. **MOVIE** on the remote stays at the movies. Only a tracker
+  the back row. **SWT3K** on the remote stays at the movies. Only a tracker
   that has followed you through two stops interrupts, and the movie picks up
   after.
+- **SquachWatch Theater.** Boards with a microSD slot play real films and
+  games from the card: unzip a movie pack onto it (the flasher's MOVIE PACK
+  button, or the zips on the
+  [v1.55.2 release page](https://github.com/skizzophrenic/SquachWatch-CYD/releases/tag/v1.55.2))
+  and the remote grows **MOVIES** and **GAMES**. Five films with the back row
+  talking through every one (A Trip to the Moon, A Is for Atom,
+  Design for Dreaming, Destination Earth, and Tears of Steel,
+  (CC) Blender Foundation, mango.blender.org), five
+  pick-what-happens games (HACK THE PLANET, SQUACHY ON THE MOON, MARS NEEDS
+  A SASQUATCH, BLURRY, and THE THING IN THE PINES, a campfire horror with
+  nine endings and things to find), and bumpers between the shows. NOW
+  SHOWING lists what the card holds; a game puts its choices in big buttons
+  under the picture, and **TV** on the strip opens the remote if you want
+  out. The regular pack is
+  for the classic ESP32 boards, the HD pack for the S3 boards and the Tab5;
+  the flasher offers the one your board plays. Films keep playing with the
+  detector running, and a catch still gets its ticker line. On the S3 boards
+  with a speaker a film can carry a soundtrack (a `.wav` beside it; Tears of
+  Steel in the HD pack has one); **SOUND** on the remote turns it on and off.
 - **It remembers.** Episodes count up, devices seen on three days join THE
   CAST OF HTP, mornings, Fridays and holidays look different, Sundays get THIS
   WEEK ON HTP, and from 3 to 6 AM the channel turns into **[sw] squachwatch**
@@ -450,7 +512,8 @@ MODE moves you on to TERMINAL MODE.
 
 | Do this | What happens |
 |---|---|
-| Tap an empty spot | The remote: **NEXT** skips, **MOVIE** goes to the movies, each segment can be on, a favourite or off, plus sound (speaker boards), a sleep timer and **SPEED** (1/2X to 2X). It closes itself after 15 seconds |
+| Tap an empty spot | The remote: **NEXT** skips, **SWT3K** goes to the show's own movie night, **MOVIES** and **GAMES** list the card (NOW SHOWING), **SHOWS** sets each segment on, favourite or off. Along the bottom: **SOUND** (speaker boards), a **SLEEP** timer, **SPEED** (1/2X to 2X) and **TEXT**. It closes itself after 15 seconds |
+| **MODE** and the **☰** key on the remote | MODE steps to TERMINAL MODE (then the desk, then Squachy); ☰ opens Settings, and BACK returns to the show |
 | Tap the faint **[sw]** in the remote's bottom-left corner | [sw] squachwatch now, or back to the news if it's on |
 | Tap during WE INTERRUPT | Back to the show straight away |
 | Tap **IN RANGE** on the strip | Opens the LOG; BACK comes back to the show |
@@ -475,6 +538,7 @@ NETWORKS** first), pings the router fifty times a second, and watches how
 the radio signal between them changes. A person moving through that path
 changes it a lot; an empty room barely at all. It takes about 15 seconds
 to learn the empty room, so keep still while it says PLEASE STAND BY.
+Detection is off while it is open, and it says so before it opens.
 
 The screen shows **SPECTRUM** (how fast the signal is changing, the newest
 on top and the last 11 seconds sliding down), the **NOW / FLOOR / PEAK /
@@ -514,6 +578,45 @@ the network's name and address off the screen and the console. Every
 ESP32 and ESP32-S3 board has it, and so does the Tab5, which senses with
 its own ESP32-C6 radio (it joins your network over the C6, so add one in
 **SETTINGS > WIFI NETWORKS** first). The ESP32-C5 boards do not yet.
+
+### Spectrum
+
+<p align="center">
+  <img src="docs/spectrum.gif" width="640"
+       alt="SPECTRUM on a 320x240 screen, its four looks in turn: SIGNAL CITY, a skyline of the 2.4 GHz band with channel 11 tallest and a river of the last while under it; SCANNER, a WiFi hotspot on channel 1, 97% sure; BUG SWEEP finding a non-stop 2432 MHz sender, its level held at 32 dB; and SURF REPORT, the band as waves with Squachy surfing the biggest.">
+</p>
+
+**SETTINGS > SPECTRUM** shows the whole 2.4 GHz band live: not just the WiFi
+and Bluetooth the detector can read, but anything using it, a microwave oven
+and an analog video camera included. The board restarts into the screen and
+restarts again when you press **BACK**. **Detection is off while it is open, so
+there are no alerts**: there is one radio. It asks before it opens, and says so
+at the top.
+
+**MODE** turns the page:
+
+| Page | What it shows |
+|---|---|
+| **SIGNAL CITY** | A skyline, one building per slice of the band, taller where it is busier. The river underneath is the last while: tap it to go back in time |
+| **SCANNER** | Tap a signal and it says what it probably is and how sure it is. **NAME** gives it a name the board remembers |
+| **BUG SWEEP** | A plain signal meter for walking a room: how strong, which way it is going, and what is not usually here. **LEARN THIS PLACE** teaches it what is normal, **LOG** notes the level at a door, a clock, a vent |
+| **SURF REPORT** | The band as waves coming in, and Squachy surfing the biggest one |
+
+**LOOK** changes the colors, **-** and **+** zoom, and a tap puts a marker on
+one frequency.
+
+**What BUG SWEEP cannot do:** a WiFi camera looks like any other WiFi, and one
+that records to a card says nothing at all. CLEAR means no jammer and no
+non-stop video sender on 2.4 GHz. It does not mean the room is clean.
+
+In this fork it is on the Freenove ESP32-S3 2.8" and 3.5" and the T-Deck
+Plus. The classic CYDs keep the old two-slot layout, so not there.
+
+It only listens, and only on WiFi channels 1 to 13. Upstream has it on the ESP32 and
+ESP32-S3 boards with a touch screen, except the 3.5" and 4" CYDs, the CrowPanel 7
+and the Wio Tracker L2 Pro; an ESP32 board needs the new flash layout. The Tab5
+has it too: the first time you open it there, it offers a one-minute update for
+the Tab5's radio. It is new: the names it gives signals are guesses.
 
 ## The alert card
 
@@ -672,10 +775,11 @@ to three characters. It changes the screen only; nothing stored changes.
 - **POWER OFF** on the Freenove ESP32-S3 3.5": hold **BOOT** for three
   seconds; press it to turn the board back on. (CHARGE MODE is on the
   Settings list there.) The 2.8" doesn't use its BOOT button yet.
-- **The speaker** on the Freenove ESP32-S3 2.8" and 3.5", the T-Deck Plus, the StickS3 and
-  the Cardputer ADV: SOUND in Settings is OFF,
-  ALERTS or ALL, with VOLUME on - and + buttons. Quiet at night and while
-  the screen is dimmed, except for a watch-list hit.
+- **The speaker** on the Freenove ESP32-S3 2.8" and 3.5", the T-Deck Plus, the Tab5, the StickS3 and
+  the Cardputer ADV: SOUND in Settings opens a page with six sound sets, a
+  pick for each kind of alert, how often it may speak, and a separate switch
+  and volume for movies and bumpers. OFF until you turn it on. Quiet at night
+  and while the screen is dimmed, except for a watch-list hit.
 - **BATTERY** (Settings → SYSTEM) on the Freenove ESP32-S3 boards, the
   Marauder V8 and the T-Deck Plus: the charge as a percentage and a voltage,
   or NONE with no battery plugged in.
@@ -947,7 +1051,7 @@ None of this finds anything. All of it is why you leave him on.
 |---|---|---|
 | **THEME** | Settings → APPEARANCE | Seven palettes: VAPRW4VE, CYB3RGR33N, AMB3RTERM, BUBBL3GUM, GH0ST, BL00D and DU5K, the dusk the alert card skins were designed in |
 | **ALERT CARD** | Settings → APPEARANCE | The alert card's window: TRAIL or one of eleven operating-system skins, picked from a live card with arrows; whether it opens with its animation; the sunset behind it or not (see [Alert card skins](#alert-card-skins)) |
-| **BACKGROUND** | Settings → APPEARANCE | Ten animated scenes: DIGITAL RAIN, STARFIELD, FLYING TOASTERS, AQUARIUM, TERMINAL LOG, FIREFLIES, FIRE, SNOWFALL, THE GIBSON (drawn from your own log) and SYNTHWAVE. Some of them hide things. A tap at the left or right edge of the main screen changes it too |
+| **BACKGROUND** | Settings → APPEARANCE | Ten animated scenes: DIGITAL RAIN, STARFIELD, FLYING TOASTERS, AQUARIUM, TERMINAL LOG, FIREFLIES, FIRE, SNOWFALL, THE GIBSON (drawn from your own log) and SYNTHWAVE. On the Freenoves and the T-Deck four more: WATERFALL (a live waterfall of the 2.4 GHz band from the board's own WiFi channel activity), SERVER ROOM, ARCADE and PIPES. Some of them hide things. A tap at the left or right edge of the main screen changes it too |
 | **SEASONAL** | Settings → APPEARANCE | AUTO: from December 1 to 26 the main screen snows, three strings of lights hang across the top (the bulbs are the detection colours, and one flares at each new catch) and he wears a Santa hat over any outfit. The first time it comes on each year a HOLIDAY MODE card offers KEEP IT or TURN OFF. OFF keeps December plain. It needs the board to know the date |
 | **LOCK BACKGROUND** | Settings → APPEARANCE | ON stops edge taps from changing the background, on the main screen and the desk |
 | **OUTFIT** | Settings → APPEARANCE | Pick from the costumes he has earned; see [Every outfit](#every-outfit) |
@@ -968,6 +1072,7 @@ None of this finds anything. All of it is why you leave him on.
 | **Regulars** | Automatic | A device seen on three different days gets a name, on its LOG row and when he greets it |
 | **TERMINAL MODE** | MODE on the main screen (Settings on the StickS3) | Swaps Squachy and the pets for a desktop of windows: a LOG you can sort by time, kind, device or signal (tap a heading, tap again to flip), the AIR graph, COUNTS by kind and the LATEST catch. Tap a picked line again, or LATEST, and its alert card opens; closing it goes back to the terminal. For when you just want a detector (it used to be BORING MODE) |
 | **DESK MODE** | MODE on the main screen; its settings in Settings → DESK SETTINGS | The clock, [above](#desk-mode) |
+| **NEWSROOM** | MODE on the main screen (S3 boards and T-Deck; not the classic CYDs) | The log as a newscast, with movie night every third episode and films and games from a microSD card, [above](#newsroom) |
 
 And he can be thrown: press and hold him until he notices, drag, and let go
 while your finger is still moving. Some of the pets can be thrown too. They
@@ -977,11 +1082,25 @@ He grows up as the lifetime catch count climbs: his fur changes at 25, at
 100 and at 500 catches. At 500 he is a Legend, gold, with a sheet of
 blue-to-gold flame behind him, and the AURA row appears.
 
+The four backgrounds only the Freenoves and the T-Deck have, drawn by the
+firmware in the emulator:
+
+<p align="center">
+  <img src="docs/backgrounds-s3.png" width="640"
+       alt="Four backgrounds behind Squachy on a 320x240 screen: WATERFALL, a blue waterfall of the 2.4 GHz band; SERVER ROOM, racks of blinking units under a cable tray; ARCADE, cabinets running their attract modes on loud carpet; and PIPES, the old screensaver's coloured pipes filling the screen.">
+</p>
+
 ## Every outfit
 
-Squachy has twenty-two costumes, picked in **Settings → APPEARANCE → OUTFIT**.
+Squachy has twenty-eight costumes, picked in **Settings → APPEARANCE → OUTFIT**.
 TANOOKI, UNICORN and, on this fork, the **BLACK HOODIE** (from
-[SquachEmit](https://github.com/retrodroid32/SquachEmit)) are his from the start. Seven are earned by lifetime
+[SquachEmit](https://github.com/retrodroid32/SquachEmit)) are his from the start.
+So are six more on the Freenove boards and the T-Deck: **GHILLIE**, **LAB COAT**,
+**LUMBERJACK**, **DJ**, **8-BIT** (he is redrawn in chunky blocks) and
+**DISGUISE**. The classic CYDs have no flash to spare for them, so they keep
+twenty-two; a visiting Squachy in one of the six shows there as plain Squachy.
+
+Seven are earned by lifetime
 catches: TINFOIL at 5, SHADOW at 15, PLUMBER BRO at 25, TALL BRO at 40, SPACE
 at 60, BLUE BLUR at 100 and CAPTAIN at 150. The other twelve are hidden behind
 things nobody tells you about, most of them on the background they belong
@@ -990,7 +1109,7 @@ in the animation at the top of this page.
 
 <p align="center">
   <img src="docs/outfits.png" width="880"
-       alt="All twenty-two of Squachy's outfits, rendered by the firmware">
+       alt="All twenty-eight of Squachy's outfits, rendered by the firmware">
 </p>
 
 No fabricated marketing shots, which was the promise here before there was
@@ -1045,6 +1164,7 @@ SquachWatch-CYD/
 │   ├── CROWPANEL-P4.md           (the 10.1" CrowPanel P4: the Tab5 build on a GT911 panel, radio pins)
 │   ├── WAVESHARE-C5-28.md        (the Waveshare C5 2.8": helper chip, touch, pins)
 │   ├── LORA.md                   (LoRa research and the decoders behind it)
+│   ├── LORA-ADDON.md             (fork: wiring a Wio-SX1262 to the Freenove 2.8" and 3.5")
 │   ├── IDEAS.md                  (things worth building, with their cost)
 │   └── SQUACHWARE-AESTHETIC.md   (CSS → RGB565 mapping)
 ├── include/
@@ -1087,6 +1207,7 @@ SquachWatch-CYD/
     ├── make_demo.py              (the older background tour)
     ├── make_mesh_demo.py         (renders the SquachMesh clip above)
     ├── make_gallery.py           (renders the outfit sheet above)
+    ├── make_fork_gallery.py      (renders the S3 backgrounds, Spectrum, Serious Mode and squad mail pictures)
     ├── make_social.py            (renders the repo's social preview card)
     └── web/                      (the browser build)
 ```
@@ -1139,6 +1260,9 @@ SquachWatch-CYD/
   **justcallmekoko**. HUMAN SENSING's motion model is ported from
   [ESP32Marauder](https://github.com/justcallmekoko/ESP32Marauder)'s
   CsiMotionModel (MIT).
+- SPECTRUM's raw radio capture: from
+  [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) by **ESPARGOS**
+  (GPL-3.0-or-later).
 - Freenove ESP32-S3 Display 2.8" port: **greasy-electronics**.
 - Freenove 3.2" pin work: **DevOpsDAdams**.
 - 3.5" capacitive (ESP32-3248S035C) build: **VV-B0Y**.

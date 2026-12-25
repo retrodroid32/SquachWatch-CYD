@@ -100,6 +100,7 @@ bool     scanPassiveNow()       { return false; }
 uint32_t advertsDropped()       { return 0; }
 uint32_t advertRate()           { return 0; }
 uint32_t wifiFramesSeen()       { return 0; }
+bool     DetectionEngine::bleUp() { return true; }
 uint32_t advertsSeen()          { return 0; }
 static const volatile uint32_t s_kinds0[5] = { 0, 0, 0, 0, 0 };
 const volatile uint32_t* advertKinds() { return s_kinds0; }
@@ -130,9 +131,14 @@ void DetectionEngine::resetLifetime() {
 }
 
 void DetectionEngine::pushLog(const Detection& d) {
+    if (_logCount == LOG_CAP) MustHear::spare(_log, LOG_CAP, _logHead);
     _log[_logHead] = d;
     _log[_logHead].prevRssi = d.rssi;                 // no trend on a first sight
     _log[_logHead].prevAt   = (uint8_t)(millis() >> 11);
+    _log[_logHead].firstAgoMin = 0;                   // a new row: its first sighting is this visit
+    _log[_logHead].owed = MustHear::PAID;
+    _log[_logHead].alongTold = 0;
+    MustHear::owe(_log[_logHead], true);
     Trail::noteSighting(_log[_logHead], d.rssi, millis());
     _log[_logHead].repeats = 1;
     BlackBox::noteDetection(d, false);
@@ -152,7 +158,7 @@ void DetectionEngine::pushLog(const Detection& d) {
 // Radio-fed entry points: inert here, nothing calls them in the sim.
 // A Wi-Fi frame: nothing is classified here, but WATCH and HUNT hear it as on
 // the board, channel and all.
-void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool, bool) {
+void DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_t channel, const char*, bool, bool, bool, bool, bool) {
     if (!mac) return;
     checkWatchWifi(mac, rssi);
     checkHuntWifi(mac, rssi, channel);

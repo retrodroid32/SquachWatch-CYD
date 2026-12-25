@@ -18,6 +18,7 @@
 #include "clock.h"
 #include "squachy.h"
 #include "settings.h"
+#include "serious.h"
 #include "alert_skin.h"
 #include <Arduino.h>
 
@@ -598,7 +599,7 @@ static void drawFacts(TFT_eSPI& t, const Lay& L, int y, int maxY) {
     char seen[48], first[12], last[12];
     const uint32_t now = millis();
     if (s_last.restored) Clock::formatEpochStamp(s_last.firstSeen, first, sizeof first);
-    else                 Clock::formatStamp(s_last.firstSeen, first, sizeof first);
+    else                 Clock::formatStamp(firstSightingMs(s_last), first, sizeof first);
     if (s_last.active && now - s_last.lastSeen < 5000) snprintf(last, sizeof last, "NOW");
     else Clock::formatStamp(s_last.lastSeen, last, sizeof last);
     if (s_last.type == DetectionType::LORAWAN || s_last.channel == 0)
@@ -755,7 +756,7 @@ static void buildCard(AlertSkin::Card& c, Verdict v) {
     char first[12], last[12];
     const uint32_t now = millis();
     if (s_last.restored) Clock::formatEpochStamp(s_last.firstSeen, first, sizeof first);
-    else                 Clock::formatStamp(s_last.firstSeen, first, sizeof first);
+    else                 Clock::formatStamp(firstSightingMs(s_last), first, sizeof first);
     if ((s_last.active && now - s_last.lastSeen < 5000) || s_preview) snprintf(last, sizeof last, "NOW");
     else Clock::formatStamp(s_last.lastSeen, last, sizeof last);
     if (s_last.type == DetectionType::LORAWAN || s_last.channel == 0)
@@ -863,6 +864,19 @@ void uiAlertTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     }
 
     const Verdict v = verdictOf(s_last);
+#if SQW_SERIOUS
+    if (Settings::serious()) {
+        AlertSkin::Card c; buildCard(c, v);
+        Serious::Box b[5], sn[4], qb;
+        for (int i = 0; i < 5; i++) btnRect(L, i, b[i].x, b[i].y, b[i].w, b[i].h);
+        for (int i = 0; i < 4; i++) chipRect(L, i, sn[i].x, sn[i].y, sn[i].w, sn[i].h);
+        queueRect(L, qb.x, qb.y, qb.w, qb.h);
+        s_skinned = false;
+        Serious::alert(t, c, s_last, b, sn, qb);
+        if (infoPending) Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
+        return;
+    }
+#endif
     if (skinned) {
         AlertSkin::Card c;
         buildCard(c, v);

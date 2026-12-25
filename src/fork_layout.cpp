@@ -61,7 +61,7 @@ static void typeBytes(Preferences& p, const char* key, size_t width, size_t offs
 }
 
 bool migrateIfNeeded() {
-#if defined(SQUACH_LORA)
+#if defined(SQUACH_LORA) && !defined(SQW_LORA_ADDON)
     return false;   // a board with LoRa had a real LORAWAN at 18; never a fork full build
 #else
     Preferences s;

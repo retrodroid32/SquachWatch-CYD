@@ -75,6 +75,8 @@ const char* otherVersion()                     { return "v1.7.0"; }
 Fail        switchToOther()                    { restartSoon(3000); return Fail::NONE; }
 // The emulator plays a two-slot board; the updater layout is the CYD's real flash.
 bool        updaterLayout()                    { return false; }
+// No fresh install to confirm here, so the one-time MOVE + UPDATE prompt never fires.
+bool        takeJustConfirmed()                { return false; }
 Fail        handToUpdater(const char*, const char*, const char*) { return Fail::WRITE_ERROR; }
 void        restartSoon(uint32_t ms)           { s_restart = true; s_restartAt = millis() + ms; }
 bool        restartPending()                   { return s_restart; }
@@ -187,7 +189,7 @@ static SimSaved s_list[SAVED_MAX] = {
 };
 static uint8_t s_n = 3, s_use = 0;
 bool        hasSaved()  { return s_saved && s_n > 0; }
-bool        bootCheck(uint32_t) { return false; }
+bool        bootCheck(uint32_t, bool) { return false; }
 void        setBootWants(bool, bool) {}
 bool        savedPassAt(uint8_t i, char* out, size_t cap) { if (i >= savedCount() || !cap) return false; snprintf(out, cap, "hunter2"); return true; }
 void        forget()    { s_saved = false; s_n = 0; }

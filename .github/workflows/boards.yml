@@ -40,8 +40,17 @@ jobs:
           fetch-depth: 2
       - name: Board list
         id: m
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 tools/boards.py check
+          # The frozen boards (tools/boards.json "frozen"): once the release
+          # that built them for the last time exists, they are not built again.
+          READY=""
+          for t in $(python3 tools/boards.py frozen-tags); do
+            if gh release view "$t" -R "${{ github.repository }}" >/dev/null 2>&1; then READY="$READY,$t"; fi
+          done
+          export SQW_FROZEN_READY="$READY" SQW_TAG="${{ github.ref_name }}"
           # On a pull request, the boards it is about get a test image (see
           # the build job): their own files, their platformio.ini section or
           # their boards.json entry changed.
@@ -87,7 +96,7 @@ jobs:
           pio run -e ${{ matrix.env }} 2>&1 | tee build.log
 
       # The size alarm (tools/boards.py size): fails past 97% of the app slot,
-      # warns past 96%. The classic CYDs sit at ~95%.
+      # warns past 96%. The frozen old-layout boards only warn (boards.json).
       - name: Size
         run: python3 tools/boards.py size "${{ matrix.env }}" build.log
 
@@ -125,6 +134,11 @@ jobs:
         if: matrix.image
         run: |
           pip install esptool
+          # An updater-layout board's image needs its updater too (as upstream #238).
+          if [ "${{ matrix.updater }}" = "true" ] && [ ! -f ".pio/build/${{ matrix.env }}/updater.bin" ]; then
+            SQW_UPDATER=1 PLATFORMIO_BUILD_DIR=.pio/updater pio run -e "${{ matrix.env }}"
+            cp ".pio/updater/${{ matrix.env }}/firmware.bin" ".pio/build/${{ matrix.env }}/updater.bin"
+          fi
           python tools/boards.py merge "${{ matrix.env }}" ".pio/build/${{ matrix.env }}" \
             "$(find ~/.platformio/packages -path '*framework-arduinoespressif32*/tools/partitions/boot_app0.bin' | head -1)" \
             "firmware-${{ matrix.env }}-merged.bin"

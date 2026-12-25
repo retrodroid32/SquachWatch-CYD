@@ -11,6 +11,7 @@
 #if SQUACH_MESH
 #include "meshtalk.h"
 #include "squachmesh.h"
+#include "serious.h"
 #include "settings.h"
 #include "ui_clear.h"   // the crowd is drawn by the main screen's renderer
 #endif
@@ -146,7 +147,10 @@ void uiDeskInit(TFT_eSPI& t) {
 
 bool uiDeskChime(uint32_t now) { return s_chimeAt && now - s_chimeAt < CHIME_MS; }
 
-void uiDeskAlert(const Detection& d, uint32_t now) { s_alert = d; s_alertAt = now; s_alertOn = true; }
+void uiDeskAlert(const Detection& d, uint32_t now) {
+    // A serious card keeps its time: an AirTag a second later does not take it.
+    if (uiDeskAlertUp(now) && MustHear::rank(s_alert) > MustHear::rank(d)) return;
+    s_alert = d; s_alertAt = now; s_alertOn = true; }
 bool uiDeskAlertUp(uint32_t now) { return s_alertOn && now - s_alertAt < CARD_MS; }
 const Detection* uiDeskAlertDetection() { return &s_alert; }
 bool uiDeskHitAlert(int x, int y, uint32_t now) {
@@ -477,6 +481,18 @@ void uiDeskTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
         }
     }
 
+#if SQW_SERIOUS
+    if (Settings::serious()) {                  // a clock, the date and one line of state
+        s_plateW = s_plateH = 0;
+        Serious::desk(t, eng, s_timer == Timer::IDLE ? -1 : (int32_t)(s_timerEnd - now), s_timer == Timer::BREAK, bar.y - 4);
+        int sx, sy, sw, sh, mx, mw, qx, qy, qs; char sl[16];
+        timerRects(w, h, sx, sy, sw, sh, mx, mw); timerLabel(sl, sizeof sl, now); gearRect(w, h, qx, qy, qs);
+        Theme::drawButton(t, sx, sy, sw, sh, sl, s_timer != Timer::IDLE); Theme::drawButton(t, mx, sy, mw, sh, "MODE", false); Theme::drawButton(t, qx, qy, qs, qs, "", false);
+        drawGear(t, qx + qs / 2, qy + qs / 2, qs / 2 - 5, Theme::CYAN, Theme::BG);
+        drawAlertCard(t, bar.y, now, false, 4);
+        return;
+    }
+#endif
     // The time is laid out for either 12- or 24-hour format, sized to the
     // screen's width so the portrait rotation keeps the same look.
     bool pm = false;

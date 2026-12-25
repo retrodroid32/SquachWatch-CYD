@@ -1,12 +1,13 @@
+#include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — LORA SETTINGS. See include/ui_lorasettings.h.
 //
 // The rows are rebuilt every frame from the settings themselves (a few dozen
 // snprintfs), so there is no copy of any value to fall out of step, and each
 // row remembers where it was drawn for the tap that follows. The list is
 // drawn first and the header and the bar over it, which is the clipping.
-#if (SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))) || SQUACH_LORA_FAKE
+#if SQW_LORA_PAGES || SQUACH_LORA_FAKE
 #include "ui_lorasettings.h"
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 #include "ui_wifipass.h"
 #endif
 #include "lora_sniffer.h"
@@ -506,7 +507,7 @@ void drawBar(TFT_eSPI& t) {
     const char* s;
     uint16_t c = dim(Theme::WHITE, 150);
     if (s_status[0] && s_now - s_statusAt < 2500) { s = s_status; c = Theme::VAPOR_YELLOW; }
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
     else s = "DRAG TO SCROLL. TAP A ROW TO CHANGE IT";
 #else
     else if (s_edit != Edit::NONE) s = "TYPE. ENTER SAVES, DEL ERASES, TAP AWAY = CANCEL";
@@ -782,7 +783,7 @@ void uiLoraSettingsKey(char c, uint32_t now) {
 
 bool uiLoraSettingsEditing() { return s_edit != Edit::NONE; }
 
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQW_LORA_TOUCH
 void uiLoraSettingsEditText(TFT_eSPI& t) {
     const char* field = s_edit == Edit::NAME ? "NAME" : s_edit == Edit::SHORTNAME ? "SHORT NAME" :
                         s_edit == Edit::CH_NAME ? "CHANNEL NAME" : "CHANNEL KEY";

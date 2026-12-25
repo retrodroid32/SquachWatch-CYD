@@ -39,7 +39,7 @@ Key     s_keys[KEY_CAP];
 uint8_t s_keyN = 0;
 
 char     s_ssid[33] = "";
-#if defined(WIO_TRACKER_L2_PRO)
+#if defined(WIO_TRACKER_L2_PRO) || (SQUACH_LORA && defined(SQW_LORA_ADDON))
 constexpr uint8_t TEXT_MAX = 160; // longest Meshtastic message
 #else
 constexpr uint8_t TEXT_MAX = PASS_MAX;

@@ -215,6 +215,12 @@ struct Detection {
     // Sightings since it last came into range (1 on arrival, +1 per frame or
     // advert, held at 255): what ALERT RULES' MIN REPEATS counts. Fork extra.
     uint8_t        repeats;
+    // Fork (from PR #230): how many minutes before firstSeen this device was
+    // FIRST heard this boot. firstSeen moves to "now" each time a device comes
+    // back -- the alert, the freshness check and the spam watch all measure
+    // the current visit from it -- so the original sighting is kept here, in
+    // what was padding (Detection does not grow). See firstSightingMs().
+    uint16_t       firstAgoMin;
     // When it last spent one. NOT lastSeen: by the time the gate runs, the
     // reactivation path has already moved lastSeen to now, so "how long has
     // it been gone" measured from it is always zero and the allowance would
@@ -254,7 +260,28 @@ struct Detection {
     EvidenceKind   evidence;
     uint16_t       evidenceCode;
     uint16_t       ownerMin;
+    // A serious catch still owed its card (must_hear.h). Was padding.
+    uint8_t        owed;
+    uint8_t        alongTold;   // this tag's "it came along with you" card has been asked for
 };
+// When a (this-boot) row was first heard, not when its current visit began.
+// The LOG and the alert card show this; a row from the black box (restored)
+// carries a wall-clock second in firstSeen instead, and is left alone.
+inline uint32_t firstSightingMs(const Detection& d) {
+    return d.restored ? d.firstSeen : d.firstSeen - (uint32_t)d.firstAgoMin * 60000u;
+}
+// A device back after going quiet: its visit starts now, its first sighting
+// stays where it was. Call instead of writing firstSeen on a return.
+inline void detectionRevisit(Detection& d, uint32_t now) {
+    if (!d.restored) {
+        const uint32_t add = (uint32_t)(now - d.firstSeen) / 60000u + d.firstAgoMin;
+        d.firstAgoMin = add > 0xFFFFu ? 0xFFFFu : (uint16_t)add;
+    } else {
+        d.firstAgoMin = 0;   // a black-box row's first sighting was another boot's
+    }
+    d.firstSeen = now;
+}
+
 
 enum : uint8_t { OWNER_UNKNOWN = 0, OWNER_WITH = 1, OWNER_AWAY = 2 };
 
@@ -335,11 +362,12 @@ enum class AppState : uint8_t {
     WATCH_LIST       = 45, // WATCH TARGETS (fork extra): every watched device. See ui_watchalert.h.
     HUNT_LIST        = 46, // HUNT TARGETS (fork extra): every HUNT target, ranked. See ui_hunt.h.
     SD_FILES         = 47, // SD FILES (fork extra): browse, preview, delete, wipe all. See ui_sd_browser.h.
-#if defined(WIO_TRACKER_L2_PRO)
+#if defined(WIO_TRACKER_L2_PRO) || (SQUACH_LORA && defined(SQW_LORA_ADDON))   // fork: lora_board.h SQW_LORA_TOUCH
     LORA_TEXT        = 48, // touch editor for the handheld radio pages (upstream's 44: the fork's 44-47 were taken)
 #endif
-    SIGNAL           = 49  // SIGNAL MODE (upstream v1.55's NEWSROOM): the broadcast as a home screen.
+    SIGNAL           = 49, // SIGNAL MODE (upstream v1.55's NEWSROOM): the broadcast as a home screen.
                            // Upstream's 45; the fork's 45-48 were taken. See ui_signal.h.
+    SERIOUS_ASK      = 50  // first boot: Squachy, or SERIOUS MODE (upstream's 46). See serious.h
 };
 
 enum class ButtonId : uint8_t {

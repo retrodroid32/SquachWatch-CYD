@@ -1,2 +1,2 @@
-V151-TRIAL-33
-upstream v1.55.2 merged (classic CYD SD MISO fix); NEWSROOM, SCREEN CARE burn-in settings, CYD SD 20 MHz
+V151-TRIAL-40
+Upstream merge: SPECTRUM mode, Serious Mode, SOUND menu, NEWSROOM squad mail (S3 boards and T-Deck); fork background renamed WATERFALL; install counter on

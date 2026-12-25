@@ -20,7 +20,8 @@
 #include <Preferences.h>
 #include "tab5_board.h"
 
-// ---- SdLog: no card driven on this board yet ------------------------------
+// ---- SdLog: the Tab5 has a real one (sd_log.cpp); the CrowPanel P4 still has none ----
+#if defined(CROWPANEL_P4)
 bool SdLog::begin() { _ready = false; return false; }
 void SdLog::logEvent(const Detection&) {}
 void SdLog::tick() {}
@@ -28,6 +29,7 @@ void SdLog::wipe() {}
 void SdLog::openDaily() {}
 void SdLog::release() {}
 bool SdLog::resume() { return _ready; }
+#endif
 
 // ---- OtaBle: no Bluetooth on this board yet --------------------------------
 namespace OtaBle {
@@ -148,7 +150,7 @@ const Net*  net(uint8_t)          { return nullptr; }
 void        connectSavedAt(uint8_t) {}
 void        connect(const char*, const char*, bool) { s_state = State::FAILED; }
 void        connectSaved()        { s_state = State::FAILED; }
-bool        bootCheck(uint32_t)   { return false; }
+bool        bootCheck(uint32_t, bool) { return false; }
 const char* network()             { return ""; }
 const char* latestVersion()       { return ""; }
 bool        upToDate()            { return true; }
