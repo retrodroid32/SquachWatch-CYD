@@ -618,6 +618,40 @@ and the Wio Tracker L2 Pro; an ESP32 board needs the new flash layout. The Tab5
 has it too: the first time you open it there, it offers a one-minute update for
 the Tab5's radio. It is new: the names it gives signals are guesses.
 
+## WATCH TARGETS, HUNT TARGETS and the fork's extras
+
+<p align="center">
+  <img src="docs/targets.png" width="660"
+       alt="WATCH TARGETS on a 320x240 screen: MY KEYS at -52 dBm with a green up arrow and an amber !, NEIGHBOR'S CAM at -60 steady, BACKPACK at -66 with a red down arrow, THAT DRONE waiting for signal, and BACK, OPEN and LIST; beside it HUNT TARGETS, the same four with MY KEYS marked ON THE GAUGE, and BACK, HUNT and REMOVE.">
+</p>
+
+- **WATCH TARGETS** (tap the WATCH pill). Every device on the watch list, the
+  strongest live signal first, with a closer, away or steady arrow and how
+  long since it was heard. A **!** marks a card that went by without a tap.
+  Pick a row and **OPEN** shows its card; **SHARE** sends it to your squad;
+  with no row picked the third button is **LIST**, upstream's WATCH LIST page
+  (names, when to alert, two weeks of days).
+- **HUNT TARGETS** (tap the HUNT pill, or the HUNT row in Settings). Up to
+  eight devices to hunt, ranked the same way, kept across restarts. **HUNT**
+  puts the picked one on the gauge; **REMOVE** takes it off.
+
+**Settings > FORK EXTRAS:**
+
+| Row | What it does |
+|---|---|
+| IT'S FOLLOWING YOU | A card, and a sound, the moment a device has been with you at three of your stops over a quarter hour and at every stop in between. Once per device per power-on. On by default. |
+| HOME QUIET | A device first met at home (a place where one of your saved WiFi networks is in earshot) stays quiet while you are home. Met anywhere else, or turning up somewhere else, it alerts as usual. Police gear and ALWAYS ALERT devices always alert. Off by default. |
+| DAILY RECAP | A card at the hour you pick (6, 8, 9 or 10 PM): the last 24 hours by kind, how many followed you, and the device that was with you longest. Tap a kind for its LOG list. Needs the clock set. **SHOW RECAP NOW** opens it any time. |
+| CLOSER BUZZ | A sound and a toast when a watched device's arrow turns to closer, at most every 2 minutes per device. |
+| BACKGROUND SHUFFLE | A different background every hour, or at every boot. |
+| SQUAD MAP | Pins from your squad: spots they shared, and where they saw a device you shared (red). **SHARE SPOT** sends yours, on boards with GPS. |
+| EXPORT MAP TO SD | Every sighting with a place, and the squad's pins, to `/squachwatch/sightings.kml` for Google Earth or Google My Maps. Places get positions on boards with GPS. |
+| PLAY SNAKE | Also behind every cabinet on the ARCADE background when there's no movie pack on the card. |
+
+Squad shares ride on squad messages (`WATCH!`, `SEEN!`, `AT!`), so they need
+no new radio format; a board without this fork's code shows them as plain
+messages.
+
 ## The alert card
 
 A catch takes the screen as a card with a verdict on it: **NEW**, **MET
