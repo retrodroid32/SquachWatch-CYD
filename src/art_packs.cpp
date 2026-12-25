@@ -6,6 +6,7 @@
 #include "alley_bg.h"
 #include "sd_log.h"
 #include "pack_shelf.h"
+#include "outfit_pack.h"
 #include "theater.h"
 #include <esp_heap_caps.h>
 __attribute__((weak)) void uiSignalRelease();   // ui_signal.cpp: the show lets go of its buffers (none on stepping-stone builds)
@@ -130,13 +131,13 @@ bool goodName(const char* n) {
 }
 
 // Every pack the board knows about lets go of its file, and looks again
-// afterwards. ALLEY CAT is the only one so far. (A pack read from the
+// afterwards: ALLEY CAT, and his 3D outfits. (A pack read from the
 // board's own flash is held in PSRAM and keeps drawing while it is written.)
 // Fork: the SD log holds off while a pack is written (SdLog::holdForPack):
 // on the classic CYD the card has one file slot, and the pack's file keeps
 // it between blocks.
-void packsLetGo()   { AlleyBg::cardGone(); SdLog::holdForPack(true); }
-void packsLookAgain() { SdLog::holdForPack(false); AlleyBg::cardMounted(); }
+void packsLetGo()   { AlleyBg::cardGone(); Wear::cardGone(); SdLog::holdForPack(true); }
+void packsLookAgain() { SdLog::holdForPack(false); AlleyBg::cardMounted(); Wear::look(); }
 
 void pathOf(char* out, size_t cap, const char* name, const char* ext) {
     snprintf(out, cap, "%s/%s.%s", DIR_PATH, name, ext);
@@ -194,7 +195,7 @@ bool putShelf(const char* name, uint32_t size, uint32_t want) {
 
 void list() {
 #if SQW_PACK_SHELF
-    if (PackShelf::ok()) { PackShelf::list(); Serial.println("[pack] ls end"); return; }
+    if (PackShelf::ok()) { PackShelf::list(); if (SQW_WEAR) Serial.println("[pack] takes outfits"); Serial.println("[pack] ls end"); return; }
 #endif
     FramePush::busLock();
     DIR* d = ::opendir(DIR_PATH);
@@ -221,6 +222,7 @@ void list() {
         ::closedir(d);
     }
     FramePush::busUnlock();
+    if (SQW_WEAR) Serial.println("[pack] takes outfits");   // the flasher offers those only to a board that says so
     Serial.println("[pack] ls end");
 }
 
@@ -286,7 +288,7 @@ bool goodFilmName(const char* n) {
     const size_t len = strlen(n);
     if (len < 5 || len > 44) return false;
     const char* ext = n + len - 4;
-    if (strcmp(ext, ".sqr") != 0 && strcmp(ext, ".txt") != 0 && strcmp(ext, ".cap") != 0 && strcmp(ext, ".sqg") != 0 && strcmp(ext, ".wav") != 0) return false;   // .sqg: a game, .wav: a soundtrack
+    if (strcmp(ext, ".sqr") != 0 && strcmp(ext, ".txt") != 0 && strcmp(ext, ".cap") != 0 && strcmp(ext, ".sqg") != 0 && strcmp(ext, ".sqa") != 0 && strcmp(ext, ".wav") != 0) return false;   // .sqg, .sqa: games, .wav: a soundtrack
     for (size_t i = 0; i < len - 4; i++)
         if (!(islower((unsigned char)n[i]) || isdigit((unsigned char)n[i]) || n[i] == '_' || n[i] == '-')) return false;
     return true;
@@ -415,7 +417,7 @@ bool putTheater(const char* name, uint32_t size, uint32_t want, bool fast) {
     // "bumpers/NAME": into the theater folder's bumpers/ (NEWSROOM's card bumpers)
     const bool bump = !strncasecmp(name, "bumpers/", 8);
     if (bump) name += 8;
-    if (!goodFilmName(name)) { Serial.println("[theater] put failed: bad name (a-z 0-9 _ -, then .sqr, .txt, .cap or .sqg)"); return false; }
+    if (!goodFilmName(name)) { Serial.println("[theater] put failed: bad name (a-z 0-9 _ -, then .sqr, .txt, .cap, .sqg or .sqa)"); return false; }
     if (size < 1 || size > 1024u * 1024u * 1024u) { Serial.println("[theater] put failed: bad size"); return false; }
     char tmp[72], dst[72];
     const char* dir = bump ? "/sd/theater/bumpers" : "/sd/theater";

@@ -46,6 +46,7 @@ enum class SettingsRow : uint8_t {
     SQUACHMESH,     // announce ourselves to other SquachWatches
     APPEARANCE,     // opens the APPEARANCE page: the display rows, and the aura
     AURA,           // on the APPEARANCE page, once he is a Legend
+    STAR_LOOK,      // on the APPEARANCE page: drawn or 3D, on the boards that carry the pictures (SQW_STAR)
     SYSTEM,         // opens the SYSTEM page: calibrate, colours, diagnostics, reset
     WATCH_TARGET,   // "WATCHING: <name>", only while a watch is set. Taps clear it.
     HUNT_TARGET,    // "HUNTING: <name>", same deal
@@ -161,10 +162,20 @@ enum class SettingsRow : uint8_t {
     RESTORE_DEFAULTS, // on the SYSTEM page: every setting back to new; data and unlocks stay (asks first)
     SERIOUS,          // SERIOUS MODE, first on the main page
     SERIOUS_LOOK,     // ...and its colours, while it is on
+    SERIOUS_HOME,     // ...and its home screen: the summary, or the live log
+    SHOW_ALL,         // last on the main page: the rows this mode has no use for
     BACK,
+    TURNED_OFF,      // first on the list, only while a kind of detection has been switched off by hand
     COUNT,
     NONE = 255
 };
+
+// The mode Settings was opened from. A mode's list leaves out the rows that do
+// nothing in it; the main screen has them all. TERMINAL and SERIOUS MODE are
+// read live, since both can be switched from the list itself.
+enum class SettingsFrom : uint8_t { HOME, DESK, NEWSROOM };
+void uiSettingsFrom(SettingsFrom f);
+void uiSettingsToggleShowAll();    // the SHOW ALL row; off again at the next visit
 
 void uiSettingsInit(TFT_eSPI& t);
 // Back from one of Settings' own screens: same page, same scroll (main.cpp
@@ -197,6 +208,7 @@ constexpr uint8_t SETTINGS_PAGE_COUNT = (uint8_t)SettingsPage::COUNT;   // ui_se
 // SOUND, the rest inside MAIN.
 SettingsPage uiSettingsParentPage();
 void         uiSettingsOpenPage(SettingsPage p);
+bool uiSettingsWentUp();     // the last page change was to the parent of the one before
 SettingsPage uiSettingsCurrentPage();
 
 // Kept so existing callers read the same. APPEARANCE only.
@@ -243,9 +255,15 @@ void uiSettingsPress(int y);
 void uiSettingsRelease(uint32_t now);
 // The row a tap just acted on: its switch's knob slides, its value blinks.
 void uiSettingsNoteChanged(SettingsRow r, uint32_t now);
-// RESTORE DEFAULTS, after its panel: every known setting back to new through
-// its own setter. Brightness and the panel's inversion are the caller's
-// (they need the display).
+// A finger resting on a row: what the row does, in full, until it lifts or
+// moves. NONE closes it.
+void uiSettingsPeek(SettingsRow r, int y);
+bool uiSettingsPeeking();
+// The boards that aim a cursor: the row it is on and where, so the row's help
+// can be shown clear of it. Drawn at once, so call it after the tick.
+void uiSettingsCursorHelp(TFT_eSPI& t, SettingsRow r, int y, uint32_t now);
+// RESTORE DEFAULTS, after its panel: every setting back to new. The caller
+// re-applies what lives outside Settings (backlight, radio bands, the push).
 void uiSettingsRestoreDefaults();
 // The FONTS page's sliders: a tap on a FONT_ row's - or + steps it, a tap on
 // its track jumps to the nearest stop. Call for a tap uiSettingsHitTest put

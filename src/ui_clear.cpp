@@ -1,5 +1,6 @@
 #include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — clear (idle) screen implementation
+#include "due.h"
 #include "ui_clear.h"
 #include "ui_log.h"     // a category CLR restarts its pill (fork extra)
 #if SQW_LORA_PAGES
@@ -1362,7 +1363,7 @@ static void fxStar(TFT_eSPI& t, int x, int y, int r, uint16_t c) {
 // The guest's head bobs -- drawWaving() does it off the clock -- and a hat that
 // did not bob with it would float. Same curve, same numbers.
 static int guestBob(uint32_t now, float gs) {
-    const bool laugh = now < s_guestLaughUntil;
+    const bool laugh = pending(now, s_guestLaughUntil);
     const uint32_t per = laugh ? 240u : 900u;
     return (int)(sinf((float)(now % per) / (float)per * 6.2831853f) * (laugh ? 7.0f : 6.0f) * gs);
 }
@@ -2624,7 +2625,7 @@ void uiClearDrawCrowd(TFT_eSPI& t, uint32_t now, const Mesh::SquadMember* crowd,
         const bool waving = isGuest ? guestGreeting()
                                     : ((now + (uint32_t)i * 8111u) % 25000u) < 3000u;
         Squachy::drawWaving(t, cx, baseY, now + (uint32_t)i * 137u, s, line,
-                            line != nullptr, 0, waving, gap, isGuest && now < s_guestLaughUntil,
+                            line != nullptr, 0, waving, gap, isGuest && pending(now, s_guestLaughUntil),
                             isGuest && !s_guestTurn, line != nullptr,
                             isGuest ? guestPose(now) : Squachy::VisitPose::NONE);
         Squachy::setNameTag(nullptr);
@@ -3748,7 +3749,7 @@ static void drawVisit(TFT_eSPI& t, uint32_t now, const SquachMesh::Peer* guest,
         const int hy = squachyBottom - (int)(58.0f * gs) + (int)(REACH_Y[lvl] * gs);
         drawGoblin(t, gx, squachyBottom - encLift, gs, now, s_goblinHost,
                    visitWalking() || fiveWalking(now), s_vp == VisitPhase::HIGH_FIVE, hx, hy,
-                   stillGreeting && s_vp != VisitPhase::HIGH_FIVE, now < s_guestLaughUntil,
+                   stillGreeting && s_vp != VisitPhase::HIGH_FIVE, pending(now, s_guestLaughUntil),
                    msgFresh ? nullptr : s_visitGuestLine);
         s_msgGbOn = false;
     } else {
@@ -3773,7 +3774,7 @@ static void drawVisit(TFT_eSPI& t, uint32_t now, const SquachMesh::Peer* guest,
                             // Cracking up at whatever the host just said.
                             // The host gets the same thing through his
                             // mood machine; this cameo has none.
-                            now < s_guestLaughUntil,
+                            pending(now, s_guestLaughUntil),
                             // Nodding along while the host has the floor.
                             !s_guestTurn && (s_vp == VisitPhase::MEETING ||
                                              s_vp == VisitPhase::HANGING),
@@ -5255,8 +5256,8 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
 #if defined(TWATCH_S3)
     const bool tilesLow = true;
 #else
-    const bool tilesLow = eng.watchTargetCount() > 0 ||
-                          eng.huntTargetCount() > 0
+    const bool tilesLow = eng.watching() ||
+                          eng.huntKind()  != DetectionEngine::WatchKind::NONE
 #if SQW_LORA_PAGES
                           || (Settings::loraListen() != 0 && loraFitted())   // the LORA pill is up whenever the radio is on (2026-10-15)
 #endif
@@ -5305,8 +5306,8 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     const int sqFeet        = tallPanel ? h * 4 / 5 : squachyBottom;
     const int sqCap         = sqFeet - w * 9 / 10;
     const int sqTop         = (tallPanel && sqCap > bandTop) ? sqCap : bandTop;
-    // Measured: feet ended 6 rows above the bar; CLASSIC never sank them.
-    const int SQ_FOOT_SINK  = xpTiles ? 6 : 0;
+    // His feet stay where they are put now, so they are put right on the bar.
+    const int SQ_FOOT_SINK  = 0;
 
     // Background animation, the whole screen top to bottom -- style picked
     // from the settings menu. It used to stop just above the button bar and
@@ -5525,8 +5526,8 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // for why the first attempt at this was invisible. Drawn in every mode,
     // whenever either target is set.
     {
-        const bool watching = eng.watchTargetCount() > 0;
-        const bool hunting  = eng.huntTargetCount() > 0;
+        const bool watching = eng.watching();
+        const bool hunting  = eng.huntKind()  != DetectionEngine::WatchKind::NONE;
         // The flag goes inside the guard with the drawing it describes. Left
         // outside it, the pass that cannot reach the title bar would clear a
         // pill the other pass had just drawn, and it would stop being tappable.
@@ -5546,7 +5547,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
             // drawCornerClock()); -1 elsewhere, the old fixed reserve.
             if (watching || hunting)
                 drawWatchPill(t, w, watching, hunting, s_cornerClockPillR,
-                              eng.watchTargetCount(), eng.watchUnacknowledgedCount(), eng.huntTargetCount(),
+                              (uint8_t)WatchList::count(), 0, (uint8_t)(hunting ? 1 : 0),
                               stacked ? stackTop : -1);
         }
     }

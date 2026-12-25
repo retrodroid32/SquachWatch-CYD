@@ -262,7 +262,7 @@ struct Detection {
     uint16_t       ownerMin;
     // A serious catch still owed its card (must_hear.h). Was padding.
     uint8_t        owed;
-    uint8_t        alongTold;   // this tag's "it came along with you" card has been asked for
+    uint8_t        told;        // TOLD_* bits
 };
 // When a (this-boot) row was first heard, not when its current visit began.
 // The LOG and the alert card show this; a row from the black box (restored)
@@ -283,6 +283,10 @@ inline void detectionRevisit(Detection& d, uint32_t now) {
 }
 
 
+// Detection::told. ALONG: this tag's "it came along with you" card has been
+// asked for. SURER: a weak match has just become a strong one, and its next
+// card says so.
+enum : uint8_t { TOLD_ALONG = 1, TOLD_SURER = 2 };
 enum : uint8_t { OWNER_UNKNOWN = 0, OWNER_WITH = 1, OWNER_AWAY = 2 };
 
 // A detection's vendor, safe to print. A record is zeroed before it is
@@ -359,15 +363,18 @@ enum class AppState : uint8_t {
     CRYPTID_GUIDE    = 43, // CRYPTID FIELD GUIDE, from Settings: Mothman's page. See ui_cryptid_guide.h.
     ALERT_RULES      = 44, // ALERT RULES (fork extra), from Settings: per-type alert, confidence,
                            // cooldown and wake. See ui_alertrules.h.
-    WATCH_LIST       = 45, // WATCH TARGETS (fork extra): every watched device. See ui_watchalert.h.
-    HUNT_LIST        = 46, // HUNT TARGETS (fork extra): every HUNT target, ranked. See ui_hunt.h.
+    WATCH_LIST       = 45, // WATCH LIST, from Settings or the WATCH pill. See ui_watchlist.h.
+                           // (Upstream's 47. The fork's own WATCH TARGETS roster had 45, and its
+                           // HUNT TARGETS 46: both gave way to upstream v1.57's watch list and HUNT.)
     SD_FILES         = 47, // SD FILES (fork extra): browse, preview, delete, wipe all. See ui_sd_browser.h.
 #if defined(WIO_TRACKER_L2_PRO) || (SQUACH_LORA && defined(SQW_LORA_ADDON))   // fork: lora_board.h SQW_LORA_TOUCH
     LORA_TEXT        = 48, // touch editor for the handheld radio pages (upstream's 44: the fork's 44-47 were taken)
 #endif
     SIGNAL           = 49, // SIGNAL MODE (upstream v1.55's NEWSROOM): the broadcast as a home screen.
                            // Upstream's 45; the fork's 45-48 were taken. See ui_signal.h.
-    SERIOUS_ASK      = 50  // first boot: Squachy, or SERIOUS MODE (upstream's 46). See serious.h
+    SERIOUS_ASK      = 50, // first boot: Squachy, or SERIOUS MODE (upstream's 46). See serious.h
+    BUSY_LIST        = 51, // WHILE YOU WERE BUSY: what turned up during a hunt or in a menu (upstream's 48)
+    BATTERY_PAGE     = 52  // how much, how long and what uses it (SQW_BATTERY boards; upstream's 49)
 };
 
 enum class ButtonId : uint8_t {

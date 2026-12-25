@@ -40,6 +40,7 @@ static void onAllocFail(size_t size, uint32_t caps, const char* fn) {
 #include "dex.h"
 #include "regulars.h"
 #include "my_alerts.h"
+#include "ignore_list.h"
 #include "clock.h"
 #include "sound.h"
 #include "tag_ring.h"
@@ -210,7 +211,10 @@ bool DetectionEngine::bleUp() { return s_bleLive; }
 enum class RawScanMode : uint8_t { NONE, BLE, WIFI, UPDATE, REST };
 static bool g_restBle = false;   // REST: is the BLE scan resting too?
 static RawScanMode g_rawMode        = RawScanMode::NONE;
-static uint32_t    g_rawBleStartMs  = 0;
+static uint32_t    g_rawStartMs     = 0;
+// The sweep that finished and gave the radio back (finishRawScan): its list
+// is still there to read. NONE, BLE or WIFI.
+static RawScanMode g_rawKept        = RawScanMode::NONE;
 // How long a raw BLE sweep stays open before the UI is told it's
 // "done" -- a deliberately longer, focused dwell than the continuous
 // scan ever gives any one moment, which is the actual "more thorough"
@@ -312,6 +316,9 @@ static void noteBleAddress(const uint8_t* a) {
 #endif
 uint32_t wifiFramesSeen() { return s_wifiRaw; }
 uint32_t advertsSeen()    { return s_advRaw; }
+static uint32_t s_wifiHeardAt = 0, s_bleHeardAt = 0;
+uint32_t wifiHeardAt() { return s_wifiHeardAt; }
+uint32_t bleHeardAt()  { return s_bleHeardAt; }
 
 // The RADIO console command: what the radios are doing right now, so a boot
 // that hears and a boot that does not can be compared side by side. With
@@ -1951,6 +1958,31 @@ void DetectionEngine::resumeAgeing() {
 }
 
 void DetectionEngine::loop() {
+    if (_huntKind != WatchKind::NONE) _hunt.update(millis());
+    {
+        static uint32_t wf = 0, ad = 0;
+        if (s_wifiRaw != wf) { wf = s_wifiRaw; s_wifiHeardAt = millis() | 1u; }
+        if (s_advRaw != ad)  { ad = s_advRaw;  s_bleHeardAt  = millis() | 1u; }
+    }
+    // A tag that changed its address: the owner's word about it follows.
+    while (_movedTail != _movedHead) {
+        const Moved& m = _moved[_movedTail];
+        IgnoreList::follow(m.from, m.to);
+        if (WatchList::follow(m.from, m.to) && _watchBle && memcmp(_watchMac, m.from, 6) == 0) memcpy(_watchMac, m.to, 6);
+        _movedTail = (uint8_t)((_movedTail + 1) % 4);
+    }
+    // The watch list's clock stops while part of the radio is elsewhere: a
+    // rest, or a hunt sitting on one channel. Nobody left; nobody listened.
+    {
+        static uint32_t deafAt = 0;
+        const uint32_t now = millis();
+        const bool deaf = g_rawMode != RawScanMode::NONE || _huntFocus;
+        if (deaf) { if (!deafAt) deafAt = now | 1u; }
+        else {
+            if (deafAt) { WatchList::paused(now - deafAt, now); deafAt = 0; }
+            WatchList::tick(now);
+        }
+    }
     // Resting radios still take the BLE side of the loop when BLE is up;
     // only the WiFi steps below are skipped, since WiFi is stopped.
     if (g_rawMode != RawScanMode::NONE && g_rawMode != RawScanMode::REST) {
@@ -2048,27 +2080,25 @@ void DetectionEngine::hopChannel() {
     // beacon interval (about 100 ms).
     const uint32_t now = millis();
     if (now - _lastHopMs < _dwellMs) return;
+    if (_huntFocus && _huntKind == WatchKind::WIFI) {
+        uint8_t ch; uint16_t ms;
+        if (_huntTune.next(now, ch, ms)) {
 #if SQW_WIFI_5G
-    if (hop5(now)) return;
+            s5Len = 0; s5Pos = 0;              // a 5 GHz slice cut short is not gone back to
 #endif
-    // HUNT on a Wi-Fi target (fork extra): stay on the channel it was last
-    // heard on instead of sweeping the other twelve, so the gauge gets every
-    // frame. Two seconds without one and the sweep resumes, which is also
-    // how an access point that changed channel is found again.
-    {
-        HuntSignalSnapshot hunt;
-        if (huntSignalSnapshot(hunt) && hunt.kind == TargetKind::WIFI &&
-            HuntSignal::focusWifi(hunt.channel, hunt.samples, hunt.lastSeenMs, now)) {
+            if (ch <= 13) { _wifiChannel = ch; s_chanFrames[ch] = 0; }
             _lastHopMs = now;
-            _dwellMs   = 250;            // look again in a quarter second
-            if (_wifiChannel != hunt.channel) {
-                _wifiChannel = hunt.channel;
-                s_chanFrames[_wifiChannel] = 0;
-                setSniffChannel(_wifiChannel);
-            }
+            _dwellMs   = ms;
+#if SQW_WIFI_5G
+            if (ch > 13) { esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE); return; }
+#endif
+            setSniffChannel(ch);
             return;
         }
     }
+#if SQW_WIFI_5G
+    if (hop5(now)) return;
+#endif
     {
         // How busy the channel being left was: frames a second, times 16.
         // A visit that ran long (the loop was held up, or the radios were
@@ -2228,8 +2258,9 @@ void IRAM_ATTR DetectionEngine::postWiFi(const uint8_t* mac, int8_t rssi, uint8_
     const uint8_t used = (uint8_t)((_wifiQHead + WIFI_Q_CAP - _wifiQTail) % WIFI_Q_CAP);
     if (!MustHear::queueTakes(used, WIFI_Q_CAP, false) &&
         !(MustHear::queueTakes(used, WIFI_Q_CAP, true) &&
-          (pwnagotchi || drone || lookupOui(mac) != DetectionType::UNKNOWN ||
-           (ssid && ssid[0] && lookupSsid(ssid) != DetectionType::UNKNOWN)))) return;
+          (pwnagotchi || drone || isWatched(mac, false) || isHunted(mac, false) ||
+           lookupOui(mac) != DetectionType::UNKNOWN ||
+           (ssid && ssid[0] && (MyAlerts::match(ssid) >= 0 || lookupSsid(ssid) != DetectionType::UNKNOWN))))) return;
     WiFiQEntry& e = (WiFiQEntry&)_wifiQ[_wifiQHead];
     memcpy((void*)e.mac, mac, 6);
     e.rssi    = rssi;
@@ -2437,17 +2468,17 @@ void DetectionEngine::postBle(Detection d) {
             Bingo::note(d.type);
             Dex::note(d.type, d.rssi);
             Regulars::note(d.mac, d.type);
+            const bool surer = MustHear::surer(_log[slot], d.conf);
             if (reactivating) {
                 _log[slot].hits++;
                 _log[slot].active = true;
-                detectionRevisit(_log[slot], millis());   // fresh visit for the alert; first sighting kept
                 _log[slot].restored = 0;
                 _typeCounts[(uint8_t)d.type]++;
                 MustHear::owe(_log[slot], false);
-                _latest = &_log[slot];
-                _latestNew = false;                // ...but a device we had already
-                _latestSeq = _latestSeq + 1;
-                queueSd(_log[slot]);
+            }
+            if (reactivating || surer) {
+                announce(_log[slot]);              // a fresh sighting of a device we had already
+                queueSd(_log[slot]);               // fork (#216): the SD log hears returns too
                 queueBlackBox(_log[slot], true);
             }
             return;
@@ -2474,6 +2505,7 @@ void DetectionEngine::postBle(Detection d) {
             if (r.type == DetectionType::AIRTAG && memcmp(r.mac, _foldNew.mac, 6) == 0) {
                 Serial.printf("[airtag] %02x:%02x:%02x:... heard again: that fold was two tags, unfolded\n",
                               d.mac[0], d.mac[1], d.mac[2]);
+                noteMoved(r.mac, d.mac);
                 memcpy(r.mac, d.mac, 6);
                 r.prevRssi = r.rssi;
                 r.rssi     = d.rssi;
@@ -2502,6 +2534,7 @@ void DetectionEngine::postBle(Detection d) {
             _foldAt   = now;
             Serial.printf("[airtag] new address %02x:%02x:%02x:..., %d dBm: the tag from %lu s ago, folded into its row\n",
                           d.mac[0], d.mac[1], d.mac[2], (int)d.rssi, (unsigned long)((now - r.lastSeen) / 1000));
+            noteMoved(r.mac, d.mac);
             memcpy(r.mac, d.mac, 6);
             r.prevRssi = r.rssi;
             r.rssi     = d.rssi;
@@ -2588,7 +2621,8 @@ void DetectionEngine::startRawBleScan() {
     // A rest (the watch's duty cycle, the T-Deck's detections OFF) gives way:
     // the radios come back first, or the scan would hear nothing.
     if (g_rawMode == RawScanMode::REST) wakeRadios();
-    if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
+    if (g_rawMode == RawScanMode::WIFI || g_rawKept == RawScanMode::WIFI) rawScanDelete();
+    g_rawKept = RawScanMode::NONE;
     _rawBleCount = 0;
     // The continuous NimBLE scan (started once, forever, in init())
     // keeps running -- onResult() just routes into postRawBle() above
@@ -2598,12 +2632,13 @@ void DetectionEngine::startRawBleScan() {
     // focus on what we're scanning for" design.
     sniffOff();
     g_rawMode = RawScanMode::BLE;
-    g_rawBleStartMs = millis();
+    g_rawStartMs = millis();
     requestRawBleScanMode();
 }
 
 bool DetectionEngine::rawBleScanDone() const {
-    return g_rawMode == RawScanMode::BLE && (millis() - g_rawBleStartMs) >= RAW_BLE_SCAN_MS;
+    return g_rawKept == RawScanMode::BLE ||
+           (g_rawMode == RawScanMode::BLE && (millis() - g_rawStartMs) >= RAW_BLE_SCAN_MS);
 }
 
 const RawBleResult* DetectionEngine::rawBleAt(uint8_t idx) const {
@@ -2648,7 +2683,9 @@ static void hostCollect() {
 }
 void DetectionEngine::startRawWifiScan() {
     if (g_rawMode == RawScanMode::REST) wakeRadios();
+    g_rawKept = RawScanMode::NONE;
     g_rawMode = RawScanMode::WIFI;
+    g_rawStartMs = millis();
     sniffOff();
     requestRawBleScanMode();   // a raw Bluetooth scan before this one goes back to its own mode
     static bool registered = false;
@@ -2667,6 +2704,7 @@ void DetectionEngine::startRawWifiScan() {
     if (!s_hostScanOk) { Serial.printf("[scan] wifi scan refused: %s\n", esp_err_to_name(e)); s_hostScanDone = true; }
 }
 bool DetectionEngine::rawWifiScanDone() const {
+    if (g_rawKept == RawScanMode::WIFI) return true;
     if (g_rawMode != RawScanMode::WIFI) return false;
     // The event, or 8 s (a scan of every channel takes ~2 s): either way, collect.
     if (!s_hostScanDone && millis() - s_hostScanAt > 8000) s_hostScanDone = true;
@@ -2686,7 +2724,10 @@ void DetectionEngine::startRawWifiScan() {
     if (g_rawMode == RawScanMode::REST) wakeRadios();
     // Gate the BLE callback off first (it'd otherwise still be live
     // during the scan) before touching the radio.
+    if (g_rawKept == RawScanMode::WIFI) rawScanDelete();
+    g_rawKept = RawScanMode::NONE;
     g_rawMode = RawScanMode::WIFI;
+    g_rawStartMs = millis();
     esp_wifi_set_promiscuous(false);
     requestRawBleScanMode();   // a raw Bluetooth scan before this one goes back to its own mode
     // PASSIVE, like the detection sweep in radioReport() above. The default
@@ -2701,7 +2742,7 @@ void DetectionEngine::startRawWifiScan() {
 }
 
 bool DetectionEngine::rawWifiScanDone() const {
-    return g_rawMode == RawScanMode::WIFI && WiFi.scanComplete() >= 0;
+    return (g_rawMode == RawScanMode::WIFI || g_rawKept == RawScanMode::WIFI) && WiFi.scanComplete() >= 0;
 }
 
 uint8_t DetectionEngine::rawWifiCount() const {
@@ -2745,11 +2786,36 @@ const uint8_t* DetectionEngine::rawWifiBssid(uint8_t idx) const {
 #endif  // SQW_WIFI_HOSTED
 
 void DetectionEngine::stopRawScan() {
-    if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
+    if (g_rawMode == RawScanMode::WIFI || g_rawKept == RawScanMode::WIFI) rawScanDelete();
+    g_rawKept = RawScanMode::NONE;
+    // A sweep that finished has given the radio back already, and a rest or an
+    // update may have it since.
+    if (g_rawMode != RawScanMode::BLE && g_rawMode != RawScanMode::WIFI) return;
     const bool wasBle = g_rawMode == RawScanMode::BLE;
     g_rawMode = RawScanMode::NONE;
     sniffOn();
     if (wasBle) requestRawBleScanMode();   // back to the detector's own active/passive
+}
+
+void DetectionEngine::finishRawScan() {
+    const bool ble = g_rawMode == RawScanMode::BLE;
+    if (!ble && g_rawMode != RawScanMode::WIFI) return;
+    if (!(ble ? rawBleScanDone() : rawWifiScanDone())) return;
+    g_rawKept = g_rawMode;
+    g_rawMode = RawScanMode::NONE;
+    sniffOn();
+}
+
+uint32_t DetectionEngine::rawScanLeftMs() const {
+    if (g_rawMode != RawScanMode::BLE && g_rawMode != RawScanMode::WIFI) return 0;
+    // WiFi says when it is done and not before: thirteen channels at 150 ms, and a little.
+    const uint32_t whole = g_rawMode == RawScanMode::BLE ? RAW_BLE_SCAN_MS : 2500u;
+    const uint32_t gone  = millis() - g_rawStartMs;
+    return gone + 500u < whole ? whole - gone : 500u;
+}
+
+bool DetectionEngine::detectionPaused() const {
+    return g_rawMode == RawScanMode::BLE || g_rawMode == RawScanMode::WIFI || g_rawMode == RawScanMode::UPDATE;
 }
 
 #if SQW_BLE
@@ -2776,6 +2842,8 @@ static void updScanStartOnHost(struct ble_npl_event*) {
 
 void DetectionEngine::startUpdateRadio() {
     if (g_rawMode == RawScanMode::REST) wakeRadios();   // a rest gives way to an update
+    if (g_rawKept == RawScanMode::WIFI) rawScanDelete();
+    g_rawKept = RawScanMode::NONE;
     if (!s_updEvReady && bleLive()) {
         ble_npl_event_init(&s_updStopEv,  updScanStopOnHost,  nullptr);
         ble_npl_event_init(&s_updStartEv, updScanStartOnHost, nullptr);
@@ -2849,7 +2917,8 @@ void DetectionEngine::wakeRadios() {
 // sniffer off, and a rest is the sniffer off until the wake.
 void DetectionEngine::startUpdateRadio() {
     if (g_rawMode == RawScanMode::REST) wakeRadios();
-    if (g_rawMode == RawScanMode::WIFI) rawScanDelete();
+    if (g_rawMode == RawScanMode::WIFI || g_rawKept == RawScanMode::WIFI) rawScanDelete();
+    g_rawKept = RawScanMode::NONE;
     g_rawMode = RawScanMode::UPDATE;
     noteAgeingPaused();
     sniffOff();
@@ -2882,39 +2951,65 @@ void DetectionEngine::wakeRadios() {
 
 bool DetectionEngine::radiosResting() { return g_rawMode == RawScanMode::REST; }
 
-// ---- WATCH list (watch_targets.h) ---------------------------------------
-// A snoozed device's hits are dropped, and its old notices with them; ALWAYS
-// ALERT keeps it through a snooze.
-static bool watchQuiet(const uint8_t* mac) {
-    return IgnoreList::snoozed(mac) && !IgnoreList::alwaysAlert(mac);
-}
-uint8_t DetectionEngine::watchUnacknowledgedCount() const { return _watch.unacknowledged(watchQuiet); }
-bool DetectionEngine::watchHitPending() { return _watch.takeHit(watchQuiet); }
-void DetectionEngine::checkWatchBle(const uint8_t* mac, int8_t rssi) {
-    _watch.hear(mac, TargetKind::BLE, rssi, millis(), watchQuiet);
-}
-void DetectionEngine::checkWatchWifi(const uint8_t* mac, int8_t rssi) {
-    _watch.hear(mac, TargetKind::WIFI, rssi, millis(), watchQuiet);
+void DetectionEngine::huntBle(const uint8_t* mac, const char* name, uint8_t rawKind) {
+    // The scan callback reads these on the other core: the hunt is off while
+    // the new target is written, and on only once it is all there, so an
+    // advert from the old target cannot stamp the new hunt's last reading.
+    _huntKind = WatchKind::NONE;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    huntSwapReset(rawKind);
+    _hunt.reset(false, millis());
+    memcpy(_huntMac, mac, 6);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    _swapReady = false;    // an offer about the old target, raised mid-switch
+    _huntKind = WatchKind::BLE;
+    strncpy(_huntLabel, (name && name[0]) ? name : "Unnamed device", sizeof(_huntLabel) - 1);
+    _huntLabel[sizeof(_huntLabel) - 1] = 0;
 }
 
-// ---- HUNT list (hunt_targets.h; the list itself is in detection_hunt.inl) --
-void DetectionEngine::checkHuntBle(const uint8_t* mac, int8_t rssi) {
-    if (!mac) return;
-    const uint32_t now = millis();
-    SQW_HUNT_LOCK();
-    const bool heard = _hunts.hear(mac, TargetKind::BLE, rssi, 0, now);
-    SQW_HUNT_UNLOCK();
-    // Every advert of the gauge's target, for the ID-change watch.
-    if (heard && _huntKind == WatchKind::BLE && memcmp(mac, _huntMac, 6) == 0) {
-        _huntSeenMs = now; _huntSeenRssi = rssi;
+void DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
+    _huntKind = WatchKind::NONE;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    huntSwapReset(0);
+    _hunt.reset(true, millis());
+    // The log usually knows its channel already: start there.
+    uint8_t ch = 0;
+    {
+        LogLock lock;
+        for (uint8_t i = 0; i < _logCount && !ch; i++) {
+            const Detection* d = logAt(i);
+            if (d && memcmp(d->mac, bssid, 6) == 0) ch = d->channel;
+        }
     }
+    _huntTune.reset(ch, millis());
+    memcpy(_huntMac, bssid, 6);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    _huntKind = WatchKind::WIFI;
+    strncpy(_huntLabel, (ssid && ssid[0]) ? ssid : "(hidden)", sizeof(_huntLabel) - 1);
+    _huntLabel[sizeof(_huntLabel) - 1] = 0;
+}
+
+void DetectionEngine::clearHunt() {
+    huntSwapReset(0);
+    _huntKind = WatchKind::NONE;
+    _hunt.reset(false, millis());
+}
+
+void DetectionEngine::checkHuntBle(const uint8_t* mac, int8_t rssi) {
+    if (_huntKind != WatchKind::BLE) return;
+    if (memcmp(mac, _huntMac, 6) != 0) return;
+    const uint32_t now = millis();
+    _huntSeenMs = now; _huntSeenRssi = rssi;   // for the ID-change watch
+    _hunt.push(rssi, now);
 }
 
 void DetectionEngine::checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel) {
-    if (!mac) return;
-    SQW_HUNT_LOCK();
-    _hunts.hear(mac, TargetKind::WIFI, rssi, channel, millis());
-    SQW_HUNT_UNLOCK();
+    if (_huntKind != WatchKind::WIFI) return;
+    if (memcmp(mac, _huntMac, 6) != 0) return;
+    const uint32_t now = millis();
+    // A strong access point is heard on the channels next door too, weaker
+    // than it is. Those readings would drag the gauge down.
+    if (_huntTune.heard(channel, rssi, now)) _hunt.push(rssi, now);
 }
 
 // Same vendor, ignoring the locally-administered bit. Multi-SSID and
@@ -3078,9 +3173,10 @@ void DetectionEngine::processWiFiQ() {
         bool evilTwin = false;
         EvidenceKind evidence = EvidenceKind::UNKNOWN;
         bool karma = false;
-        // MY ALERTS: the owner's own patterns. After the evil-twin check, so
-        // the AP tracker still hears every named network, and ahead of the
-        // signature tables: somebody who typed "veh*" wants to hear about
+        // MY ALERTS: the owner's own patterns. The AP tracker still hears every
+        // named network first, but the owner's word wins over it (a second
+        // "veh912" was an EVIL TWIN, or nothing at all with that type off),
+        // and over the signature tables: somebody who typed "veh*" wants to hear about
         // veh912 even when its router's prefix is also in the camera list.
         int8_t mine = -1;
         if (e.pwnagotchi) {
@@ -3094,21 +3190,20 @@ void DetectionEngine::processWiFiQ() {
             evidence = EvidenceKind::WIFI_REMOTEID;
 #if !defined(SQW_FLASH_TIGHT)
         } else if ((karma = (e.ssid[0] && noteKarma(e.mac, e.ssid)))) {
-            // Ahead of the evil-twin check: a karma box is also an evil twin
-            // of every name it answers to, and filed under that it would be
-            // one row per network it copied rather than one row for the box.
-            // MEDIUM: the behaviour is the tool's, but it is behaviour, not
-            // a signature.
+            // Fork: ahead of the evil-twin check, a karma box is also an evil
+            // twin of every name it answers to (one row for the box, not one
+            // per network it copied). MEDIUM: behaviour, not a signature.
             t = DetectionType::HACKER;
             conf = Confidence::MED_CONF;
 #endif
-        } else if ((evilTwin = (e.ssid[0] && !e.probeResp && noteApBeacon(e.mac, e.ssid, e.encrypted)))) {
-            t = DetectionType::EVILTWIN;
-            evidence = EvidenceKind::WIFI_EVILTWIN;
-        } else if (e.ssid[0] && (mine = MyAlerts::match(e.ssid)) >= 0) {
+        } else if ((evilTwin = (e.ssid[0] && !e.probeResp && noteApBeacon(e.mac, e.ssid, e.encrypted))),
+                   e.ssid[0] && (mine = MyAlerts::match(e.ssid)) >= 0) {
             t = DetectionType::MINE;
             conf = Confidence::HIGH_CONF;   // the owner said so, by name
             evidence = EvidenceKind::WIFI_SSID;
+        } else if (evilTwin) {
+            t = DetectionType::EVILTWIN;
+            evidence = EvidenceKind::WIFI_EVILTWIN;
         } else if (!e.ssid[0] && (mine = mineByBssid(e.mac)) >= 0) {
             // The same access point's other frames -- data, probes -- carry
             // no name, and would otherwise go to the maker tables on its MAC
@@ -3123,6 +3218,8 @@ void DetectionEngine::processWiFiQ() {
             // to the SSID prefix (e.g. an Axon/Flock unit in pairing
             // mode, broadcasting from a WiFi module OUI we don't
             // otherwise know) if the OUI itself didn't match anything.
+            // A weak prefix (a WiFi module maker's) gives way to the name too:
+            // a Flock camera saying "Flock-..." was filed as a guess.
             t = lookupOui(e.mac, &conf);
             // Flock (fork extra): Qualcomm's default prefix from the camera's
             // firmware is any Qualcomm radio on its own, so it counts only
@@ -3135,13 +3232,12 @@ void DetectionEngine::processWiFiQ() {
                 conf = Confidence::MED_CONF;
             }
             if (t != DetectionType::UNKNOWN) evidence = EvidenceKind::WIFI_OUI;
-            if (t == DetectionType::UNKNOWN && e.ssid[0]) {
-                t = lookupSsid(e.ssid);
-                matchedBySsid = (t != DetectionType::UNKNOWN);
-                if (matchedBySsid) evidence = EvidenceKind::WIFI_SSID;
+            if (e.ssid[0] && (t == DetectionType::UNKNOWN || conf == Confidence::LOW_CONF)) {
+                const DetectionType byName = lookupSsid(e.ssid);
+                matchedBySsid = (byName != DetectionType::UNKNOWN);
                 // The SSID tables have no per-row grade, so an SSID match
                 // falls back to what the type is worth.
-                if (matchedBySsid) conf = confidenceFor(t);
+                if (matchedBySsid) { t = byName; conf = confidenceFor(t); evidence = EvidenceKind::WIFI_SSID; }
             }
         }
         if (t == DetectionType::UNKNOWN) continue;
@@ -3181,16 +3277,20 @@ void DetectionEngine::processWiFiQ() {
                 if (t == DetectionType::FLOCK && _log[slot].conf == Confidence::LOW_CONF && conf == Confidence::MED_CONF)
                     _log[slot].conf = Confidence::MED_CONF;
                 Trail::noteSighting(_log[slot], e.rssi, millis());
+                const bool surer = t != DetectionType::EVILTWIN && MustHear::surer(_log[slot], conf);
+                if (surer && matchedBySsid) {
+                    strncpy(_log[slot].name, e.ssid, sizeof(_log[slot].name) - 1);
+                    if (const char* v = ssidVendorName(e.ssid)) _log[slot].vendor = v;
+                }
                 if (reactivating) {
                     _log[slot].active = true;
-                    detectionRevisit(_log[slot], millis());   // first sighting kept
                     _log[slot].restored = 0;
                     _typeCounts[(uint8_t)t]++;
                     MustHear::owe(_log[slot], false);
-                    _latest = &_log[slot];
-                    _latestNew = false;            // came back; not new to the log
-                    _latestSeq = _latestSeq + 1;
-                    queueSd(_log[slot]);
+                }
+                if (reactivating || surer) {
+                    announce(_log[slot]);          // came back; not new to the log
+                    queueSd(_log[slot]);           // fork (#216)
                     queueBlackBox(_log[slot], true);
                 }
                 merged = true;
@@ -3301,7 +3401,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     _log[_logHead].repeats = 1;
     _log[_logHead].firstAgoMin = 0;
     _log[_logHead].owed = MustHear::PAID;
-    _log[_logHead].alongTold = 0;
+    _log[_logHead].told = 0;
     MustHear::owe(_log[_logHead], true);
     _log[_logHead].prevRssi = d.rssi;                 // no trend on a first sight
     _log[_logHead].prevAt   = (uint8_t)(millis() >> 11);

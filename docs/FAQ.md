@@ -207,9 +207,9 @@ A full-screen alert means one detection matched one signature. The top of the ca
 
 The buttons:
 
-- **RING** (trackers, on the S3 and C5 boards) or **HUNT**: make the tag beep, or a hot/cold fox hunt for the device, GETTING WARMER or GETTING COLDER as you move.
+- **RING** (trackers, on the S3 and C5 boards) or **HUNT**: make the tag beep, or a hot/cold fox hunt for the device, GETTING WARMER or GETTING COLDER as you move, with TURN to find which way to go.
 - **WATCH**: keep an eye on this device. You get LOCKED ON when it turns up again; tap WATCHING to stop.
-- **SNOOZE**: quiet about this device for a while. Four chips come up: 10 MIN, 30 MIN, 1 HOUR, 4 HOURS. For good, use IGNORE.
+- **SNOOZE**: quiet about this device for a while. Four chips come up: 10 MIN, 30 MIN, 1 HOUR, 4 HOURS. For good, use IGNORE. Changed your mind? Settings → IGNORED lists what is snoozed too, with a WAKE button.
 - **IGNORE**: never alert on this exact device again. It's still logged and counted, with an IGNORED tag on its LOG row. Tap it again (it reads MUTED) or use Settings > IGNORED to undo it.
 - **INFO**: what this thing is and why it matched.
 
@@ -334,7 +334,7 @@ That said, I'm a hairy cryptid mascot, not a lawyer. Know your local laws, use y
 
 ## Bugs, contributing and the license
 
-**Something's broken?** [Open an issue](https://github.com/skizzophrenic/SquachWatch-CYD/issues). Tell me the board, the version (it's on the UPDATE FIRMWARE screen), what you expected, and what actually happened. A photo helps. If it crashed, the crash card on the next boot and **Settings > SYSTEM > DIAGNOSTICS** have the details (DIAGNOSTICS shows the board and build, uptime, memory, the last reset and crash, the touch calibration, frame times, how many Bluetooth devices it has seen, the log, the clock, GPS and wardriving, and SquachMesh traffic), and a serial log is gold (the speed for your board is the `monitor_speed` in [platformio.ini](../platformio.ini)). Your board not on the flasher? Same place.
+**Something's broken?** [Open an issue](https://github.com/skizzophrenic/SquachWatch-CYD/issues). Tell me the board, the version (it's on the UPDATE FIRMWARE screen), what you expected, and what actually happened. A photo helps. If it crashed, type `CRASH` in a serial window for the lines to copy into the report; the crash card on the next boot and **Settings > SYSTEM > DIAGNOSTICS** have the details (DIAGNOSTICS shows the board and build, uptime, memory, the last reset and crash, the touch calibration, frame times, how many Bluetooth devices it has seen, the log, the clock, GPS and wardriving, and SquachMesh traffic), and a serial log is gold (the speed for your board is the `monitor_speed` in [platformio.ini](../platformio.ini)). Your board not on the flasher? Same place.
 
 **Want to contribute?** PRs welcome, especially new detection signatures with real sources behind them. See [DETECTIONS.md](DETECTIONS.md) for the format. I take provenance seriously: I don't want to flag your neighbour's baby monitor as a Flock camera because someone guessed at a prefix. Several boards on the list above came from contributors, too.
 

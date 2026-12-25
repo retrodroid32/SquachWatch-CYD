@@ -137,6 +137,7 @@ LDLIBS := -lSDL2 $(MBEDTLS_LIBS) -lpthread -lasound
 # and meshcrypto_sim.cpp (the real meshcrypto.cpp replaces it).
 UI_SRCS := $(SRC)/theme.cpp \
             $(SRC)/alley_bg.cpp \
+            $(SRC)/outfit_pack.cpp \
             $(SRC)/art_packs.cpp \
             $(SRC)/alley/alley_cat.cpp \
             $(SRC)/alley/alley_mode.cpp \
@@ -158,6 +159,7 @@ UI_SRCS := $(SRC)/theme.cpp \
             $(SRC)/qwerty.cpp \
             $(SRC)/ui_meshmenu.cpp \
             $(SRC)/ui_meshwarn.cpp \
+            $(SRC)/ui_ask.cpp \
             $(SRC)/ui_beaconwarn.cpp \
             $(SRC)/security.cpp \
             $(SRC)/ui_security.cpp \
@@ -176,6 +178,8 @@ UI_SRCS := $(SRC)/theme.cpp \
             $(SRC)/ui_bingo.cpp \
             $(SRC)/dex.cpp \
             $(SRC)/regulars.cpp \
+            $(SRC)/watch_list.cpp \
+            $(SRC)/detection_watch.cpp \
             $(SRC)/places.cpp \
             $(SRC)/notices.cpp \
             $(SRC)/ui_dex.cpp \
@@ -207,7 +211,7 @@ UI_SRCS := $(SRC)/theme.cpp \
             $(SRC)/ui_outfit.cpp \
             $(SRC)/ui_outfit_unlock.cpp \
             $(SRC)/ignore_list.cpp \
-            $(SRC)/ui_ignorelist.cpp \
+            $(SRC)/ui_ignorelist.cpp $(SRC)/ui_watchlist.cpp $(SRC)/ui_notice.cpp $(SRC)/ui_busy.cpp $(SRC)/ui_battery.cpp $(SRC)/plain_words.cpp $(SRC)/police_card.cpp \
             $(SRC)/ui_detfilter.cpp \
             $(SRC)/ui_rawscan.cpp \
             $(SRC)/ui_watchalert.cpp \
