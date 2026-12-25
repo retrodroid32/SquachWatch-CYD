@@ -1,2 +1,2 @@
-V151-TRIAL-42
-WATCH TARGETS and HUNT TARGETS back on top of upstream's watch list and HUNT (WATCH and HUNT pills); otherwise as TRIAL-41
+V151-TRIAL-43
+Fork extras: IT'S FOLLOWING YOU cards, HOME QUIET, DAILY RECAP, CLOSER BUZZ, background shuffle, squad shares and SQUAD MAP, EXPORT MAP, SNAKE; HUNT TARGETS kept across restarts

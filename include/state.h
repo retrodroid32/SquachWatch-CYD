@@ -376,7 +376,11 @@ enum class AppState : uint8_t {
     BUSY_LIST        = 51, // WHILE YOU WERE BUSY: what turned up during a hunt or in a menu (upstream's 48)
     BATTERY_PAGE     = 52, // how much, how long and what uses it (SQW_BATTERY boards; upstream's 49)
     WATCH_TARGETS    = 53, // WATCH TARGETS (fork extra): the watch list ranked live. See ui_targets.h.
-    HUNT_TARGETS     = 54  // HUNT TARGETS (fork extra): up to eight to hunt, ranked. See ui_targets.h.
+    HUNT_TARGETS     = 54, // HUNT TARGETS (fork extra): up to eight to hunt, ranked. See ui_targets.h.
+    FORK_EXTRAS      = 55, // Settings > FORK EXTRAS (TRIAL-43). See ui_fork_pages.h.
+    RECAP            = 56, // DAILY RECAP: the last 24 hours by kind
+    SQUAD_MAP        = 57, // the squad's pins around this board
+    SNAKE            = 58  // the ARCADE's own game
 };
 
 enum class ButtonId : uint8_t {
