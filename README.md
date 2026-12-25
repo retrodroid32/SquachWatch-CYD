@@ -7,6 +7,10 @@
 v1.24.0 is built on upstream **v1.55.2**, with this fork's own GPS, SD,
 mesh, display and flasher work on top, for the boards listed under
 [Boards](#boards). Flash it from **[this fork's web flasher](https://retrodroid32.github.io/SquachWatch-CYD/)**.
+The next release, v1.25.0, is in test builds now (the flasher's
+[`?lab=1`](https://retrodroid32.github.io/SquachWatch-CYD/?lab=1) page): it brings
+in upstream's v1.56 work, including [Spectrum](#spectrum),
+[Serious Mode](#serious-mode) and squad mail on [NEWSROOM](#newsroom).
 
 SquachWatch-CYD sniffs WiFi and Bluetooth for known wireless signatures
 of Flock Safety cameras, Axon body cameras, recording glasses, card
@@ -62,6 +66,22 @@ detector. Detection never changes between them; only the screen does.
 From the main screen MODE opens NEWSROOM (on the boards that have it), then
 TERMINAL MODE, then the desk, then Squachy again. On the CYDs it goes straight
 to TERMINAL MODE.
+
+### Serious Mode
+
+<p align="center">
+  <img src="docs/serious.png" width="660"
+       alt="SERIOUS MODE on a 320x240 screen: 4 DETECTED, then one row per kind (PLATE READERS, TRACKERS, SMART GLASSES, CAMERAS, MICS) with its signal, a Bluetooth traffic graph, and SCAN, LOG and MODE; in amber FIELD, NIGHT RED and the light DAYLIGHT colors; and the first-boot question HOW SHOULD IT LOOK?, Squachy with JOKES AND ALL beside SERIOUS with a big -58, JUST THE TOOL.">
+</p>
+
+For when you want the detector and nothing else. **Serious Mode** is the same
+detection and the same alerts as a plain instrument: no Squachy, no pets, no
+NEWSROOM, no jokes. The home screen is a count and a row per kind of device,
+with its signal. **COLORS** picks FIELD (amber), NIGHT RED or DAYLIGHT.
+
+A new board asks at first boot (**HOW SHOULD IT LOOK?**), and **SETTINGS >
+SERIOUS MODE** switches it either way later. On the Freenove ESP32-S3 boards
+and the T-Deck Plus. The classic CYDs in this fork have no flash to spare for it.
 
 ## What it detects
 
@@ -212,12 +232,13 @@ to move, and **SWITCH TO** still goes back to the previous version. The
 catch is room: each copy is about 1.9 MB and v1.24.0 fills 98.5 to 99% of it.
 
 So some things stay on the S3 boards and the T-Deck: NEWSROOM and its
-Theater (films and games from the card), the six newer outfits and the four
-newer backgrounds. Upstream v1.56 also ends its two-slot builds and offers
+Theater (films and games from the card), [Spectrum](#spectrum),
+[Serious Mode](#serious-mode), the six newer outfits and the four newer
+backgrounds. Upstream v1.56 also ends its two-slot builds and offers
 MOVE + UPDATE by itself after an install; this fork turns that off, since its
 site has no new-layout builds to move to. The 3.2" CYD is the fullest of all,
 and leaves out the karma check, the boot clock join (its GPS sets the time),
-and a few of Squachy's boot and 3 AM lines.
+and a few of Squachy's boot, 3 AM and hang-out lines.
 
 When a WiFi update can't get through, the screen says which thing is in the
 way: a hotel or school network that wants a sign-in page first, a network
@@ -423,6 +444,16 @@ MODE moves you on to TERMINAL MODE.
   the outfits and pets, viewer mail from your squad, bloopers, and the band
   playing out. The lines come off a deck, so nobody repeats until the rest
   have been said.
+- **Squad mail.** A message from your squad shows in the bottom bar as
+  **SQUAD MAIL**. Tap the bar (or **MAIL** on the remote) for the message and
+  three ready answers that fit it, or **TYPE...** your own on the keyboard. Opening it is what
+  sends the read receipt.
+
+<p align="center">
+  <img src="docs/squad-mail.png" width="480"
+       alt="NEWSROOM with Lefty at the desk and a COMING UP list; along the bottom, SQUAD MAIL with the start of a message, FLOCK CAM, beside IN RANGE 7 and MODE.">
+</p>
+
 - **BREAKING NEWS.** A serious catch cuts in, but only the first time the
   show sees that device, and again if a tracker starts following you.
   Repeats stay in the log and the stories. Its WHAT TO DO card has steps for
@@ -550,6 +581,11 @@ its own ESP32-C6 radio (it joins your network over the C6, so add one in
 
 ### Spectrum
 
+<p align="center">
+  <img src="docs/spectrum.gif" width="640"
+       alt="SPECTRUM on a 320x240 screen, its four looks in turn: SIGNAL CITY, a skyline of the 2.4 GHz band with channel 11 tallest and a river of the last while under it; SCANNER, a WiFi hotspot on channel 1, 97% sure; BUG SWEEP finding a non-stop 2432 MHz sender, its level held at 32 dB; and SURF REPORT, the band as waves with Squachy surfing the biggest.">
+</p>
+
 **SETTINGS > SPECTRUM** shows the whole 2.4 GHz band live: not just the WiFi
 and Bluetooth the detector can read, but anything using it, a microwave oven
 and an analog video camera included. The board restarts into the screen and
@@ -573,7 +609,10 @@ one frequency.
 that records to a card says nothing at all. CLEAR means no jammer and no
 non-stop video sender on 2.4 GHz. It does not mean the room is clean.
 
-It only listens, and only on WiFi channels 1 to 13. It is on the ESP32 and
+In this fork it is on the Freenove ESP32-S3 2.8" and 3.5" and the T-Deck
+Plus. The classic CYDs keep the old two-slot layout, so not there.
+
+It only listens, and only on WiFi channels 1 to 13. Upstream has it on the ESP32 and
 ESP32-S3 boards with a touch screen, except the 3.5" and 4" CYDs, the CrowPanel 7
 and the Wio Tracker L2 Pro; an ESP32 board needs the new flash layout. The Tab5
 has it too: the first time you open it there, it offers a one-minute update for
@@ -1168,6 +1207,7 @@ SquachWatch-CYD/
     ├── make_demo.py              (the older background tour)
     ├── make_mesh_demo.py         (renders the SquachMesh clip above)
     ├── make_gallery.py           (renders the outfit sheet above)
+    ├── make_fork_gallery.py      (renders the S3 backgrounds, Spectrum, Serious Mode and squad mail pictures)
     ├── make_social.py            (renders the repo's social preview card)
     └── web/                      (the browser build)
 ```
