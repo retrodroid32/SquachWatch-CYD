@@ -117,7 +117,13 @@ bool homeQuieted(const Detection& d) {
     if (!s_home || !atHome()) return false;
     if (MustHear::is(d)) return false;                 // police gear, the owner's own patterns
     if (IgnoreList::alwaysAlert(d.mac)) return false;
-    return d.stops && Places::isHome(d.stopPlace[0]);  // met at home: quiet while home
+    // Only ever heard at home (every stop on its trail a HOME place): quiet
+    // while home. Heard anywhere else, even once, and it alerts as usual.
+    // (The trail keeps its last few stops, so a device met elsewhere long
+    // ago and only at home since does go quiet in time.)
+    if (!d.stops) return false;
+    for (uint8_t i = 0; i < d.stops; i++) if (!Places::isHome(d.stopPlace[i])) return false;
+    return true;
 }
 
 // ---- IT'S FOLLOWING YOU ----------------------------------------------------
@@ -140,11 +146,11 @@ const Detection* newFollower(const DetectionEngine& eng) {
         if (!Trail::following(*d) || told(d->mac)) continue;
         if (IgnoreList::silenced(d->mac)) { tell(d->mac); continue; }
         if (IgnoreList::policy(d->mac) == IgnoreList::Policy::TRUSTED) { tell(d->mac); continue; }
-        tell(d->mac);
-        return d;
+        return d;   // told once the card is up (followTold)
     }
     return nullptr;
 }
+void followTold(const uint8_t* mac) { if (mac && !told(mac)) tell(mac); }
 
 // ---- DAILY RECAP -------------------------------------------------------------
 bool recapDue() {
@@ -192,7 +198,9 @@ void shuffleTick(uint32_t now) {
 }
 
 // ---- EXPORT MAP --------------------------------------------------------------------
-const char* exportPath() { return "/squachwatch/sightings.kml"; }
+// At the top of the card with the log, named so the wipe (the duress PIN,
+// FORGET EVERYTHING) takes it with the log: it is a record of where you went.
+const char* exportPath() { return "/squachwatch-sightings.kml"; }
 #if defined(ESP32)
 
 static void kmlText(File& f, const char* s) {
@@ -216,7 +224,6 @@ static void kmlPointSigned(File& f, const char* name, const char* desc, int32_t 
 int exportMap(DetectionEngine& eng) {
     SdLog& sd = eng.sd();
     if (!sd.browseLock()) return -1;
-    SQW_CARD.mkdir("/squachwatch");
     File f = SQW_CARD.open(exportPath(), FILE_WRITE);
     if (!f) { sd.browseUnlock(); return -1; }
     f.print("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<kml xmlns=\"http://www.opengis.net/kml/2.2\"><Document>"

@@ -2965,7 +2965,12 @@ void DetectionEngine::huntBle(const uint8_t* mac, const char* name, uint8_t rawK
     _huntKind = WatchKind::BLE;
     strncpy(_huntLabel, (name && name[0]) ? name : "Unnamed device", sizeof(_huntLabel) - 1);
     _huntLabel[sizeof(_huntLabel) - 1] = 0;
-    TargetRoster::hunt().add(mac, true, _huntLabel, rawKind);   // fork: HUNT TARGETS
+    // Fork: HUNT TARGETS. Full, the one heard longest ago makes room, so the
+    // device on the gauge is always on the list.
+    if (TargetRoster::hunt().add(mac, true, _huntLabel, rawKind) < 0) {
+        TargetRoster::hunt().dropOldest();
+        TargetRoster::hunt().add(mac, true, _huntLabel, rawKind);
+    }
 }
 
 void DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
@@ -2988,7 +2993,10 @@ void DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
     _huntKind = WatchKind::WIFI;
     strncpy(_huntLabel, (ssid && ssid[0]) ? ssid : "(hidden)", sizeof(_huntLabel) - 1);
     _huntLabel[sizeof(_huntLabel) - 1] = 0;
-    TargetRoster::hunt().add(bssid, false, _huntLabel, 0);   // fork: HUNT TARGETS
+    if (TargetRoster::hunt().add(bssid, false, _huntLabel, 0) < 0) {   // fork: HUNT TARGETS
+        TargetRoster::hunt().dropOldest();
+        TargetRoster::hunt().add(bssid, false, _huntLabel, 0);
+    }
 }
 
 void DetectionEngine::clearHunt() {

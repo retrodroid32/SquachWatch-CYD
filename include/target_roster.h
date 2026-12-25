@@ -149,6 +149,14 @@ struct Hunt {
         dirty = true;
         return true;
     }
+    // Full: the one heard longest ago (never heard counts as oldest) goes.
+    void dropOldest() {
+        if (!n) return;
+        uint8_t pick = 0;
+        for (uint8_t i = 1; i < n; i++) if (t[i].sig.lastMs < t[pick].sig.lastMs) pick = i;
+        uint8_t m[6]; memcpy(m, t[pick].sig.mac, 6);
+        remove(m, t[pick].sig.ble);
+    }
     // The tag changed its address and the gauge followed it: so does its row.
     void retarget(const uint8_t* from, const uint8_t* to, bool b) {
         const int i = find(from, b);

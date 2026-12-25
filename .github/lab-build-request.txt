@@ -1,2 +1,2 @@
-V151-TRIAL-43
-Fork extras: IT'S FOLLOWING YOU cards, HOME QUIET, DAILY RECAP, CLOSER BUZZ, background shuffle, squad shares and SQUAD MAP, EXPORT MAP, SNAKE; HUNT TARGETS kept across restarts
+V151-TRIAL-44
+Review fixes: FOLLOWING alert respects the lock and QUIET, HOME QUIET only for devices only ever heard at home, map file deleted by a wipe, HUNT TARGETS keeps the gauge device, BACK and trackball on the fork pages
