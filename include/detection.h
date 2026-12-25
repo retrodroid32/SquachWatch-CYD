@@ -12,6 +12,7 @@
 #include "must_hear.h"
 #include "watch_list.h"
 #include "hunt_meter.h"
+#include "target_roster.h"   // fork: WATCH TARGETS and HUNT TARGETS
 #include <Preferences.h>
 #include <cstring>   // memcmp, for the inline isWatched()/isHunted() below
 
@@ -673,6 +674,7 @@ public:
     // YES: the hunt follows the new address, keeping its readings.
     void huntSwapAccept(uint32_t now) {
         if (!_swapReady) return;
+        TargetRoster::hunt().retarget(_huntMac, _swapMac, true);   // fork: its HUNT TARGETS row follows
         memcpy(_huntMac, _swapMac, 6);
         _huntSeenMs = now; _huntSeenRssi = _swapRssi;
         _swapReady = false;

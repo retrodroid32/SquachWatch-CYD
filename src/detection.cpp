@@ -2965,6 +2965,7 @@ void DetectionEngine::huntBle(const uint8_t* mac, const char* name, uint8_t rawK
     _huntKind = WatchKind::BLE;
     strncpy(_huntLabel, (name && name[0]) ? name : "Unnamed device", sizeof(_huntLabel) - 1);
     _huntLabel[sizeof(_huntLabel) - 1] = 0;
+    TargetRoster::hunt().add(mac, true, _huntLabel, rawKind);   // fork: HUNT TARGETS
 }
 
 void DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
@@ -2987,15 +2988,19 @@ void DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
     _huntKind = WatchKind::WIFI;
     strncpy(_huntLabel, (ssid && ssid[0]) ? ssid : "(hidden)", sizeof(_huntLabel) - 1);
     _huntLabel[sizeof(_huntLabel) - 1] = 0;
+    TargetRoster::hunt().add(bssid, false, _huntLabel, 0);   // fork: HUNT TARGETS
 }
 
 void DetectionEngine::clearHunt() {
+    // Fork: the one on the gauge leaves HUNT TARGETS too (STOP, DONE).
+    if (_huntKind != WatchKind::NONE) TargetRoster::hunt().remove(_huntMac, _huntKind == WatchKind::BLE);
     huntSwapReset(0);
     _huntKind = WatchKind::NONE;
     _hunt.reset(false, millis());
 }
 
 void DetectionEngine::checkHuntBle(const uint8_t* mac, int8_t rssi) {
+    TargetRoster::hunt().heard(mac, true, rssi, millis());   // fork: every HUNT TARGET, for its rank
     if (_huntKind != WatchKind::BLE) return;
     if (memcmp(mac, _huntMac, 6) != 0) return;
     const uint32_t now = millis();
@@ -3004,6 +3009,7 @@ void DetectionEngine::checkHuntBle(const uint8_t* mac, int8_t rssi) {
 }
 
 void DetectionEngine::checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t channel) {
+    TargetRoster::hunt().heard(mac, false, rssi, millis());   // fork: HUNT TARGETS
     if (_huntKind != WatchKind::WIFI) return;
     if (memcmp(mac, _huntMac, 6) != 0) return;
     const uint32_t now = millis();

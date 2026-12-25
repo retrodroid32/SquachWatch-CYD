@@ -79,6 +79,7 @@ extern float g_simHuntAt, g_simHuntRate;
 #include "ui_security.h"
 #include "ui_ignorelist.h"
 #include "ui_watchlist.h"
+#include "ui_targets.h"
 #include "ui_notice.h"
 #include "ui_busy.h"
 #include "ui_battery.h"
@@ -1153,6 +1154,7 @@ int main(int argc, char** argv) {
         else if (screen == "wifinets") uiWifiNetsTick(frame, t);
         else if (screen == "myalerts") uiMyAlertsTick(frame, t);
         else if (screen == "watchlist") uiWatchListTick(frame, t);
+        else if (screen == "watchtargets" || screen == "hunttargets") uiTargetsTick(frame, t, engine);
         else if (screen == "fieldguide") uiCryptidGuideDraw(frame, t);
         else if (screen == "alertkbd") uiWifiPassTick(frame, t);
         else if (screen == "wifiadd")  uiWifiAddTick(frame, t, engine);
@@ -1444,6 +1446,30 @@ int main(int argc, char** argv) {
         WatchList::tick(now);
         uiWatchListInit(frame);
         if (tabIdx == 1) uiWatchListTap(0);
+    }
+    else if (screen == "watchtargets" || screen == "hunttargets") {
+        // Fork: the two rosters. Four devices, three of them heard, one going
+        // away, one coming closer; on WATCH TARGETS one card unread.
+        const bool hunt = screen == "hunttargets";
+        static const struct { const char* nm; bool ble; int8_t a, b; } W[4] = {
+            { "MY KEYS", true, -70, -52 }, { "NEIGHBOR'S CAM", false, -61, -60 },
+            { "BACKPACK", true, -48, -66 }, { "THAT DRONE", true, 0, 0 } };
+        WatchList::clear(); TargetRoster::hunt().clear(); TargetRoster::watch().sig.clear();
+        for (int i = 0; i < 4; i++) {
+            const uint8_t m[6] = { 0x02, 0xAA, 0, 0, 0, (uint8_t)(i + 1) };
+            if (hunt) TargetRoster::hunt().add(m, W[i].ble, W[i].nm, 0);
+            else      WatchList::add(m, W[i].ble, W[i].nm, DetectionType::AIRTAG, now);
+            if (!W[i].a) continue;
+            for (int k = 0; k < 6; k++) {
+                const int8_t r = (int8_t)(W[i].a + (W[i].b - W[i].a) * k / 5);
+                const uint32_t at = (uint32_t)k * 2100 + 1;   // render with --frames 170 or so: these are the last ten seconds
+                if (hunt) TargetRoster::hunt().heard(m, W[i].ble, r, at);
+                else      TargetRoster::watch().heard(m, W[i].ble, r, at);
+            }
+            if (!hunt && i == 0) TargetRoster::watch().markUnread(m, W[i].ble);
+        }
+        if (hunt) engine.huntBle(TargetRoster::hunt().t[0].sig.mac, "MY KEYS");
+        uiTargetsInit(frame, hunt);
     }
     else if (screen == "wifinets")   uiWifiNetsInit(frame);
     else if (screen == "myalerts" || screen == "alertkbd") {

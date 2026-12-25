@@ -39,12 +39,23 @@ void DetectionEngine::forceWatchHit(const uint8_t* mac, bool ble, int8_t rssi) {
     if (i >= 0) WatchList::force((uint8_t)i, rssi, millis());
 }
 
+// Fork: the two rosters (target_roster.h). Here, beside the watch list's own
+// hearing, so the emulator keeps them as the board does.
+namespace TargetRoster {
+static Watch s_watch;
+static Hunt  s_hunt;
+Watch& watch() { return s_watch; }
+Hunt&  hunt()  { return s_hunt; }
+}
+
 void DetectionEngine::checkWatchBle(const uint8_t* mac, int8_t rssi) {
     WatchList::heard(mac, true, rssi, millis());
+    if (WatchList::find(mac, true) >= 0) TargetRoster::watch().heard(mac, true, rssi, millis());
     if (_watchBle && memcmp(mac, _watchMac, 6) == 0) recordWatchRssi(rssi);
 }
 void DetectionEngine::checkWatchWifi(const uint8_t* mac, int8_t rssi) {
     WatchList::heard(mac, false, rssi, millis());
+    if (WatchList::find(mac, false) >= 0) TargetRoster::watch().heard(mac, false, rssi, millis());
     if (!_watchBle && memcmp(mac, _watchMac, 6) == 0) recordWatchRssi(rssi);
 }
 

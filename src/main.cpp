@@ -533,6 +533,7 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include "ui_outfit_unlock.h"
 #include "ui_ignorelist.h"
 #include "ui_watchlist.h"
+#include "ui_targets.h"        // fork: WATCH TARGETS and HUNT TARGETS
 #include "ui_notice.h"
 #include "ui_busy.h"
 #include "ui_battery.h"
@@ -4756,7 +4757,22 @@ static bool takeWatch() {
     const WatchList::Event e = engine.watchEvent();
     if (e == WatchList::Event::NONE) return false;
     s_watchEv = e;
+    // Fork: unread on WATCH TARGETS until its card is tapped.
+    const int i = engine.watchFocus();
+    if (i >= 0) TargetRoster::watch().markUnread(WatchList::mac((uint8_t)i), WatchList::ble((uint8_t)i));
     return true;
+}
+// Fork: WATCH TARGETS and HUNT TARGETS (ui_targets.h), and where each goes back to.
+static bool s_targetsFromSettings = false;
+static bool s_watchFromTargets = false;
+static void enterTargets(bool hunt) {
+    if (state != AppState::WATCH_ALERT && state != AppState::HUNT && state != AppState::WATCH_TARGETS &&
+        state != AppState::HUNT_TARGETS && state != AppState::WATCH_LIST)
+        s_targetsFromSettings = state == AppState::SETTINGS;
+    TargetRoster::watch().prune([](const uint8_t* m, bool b) { return WatchList::find(m, b) >= 0; });
+    state = hunt ? AppState::HUNT_TARGETS : AppState::WATCH_TARGETS;
+    transitionStart = millis();
+    uiTargetsInit(*canvas, hunt);
 }
 // The extra button on a card that is in front of something else.
 static void cardChip() {
@@ -6060,8 +6076,10 @@ static void enterWifiAdd() {
 // HUNT and the message screen can be opened from SQUAD; BACK goes back there.
 static bool s_huntFromSquad = false;
 static bool s_composeFromSquad = false;
+static bool s_huntFromTargets = false;   // fork: opened from HUNT TARGETS
 static void enterHunt() {
     s_huntFromSquad = state == AppState::SQUAD;
+    s_huntFromTargets = state == AppState::HUNT_TARGETS;
     state = AppState::HUNT;
     transitionStart = millis();
     uiHuntInit(*canvas);
@@ -6422,6 +6440,8 @@ static void performWipe(WipeBoot after) {
     engine.clearLog();
     engine.clearWatch();
     engine.clearHunt();
+    TargetRoster::hunt().clear();          // fork: HUNT TARGETS
+    TargetRoster::watch().sig.clear();
     if (after == WipeBoot::LOCKED) Security::lock();
     enterClear();
 #endif
@@ -12660,9 +12680,14 @@ void loop() {
                 // watch and left the hunt running (2026-10-05).
                 lastTouch = now;
                 sqActive  = false;
-                if (!engine.watching() &&
-                    engine.huntKind()  != DetectionEngine::WatchKind::NONE) enterHunt();
-                else                                                         enterWatchList();
+                // Fork: WATCH TARGETS, every watched device ranked live.
+                enterTargets(false);
+            } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
+                       uiClearHuntPillHit(tp.x, tp.y)) {
+                // The HUNT pill beside it: HUNT TARGETS (fork).
+                lastTouch = now;
+                sqActive  = false;
+                enterTargets(true);
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
                        uiClearSquadHit(tp.x, tp.y)) {
                 // The squad badge, ahead of the scene gestures for the same
@@ -13273,7 +13298,9 @@ void loop() {
                 // from the wrist the two look the same until it pops up again.
                 Serial.printf("[watch] tap at %d,%d: %s\n", (int)tp.x, (int)tp.y,
                               remove ? "REMOVE, no longer watching" : "closed, still watching");
-                enterClear();
+                if (focus >= 0 && !remove) TargetRoster::watch().read(WatchList::mac((uint8_t)focus), WatchList::ble((uint8_t)focus));
+                if (s_watchFromTargets) { s_watchFromTargets = false; enterTargets(false); }
+                else enterClear();
             }
             // No timeout: the thing you asked to be told about is here, and
             // the alert stays until you have seen it and tapped. Something
@@ -13792,9 +13819,8 @@ void loop() {
                         case SettingsRow::WATCH_TARGET:
                             enterWatchList();
                             break;
-                        case SettingsRow::HUNT_TARGET:
-                            engine.clearHunt();
-                            Theme::showToast("HUNT STOPPED", nullptr, Theme::CYAN);
+                        case SettingsRow::HUNT_TARGET:   // fork: every target, in HUNT TARGETS
+                            enterTargets(true);
                             break;
                         case SettingsRow::THEME:      Settings::cyclePalette(); break;
                         case SettingsRow::BACKGROUND: Settings::cycleBackground(); break;
@@ -14535,6 +14561,47 @@ void loop() {
                         case AlertRuleHit::COOLDOWN:   Settings::cycleAlertCooldown(ty);   break;
                         case AlertRuleHit::WAKE:       Settings::toggleAlertWake(ty);      break;
                         default: break;
+                    }
+                }
+            }
+            break;
+        }
+        case AppState::WATCH_TARGETS:
+        case AppState::HUNT_TARGETS: {
+            // Fork: the two rosters. A tap picks a row; the bar acts on it.
+            const bool hunt = state == AppState::HUNT_TARGETS;
+            drawTwoBand([&](TFT_eSPI& t, bool) { uiTargetsTick(t, now, engine); Theme::drawToast(t, now); });
+            if (!listTap(tp.valid, touchJustDown, touchJustUp, tp.x, tp.y, uiTargetsScroll)) break;
+            const TargetsHit hit = uiTargetsHit(*canvas, s_listTapX, s_listTapY);
+            if (hit != TargetsHit::NONE) lastTouch = now;
+            const int pick = uiTargetsPicked();
+            if (hit == TargetsHit::BACK) {
+                if (s_targetsFromSettings) enterSettings(); else enterClear();
+            } else if (hit == TargetsHit::ACT || hit == TargetsHit::SIDE) {
+                if (!hunt && hit == TargetsHit::SIDE) { enterWatchList(); break; }
+                if (pick < 0) { Theme::showToast("PICK ONE FIRST", "Tap a row, then the button", Theme::AMBER); break; }
+                if (!hunt) {
+                    // OPEN: its card, as if it had just come back; tapping it
+                    // brings you here again.
+                    const uint8_t* mac = WatchList::mac((uint8_t)pick);
+                    TargetRoster::watch().read(mac, WatchList::ble((uint8_t)pick));
+                    engine.watchLookAt((uint8_t)pick);
+                    s_watchEv = WatchList::Event::NONE;
+                    s_watchFromTargets = true;
+                    enterWatchAlert();
+                } else {
+                    auto& x = TargetRoster::hunt().t[pick];
+                    uint8_t mac[6]; memcpy(mac, x.sig.mac, 6);
+                    const bool ble = x.sig.ble;
+                    if (hit == TargetsHit::ACT) {
+                        char label[TargetRoster::Hunt::LABEL]; snprintf(label, sizeof label, "%s", x.label);
+                        if (ble) engine.huntBle(mac, label, x.rawKind ? x.rawKind : engine.rawBleKindFor(mac));
+                        else     engine.huntWifi(mac, label);
+                        enterHunt();
+                    } else {
+                        const bool onGauge = engine.isHunted(mac, ble);
+                        if (onGauge) engine.clearHunt(); else TargetRoster::hunt().remove(mac, ble);
+                        Theme::showToast("OFF THE LIST", onGauge ? "And off the gauge" : nullptr, Theme::CYAN);
                     }
                 }
             }
@@ -15837,13 +15904,13 @@ void loop() {
                         break;
                     case HuntAct::BACK:
                         if (engine.huntMeter().turning()) { engine.huntTurn(now); break; }
-                        if (s_huntFromSquad) enterSquad(); else enterClear();
+                        if (s_huntFromSquad) enterSquad(); else if (s_huntFromTargets) enterTargets(true); else enterClear();
                         break;
                     case HuntAct::STOP:
                     case HuntAct::DONE:
                         engine.clearHunt();
                         Theme::showToast(act == HuntAct::DONE ? "HUNT DONE" : "HUNT STOPPED", nullptr, Theme::CYAN);
-                        if (s_huntFromSquad) enterSquad(); else enterClear();
+                        if (s_huntFromSquad) enterSquad(); else if (s_huntFromTargets) enterTargets(true); else enterClear();
                         break;
                     default: break;
                 }

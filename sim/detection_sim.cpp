@@ -334,6 +334,7 @@ void DetectionEngine::huntBle(const uint8_t* mac, const char* name, uint8_t rawK
     if (mac) memcpy(_huntMac, mac, 6);
     snprintf(_huntLabel, sizeof(_huntLabel), "%s", name ? name : "");
     _hunt.reset(false, millis());
+    if (mac) TargetRoster::hunt().add(mac, true, _huntLabel, rawKind);   // fork: HUNT TARGETS
 }
 void DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
     huntSwapReset(0);
@@ -341,17 +342,21 @@ void DetectionEngine::huntWifi(const uint8_t* bssid, const char* ssid) {
     if (bssid) memcpy(_huntMac, bssid, 6);
     snprintf(_huntLabel, sizeof(_huntLabel), "%s", ssid ? ssid : "");
     _hunt.reset(true, millis());
+    if (bssid) TargetRoster::hunt().add(bssid, false, _huntLabel, 0);   // fork: HUNT TARGETS
 }
-void DetectionEngine::clearHunt() { huntSwapReset(0); _huntKind = WatchKind::NONE; _huntLabel[0] = 0; _hunt.reset(false, millis()); }
+void DetectionEngine::clearHunt() {
+    if (_huntKind != WatchKind::NONE) TargetRoster::hunt().remove(_huntMac, _huntKind == WatchKind::BLE);
+    huntSwapReset(0); _huntKind = WatchKind::NONE; _huntLabel[0] = 0; _hunt.reset(false, millis()); }
 // The emulator has no radio, but a test can hand this samples by hand -- the
 // hunt screen's CAUGHT state is checked that way (main_sim.cpp, "hunt" --pose 1).
 void DetectionEngine::checkHuntBle(const uint8_t* mac, int8_t rssi) {
+    TargetRoster::hunt().heard(mac, true, rssi, millis());
     if (_huntKind != WatchKind::BLE || memcmp(mac, _huntMac, 6) != 0) return;
     _huntSeenMs = millis(); _huntSeenRssi = rssi;
     _hunt.push(rssi, millis());
     _hunt.update(millis());
 }
-void DetectionEngine::checkHuntWifi(const uint8_t*, int8_t, uint8_t) {}
+void DetectionEngine::checkHuntWifi(const uint8_t* mac, int8_t rssi, uint8_t) { TargetRoster::hunt().heard(mac, false, rssi, millis()); }
 // ---- housekeeping the real engine runs from loop() -------------------
 void DetectionEngine::processWiFiQ() {}
 void DetectionEngine::processDeauthQ() {}
