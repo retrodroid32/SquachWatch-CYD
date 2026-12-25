@@ -54,6 +54,7 @@ enum class SettingsRow : uint8_t {
     UPDATE_CHECK,    // on the SYSTEM page: ask the site at boot, over saved WiFi
     WIFI_NETWORKS,   // on the SYSTEM page: the saved networks, up to six
     SD_FILES,        // on the SYSTEM page: SD FILES (fork extra), boards with a slot
+    FORK_EXTRAS,     // opens FORK EXTRAS (fork, TRIAL-43): ui_fork_pages.h
     SHOW_WIFI_ICON,  // on the SYSTEM page: the title bar's Wi-Fi icon (fork extra)
     SHOW_SD_ICON,    // on the SYSTEM page: the title bar's SD icon (fork extra)
     KEY_LIGHT,       // on the APPEARANCE page, T-Deck: the keyboard's backlight (fork extra)

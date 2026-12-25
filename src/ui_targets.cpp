@@ -147,7 +147,13 @@ void uiTargetsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
 
     const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
     const char* const* L = s_hunt ? LABELS_HUNT : LABELS_WATCH;
-    for (int k = 0; k < 3; k++) Theme::drawButton(t, bar.x[k], bar.y, bar.w[k], bar.h, L[k], false);
+    for (int k = 0; k < 3; k++) {
+        const char* lab = L[k];
+#if SQUACH_MESH
+        if (!s_hunt && k == 2 && s_picked) lab = "SHARE";   // fork: to the squad, when a row is picked
+#endif
+        Theme::drawButton(t, bar.x[k], bar.y, bar.w[k], bar.h, lab, false);
+    }
 }
 
 TargetsHit uiTargetsHit(TFT_eSPI& t, int x, int y) {
@@ -165,6 +171,8 @@ TargetsHit uiTargetsHit(TFT_eSPI& t, int x, int y) {
     const uint8_t i = s_order[pos];
     const uint8_t* m = s_hunt ? TargetRoster::hunt().t[i].sig.mac : WatchList::mac(i);
     if (!m) return TargetsHit::NONE;
+    const bool ble = s_hunt ? TargetRoster::hunt().t[i].sig.ble : WatchList::ble(i);
+    if (s_picked && ble == s_pickBle && !memcmp(m, s_pickMac, 6)) { s_picked = false; return TargetsHit::ROW; }   // again: let go
     memcpy(s_pickMac, m, 6);
     s_pickBle = s_hunt ? TargetRoster::hunt().t[i].sig.ble : WatchList::ble(i);
     s_picked = true;

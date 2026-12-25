@@ -192,6 +192,7 @@ static const SettingsRow ALL_ROWS[] = {
     SettingsRow::DESK_MODE,
 #endif
     SettingsRow::POWER_SAVER,
+    SettingsRow::FORK_EXTRAS,      // fork: FOLLOWING, HOME QUIET, the recap, SNAKE...
 #if defined(CYD_GPS)
     SettingsRow::WARDRIVE_PAGE,    // WARDRIVE and what it is doing; opens the WARDRIVE page
 #endif
@@ -2318,6 +2319,9 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             break;
         case SettingsRow::UPDATE_CHECK:
             label = "UPDATE CHECK"; value = Settings::updateCheck() ? "AT BOOT" : "OFF";
+            break;
+        case SettingsRow::FORK_EXTRAS:
+            label = "FORK EXTRAS"; value = ">";
             break;
         case SettingsRow::SD_FILES:
             label = "SD FILES";

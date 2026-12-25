@@ -32,6 +32,8 @@ struct Sig {
     bool     ble = true;
     bool     used = false;
     bool     unread = false;     // WATCH: its card went by without a tap
+    int8_t   lastTrend = 2;      // CLOSER BUZZ (fork_extras.h): the arrow last time it was asked
+    uint32_t buzzMs = 0;         // ...and when it last buzzed
     int8_t   rssi = 0;
     uint32_t lastMs = 0;         // 0: not heard since it was added
     uint32_t sampleMs = 0;
@@ -119,6 +121,7 @@ struct Hunt {
     };
     Target t[CAP];
     uint8_t n = 0;
+    bool dirty = false;          // the list changed: ForkExtras saves it
 
     int find(const uint8_t* m, bool b) const {
         for (uint8_t i = 0; i < n; i++) if (t[i].sig.same(m, b)) return i;
@@ -135,6 +138,7 @@ struct Hunt {
         }
         if (label && label[0]) { strncpy(t[i].label, label, LABEL - 1); t[i].label[LABEL - 1] = 0; }
         if (rawKind) t[i].rawKind = rawKind;
+        dirty = true;
         return i;
     }
     bool remove(const uint8_t* m, bool b) {
@@ -142,18 +146,19 @@ struct Hunt {
         if (i < 0) return false;
         for (uint8_t k = (uint8_t)i; k + 1 < n; k++) t[k] = t[k + 1];
         t[--n] = Target();
+        dirty = true;
         return true;
     }
     // The tag changed its address and the gauge followed it: so does its row.
     void retarget(const uint8_t* from, const uint8_t* to, bool b) {
         const int i = find(from, b);
-        if (i >= 0 && find(to, b) < 0) { memcpy(t[i].sig.mac, to, 6); t[i].sig.n = 0; }
+        if (i >= 0 && find(to, b) < 0) { memcpy(t[i].sig.mac, to, 6); t[i].sig.n = 0; dirty = true; }
     }
     void heard(const uint8_t* m, bool b, int8_t r, uint32_t now) {
         const int i = find(m, b);
         if (i >= 0) t[i].sig.hear(r, now);
     }
-    void clear() { for (auto& x : t) x = Target(); n = 0; }
+    void clear() { for (auto& x : t) x = Target(); n = 0; dirty = true; }
 };
 
 // Rank indexes 0..n-1 by score, live first, strongest first; ties keep order.

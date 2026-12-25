@@ -80,6 +80,9 @@ extern float g_simHuntAt, g_simHuntRate;
 #include "ui_ignorelist.h"
 #include "ui_watchlist.h"
 #include "ui_targets.h"
+#include "ui_fork_pages.h"
+#include "fork_extras.h"
+#include "fork_squad.h"
 #include "ui_notice.h"
 #include "ui_busy.h"
 #include "ui_battery.h"
@@ -1155,6 +1158,10 @@ int main(int argc, char** argv) {
         else if (screen == "myalerts") uiMyAlertsTick(frame, t);
         else if (screen == "watchlist") uiWatchListTick(frame, t);
         else if (screen == "watchtargets" || screen == "hunttargets") uiTargetsTick(frame, t, engine);
+        else if (screen == "extras")   uiExtrasTick(frame, t);
+        else if (screen == "recap")    uiRecapTick(frame, t);
+        else if (screen == "squadmap") uiSquadMapTick(frame, t);
+        else if (screen == "snake")    uiSnakeTick(frame, t);
         else if (screen == "fieldguide") uiCryptidGuideDraw(frame, t);
         else if (screen == "alertkbd") uiWifiPassTick(frame, t);
         else if (screen == "wifiadd")  uiWifiAddTick(frame, t, engine);
@@ -1471,6 +1478,21 @@ int main(int argc, char** argv) {
         if (hunt) engine.huntBle(TargetRoster::hunt().t[0].sig.mac, "MY KEYS");
         uiTargetsInit(frame, hunt);
     }
+    else if (screen == "extras")   { ForkExtras::begin(); uiExtrasInit(frame); }
+    else if (screen == "recap")    uiRecapInit(frame, engine, now);
+    else if (screen == "squadmap") {
+        // Three pins around a fix in Manhattan: a spot, a sighting, one of ours.
+        uint8_t m0[6] = {0};
+        char b[49];
+        snprintf(b, sizeof b, "AT! 40.71400 -74.00500");                 ForkSquad::onText(m0, "RIDGE", b, sizeof b, now);
+        snprintf(b, sizeof b, "SEEN! 02AABBCCDDEE 40.71150 -74.00900");  ForkSquad::onText(m0, "PINE", b, sizeof b, now);
+        snprintf(b, sizeof b, "AT! 40.70900 -74.00200");                 ForkSquad::onText(m0, "OAK", b, sizeof b, now);
+#if defined(CYD_GPS)
+        Gnss::fake(407128000, -740060000, 1789396740, now);
+#endif
+        uiSquadMapInit(frame);
+    }
+    else if (screen == "snake")    uiSnakeInit(frame, now);
     else if (screen == "wifinets")   uiWifiNetsInit(frame);
     else if (screen == "myalerts" || screen == "alertkbd") {
         // A list like the one the feature was asked for: patrol cars by

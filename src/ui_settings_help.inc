@@ -5,7 +5,9 @@ struct RowHelp { SettingsRow row; const char* one; const char* more; };
 static const RowHelp HELP[] = {
     { SettingsRow::WATCH_TARGET, "Devices you want told about every time",
       "Any device on this list alerts every time it turns up, even with AUTO SNOOZE on. Devices you meet often are here too." },
-    { SettingsRow::HUNT_TARGET, "Tap to stop hunting this device", nullptr },
+    { SettingsRow::HUNT_TARGET, "Every device you are hunting, ranked", nullptr },
+    { SettingsRow::FORK_EXTRAS, "Following alerts, home quiet, recap, more",
+      "This fork's extras: a card when a device has followed you, quiet at home for devices met there, a daily recap, a buzz when a watched device comes closer, background shuffle, the squad map, a map of sightings for the SD card, and SNAKE." },
 #if SQW_SERIOUS
     { SettingsRow::SERIOUS, "Plain screens. Same detection and alerts",
       "The whole board drawn as a plain instrument: no Squachy, no jokes. It finds and alerts exactly the same things." },

@@ -534,6 +534,9 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include "ui_ignorelist.h"
 #include "ui_watchlist.h"
 #include "ui_targets.h"        // fork: WATCH TARGETS and HUNT TARGETS
+#include "fork_extras.h"       // fork: TRIAL-43 extras
+#include "fork_squad.h"
+#include "ui_fork_pages.h"
 #include "ui_notice.h"
 #include "ui_busy.h"
 #include "ui_battery.h"
@@ -4026,6 +4029,7 @@ static bool alertMayInterrupt(const Detection& d) {
     const uint32_t now = millis();
     if (!exempt) {
         if (!Settings::alertEnabled(d.type)) return false;
+        if (ForkExtras::homeQuieted(d)) return false;   // fork: HOME QUIET
         // MIN REPEATS. A row made outside pushLog() (restored at boot) has
         // no count yet: it reads as its first sighting.
         if ((d.repeats ? d.repeats : 1) < Settings::alertMinRepeats(d.type)) return false;
@@ -4759,7 +4763,10 @@ static bool takeWatch() {
     s_watchEv = e;
     // Fork: unread on WATCH TARGETS until its card is tapped.
     const int i = engine.watchFocus();
-    if (i >= 0) TargetRoster::watch().markUnread(WatchList::mac((uint8_t)i), WatchList::ble((uint8_t)i));
+    if (i >= 0) {
+        TargetRoster::watch().markUnread(WatchList::mac((uint8_t)i), WatchList::ble((uint8_t)i));
+        ForkSquad::watchSeen((uint8_t)i, millis());   // a squad mate shared it: they hear
+    }
     return true;
 }
 // Fork: WATCH TARGETS and HUNT TARGETS (ui_targets.h), and where each goes back to.
@@ -5426,6 +5433,39 @@ static bool noticeTap(int x, int y, uint32_t now) {
     Notice::clear();
     if (h == 2) huntWatched(engine.watchFocus());
     return true;
+}
+
+// Fork (TRIAL-43): what the extras ask of loop() -- FOLLOWING cards, the
+// daily recap, CLOSER BUZZ, the squad's shares, saving HUNT TARGETS.
+static bool forkQuietScreen() {
+    return state == AppState::CLEAR || state == AppState::DESK || state == AppState::SIGNAL;
+}
+static void enterRecap(uint32_t now) {
+    state = AppState::RECAP;
+    transitionStart = now;
+    uiRecapInit(*canvas, engine, now);
+}
+static void forkExtrasLoop(uint32_t now) {
+    ForkExtras::tick(now);
+    ForkSquad::tick(now);
+    static uint32_t lastLook = 0;
+    if (now - lastLook < 4000) return;
+    lastLook = now;
+    if (!forkQuietScreen()) return;
+    if (const Detection* d = ForkExtras::newFollower(engine)) {
+        Serial.printf("[extras] FOLLOWING: %s at %u stops\n", detectionTypeName(d->type), (unsigned)d->stops);
+        Sound::play(Sound::Id::WATCH_HIT);
+        enterAlert(*d);
+        Theme::showToast("IT'S FOLLOWING YOU", "With you at every stop", Theme::RED, 4000);
+        return;
+    }
+    if (ForkExtras::recapDue()) { enterRecap(now); return; }
+    const int c = ForkExtras::closerDue(now);
+    if (c >= 0) {
+        Sound::play(Sound::Id::WATCH_HIT);
+        char pv[40];
+        Theme::showToast("GETTING CLOSER", Privacy::name(WatchList::name((uint8_t)c), pv, sizeof pv), Theme::AMBER, 3000);
+    }
 }
 
 static void enterLog() {
@@ -9081,6 +9121,7 @@ void setup() {
     Dex::begin();
     Regulars::begin();
     WatchList::begin();   // before the radios: they feed it
+    ForkExtras::begin();  // fork: its settings, and HUNT TARGETS back from flash
     // The trail: where the board has been, with the saved networks naming HOME.
     Places::begin();
     Places::setHomeCheck([](const char* ssid) { return OtaWifi::savedIndexOf(ssid) >= 0; });
@@ -10821,6 +10862,7 @@ void loop() {
     // is the only way in for the one serial command the firmware takes.
     Clock::pollSerial();
     runtimeTick(millis());
+    forkExtrasLoop(millis());   // fork: TRIAL-43 extras
     if (state != AppState::DESK && state != AppState::BOOT) {
         const uint8_t t = uiDeskTimerTick(millis(), false);
         if (t) Theme::showToast(t == 1 ? "FOCUS DONE" : "BREAK OVER", t == 1 ? "Five minutes off" : "Back to it", Theme::GREEN, 5000);
@@ -12733,7 +12775,7 @@ void loop() {
                 int films = 0, games = 0;
                 Theater::count(&films, &games);
                 if (games > 0) { enterSignal(); uiSignalOpenGames(); }
-                else Theme::showToast("INSERT COIN", "Put a movie pack on the card", Theme::VAPOR_PINK);
+                else { state = AppState::SNAKE; transitionStart = now; uiSnakeInit(*canvas, now); }   // fork: its own game
 #endif
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
                        Theme::backgroundTap(tp.x, tp.y, now)) {
@@ -13908,6 +13950,9 @@ void loop() {
 #endif
                         case SettingsRow::DETECTION_FILTER: enterDetFilter(); break;
                         case SettingsRow::POWER_SAVER: enterPower(); break;
+                        case SettingsRow::FORK_EXTRAS:
+                            state = AppState::FORK_EXTRAS; transitionStart = now; uiExtrasInit(*canvas);
+                            break;
 #if defined(SENSE_CYD_APP)
                         case SettingsRow::SENSING: uiSettingsSetConfirm(row); break;    // says detection stops, first
 #endif
@@ -14566,6 +14611,69 @@ void loop() {
             }
             break;
         }
+        case AppState::FORK_EXTRAS: {
+            drawTwoBand([&](TFT_eSPI& t, bool) { uiExtrasTick(t, now); Theme::drawToast(t, now); });
+            if (!listTap(tp.valid, touchJustDown, touchJustUp, tp.x, tp.y, uiExtrasScroll)) break;
+            const ExtrasRow r = uiExtrasHit(*canvas, s_listTapX, s_listTapY);
+            if (r != ExtrasRow::NONE) lastTouch = now;
+            switch (r) {
+                case ExtrasRow::BACK:       enterSettings(); break;
+                case ExtrasRow::FOLLOW:     ForkExtras::toggleFollowAlert(); break;
+                case ExtrasRow::HOME_QUIET:
+                    ForkExtras::toggleHomeQuiet();
+                    if (ForkExtras::homeQuiet() && !ForkExtras::atHome())
+                        Theme::showToast("HOME IS A SAVED WIFI", "Add it in WIFI NETWORKS", Theme::AMBER, 3000);
+                    break;
+                case ExtrasRow::RECAP_HOUR: ForkExtras::cycleRecapHour(); break;
+                case ExtrasRow::RECAP_NOW:  enterRecap(now); break;
+                case ExtrasRow::CLOSER:     ForkExtras::toggleCloserBuzz(); break;
+                case ExtrasRow::SHUFFLE:    ForkExtras::cycleBgShuffle(); break;
+                case ExtrasRow::SQUAD_MAP:  state = AppState::SQUAD_MAP; transitionStart = now; uiSquadMapInit(*canvas); break;
+                case ExtrasRow::EXPORT_MAP: {
+                    const int n = ForkExtras::exportMap(engine);
+                    if (n < 0) Theme::showToast("NO SD CARD", "Or it is busy. Try again", Theme::RED, 3000);
+                    else { char sub[40]; snprintf(sub, sizeof sub, "%d places in sightings.kml", n);
+                           Theme::showToast("MAP SAVED", sub, Theme::GREEN, 3500); }
+                    break;
+                }
+                case ExtrasRow::SNAKE: state = AppState::SNAKE; transitionStart = now; uiSnakeInit(*canvas, now); break;
+                default: break;
+            }
+            break;
+        }
+        case AppState::RECAP: {
+            drawTwoBand([&](TFT_eSPI& t, bool) { uiRecapTick(t, now); Theme::drawToast(t, now); });
+            if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
+                DetectionType k = DetectionType::UNKNOWN;
+                const RecapHit h = uiRecapHit(*canvas, tp.x, tp.y, k);
+                if (h != RecapHit::NONE) lastTouch = now;
+                if (h == RecapHit::BACK) enterClear();
+                else if (h == RecapHit::KIND) { enterLog(); uiLogSetCategory(k); }
+            }
+            break;
+        }
+        case AppState::SQUAD_MAP: {
+            drawTwoBand([&](TFT_eSPI& t, bool) { uiSquadMapTick(t, now); Theme::drawToast(t, now); });
+            if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
+                const MapHit h = uiSquadMapHit(*canvas, tp.x, tp.y);
+                if (h != MapHit::NONE) lastTouch = now;
+                if (h == MapHit::BACK) { state = AppState::FORK_EXTRAS; transitionStart = now; uiExtrasInit(*canvas); }
+                else if (h == MapHit::SHARE) {
+                    const bool ok = ForkSquad::shareSpot(now);
+                    Theme::showToast(ok ? "SPOT SENT" : "NO GPS FIX YET", ok ? "The squad gets a pin" : "Or no squad set up",
+                                     ok ? Theme::GREEN : Theme::AMBER);
+                }
+            }
+            break;
+        }
+        case AppState::SNAKE: {
+            drawTwoBand([&](TFT_eSPI& t, bool) { uiSnakeTick(t, now); });
+            if (touchJustDown && (now - lastTouch) > 60) {
+                lastTouch = now;
+                if (uiSnakeTap(*canvas, tp.x, tp.y, now)) enterClear();
+            }
+            break;
+        }
         case AppState::WATCH_TARGETS:
         case AppState::HUNT_TARGETS: {
             // Fork: the two rosters. A tap picks a row; the bar acts on it.
@@ -14578,7 +14686,18 @@ void loop() {
             if (hit == TargetsHit::BACK) {
                 if (s_targetsFromSettings) enterSettings(); else enterClear();
             } else if (hit == TargetsHit::ACT || hit == TargetsHit::SIDE) {
-                if (!hunt && hit == TargetsHit::SIDE) { enterWatchList(); break; }
+                if (!hunt && hit == TargetsHit::SIDE) {
+#if SQUACH_MESH
+                    if (pick >= 0) {   // SHARE: the squad watches it too
+                        const bool ok = ForkSquad::shareWatch((uint8_t)pick, now);
+                        Theme::showToast(ok ? "SHARED WITH THE SQUAD" : "NOT SENT", ok ? "They will say when they see it" : "No squad, or busy sending",
+                                         ok ? Theme::GREEN : Theme::AMBER, 3000);
+                        break;
+                    }
+#endif
+                    enterWatchList();
+                    break;
+                }
                 if (pick < 0) { Theme::showToast("PICK ONE FIRST", "Tap a row, then the button", Theme::AMBER); break; }
                 if (!hunt) {
                     // OPEN: its card, as if it had just come back; tapping it
