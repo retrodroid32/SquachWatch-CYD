@@ -3679,6 +3679,7 @@ static const Exchange HANG_EXCHANGES[] = {
       "It does that."                        },
     { "Nothing on my end.",             "Nor mine. Good.",
       nullptr                                },
+#if !defined(SQW_FLASH_TIGHT)   // fork: the 3.2" stepping stone keeps three, at its flash limit
     { "You always this chatty?",        "You started it.",
       "I did, didn't I."                     },
     { "Nice night for it.",             "Every night's a night for it.",
@@ -3735,7 +3736,6 @@ static const Exchange HANG_EXCHANGES[] = {
       "Has to be."                           },
     { "You ever count them?",           "Every one.",
       "Same."                                },
-#if !defined(SQW_FLASH_TIGHT)   // fork: the 3.2" CYD keeps the first half, at its flash limit
     { "Whose sky is this?",             "Nobody's. That's the appeal.",
       nullptr                                },
     { "Ever want a day off?",           "And miss this?",
@@ -3819,6 +3819,7 @@ static const CtxExchange CTX_EXCHANGES[] = {
     { Ctx::BG, 7,  "Cold enough for you?",        "I'm mostly fur.",              "Show-off." },
     { Ctx::BG, 7,  "Snow's settling.",            "On you, mostly.",              nullptr },
     { Ctx::BG, 7,  "Ever eat it?",                "The snow? Constantly.",        "Respect." },
+#if !defined(SQW_FLASH_TIGHT)   // fork: likewise
     { Ctx::BG, 10, "That sun ever set?",          "Not once. I've watched.",      "Grim." },
     { Ctx::BG, 10, "Nice grid.",                  "Don't look down.",             nullptr },
     { Ctx::BG, 10, "Very eighties.",              "You were there?",              "I'm timeless." },
@@ -3868,6 +3869,7 @@ static const CtxExchange CTX_EXCHANGES[] = {
     { Ctx::BUSY,  0, "Counted %s already.",         "Somebody's popular.",          "Not us." },
     { Ctx::LONG_UP, 0, "Been up %s hours.",         "Sleep's for the weak.",        "I'm very weak." },
     { Ctx::LONG_UP, 0, "%s hours and counting.",    "You blink, I'll watch.",       nullptr },
+#endif
 };
 static const uint8_t CTX_EXCHANGES_N = sizeof(CTX_EXCHANGES) / sizeof(CTX_EXCHANGES[0]);
 
