@@ -2537,6 +2537,9 @@ static bool stickListScroll(int delta) {
         case AppState::LOG:              uiLogScroll(delta);       return true;
         case AppState::RAWSCAN:          uiRawScanScroll(delta);   return true;
         case AppState::IGNORE_LIST:      uiIgnoreListScroll(delta); return true;
+        case AppState::WATCH_TARGETS:                                    // fork
+        case AppState::HUNT_TARGETS:     uiTargetsScroll(delta);   return true;
+        case AppState::FORK_EXTRAS:      uiExtrasScroll(delta);    return true;
 #if SQUACH_MESH
         case AppState::MESH_MENU:        uiMeshMenuScroll(delta);  return true;
 #endif
@@ -4617,6 +4620,9 @@ static bool stickBackPoint(StickPt& at) {
             return put(w / 2, h - Theme::pinnedBackH(w) / 2);
         case AppState::OUTFIT_UNLOCK:
             return put(w / 2, h / 2);                                  // the card closes on a tap anywhere
+        case AppState::WATCH_TARGETS: case AppState::HUNT_TARGETS:   // fork pages: BACK is the bar's first
+        case AppState::FORK_EXTRAS:   case AppState::RECAP:
+        case AppState::SQUAD_MAP:     case AppState::SNAKE:
         case AppState::CRYPTID_GUIDE: {
             const auto bar = Theme::computeButtonBar(w, h);            // its [ BACK ], bottom left
             return put(bar.x[0] + bar.w[0] / 2, bar.y + bar.h / 2);
@@ -5205,6 +5211,8 @@ static bool readingScreen() {
         case AppState::POWER_SAVER: case AppState::MESH_MENU:        case AppState::SECURITY:
         case AppState::SQUAD:       case AppState::STATUS_LIGHT:     case AppState::WIFI_NETS:
         case AppState::BINGO:       case AppState::DEX:              case AppState::CRYPTID_GUIDE:
+        case AppState::WATCH_TARGETS: case AppState::HUNT_TARGETS: case AppState::FORK_EXTRAS:   // fork
+        case AppState::RECAP:       case AppState::SQUAD_MAP:
             return true;
         default:
             return false;
@@ -5452,7 +5460,12 @@ static void forkExtrasLoop(uint32_t now) {
     if (now - lastLook < 4000) return;
     lastLook = now;
     if (!forkQuietScreen()) return;
-    if (const Detection* d = ForkExtras::newFollower(engine)) {
+    const Detection* d = ForkExtras::newFollower(engine);
+    // The kind's alerts on, and what holds any card back (the lock, QUIET,
+    // Serious Mode's rules): not the cooldown, as this is news about it.
+    if (d && !Settings::alertEnabled(d->type)) ForkExtras::followTold(d->mac);   // its kind is off: not now, not later
+    else if (d && alertMayInterruptCore(*d)) {
+        ForkExtras::followTold(d->mac);
         Serial.printf("[extras] FOLLOWING: %s at %u stops\n", detectionTypeName(d->type), (unsigned)d->stops);
         Sound::play(Sound::Id::WATCH_HIT);
         enterAlert(*d);
@@ -10213,7 +10226,7 @@ static void cydGpsTick(uint32_t now) {
                 const char c = s_cydGpsRaw[(s_cydGpsRawAt - n + i) % sizeof s_cydGpsRaw];
                 raw[i] = (c >= 32 && c < 127) ? c : '.';
             }
-            raw[n] = ' ';
+            raw[n] = '\0';
             Serial.printf("raw bytes %lu, last \"%s\"; ", (unsigned long)s_cydGpsBytes, raw);
         }
         if (s_cydGpsFirstFixMs) Serial.printf("first fix %lu s after boot; ", (unsigned long)(s_cydGpsFirstFixMs / 1000));
@@ -14632,7 +14645,7 @@ void loop() {
                 case ExtrasRow::EXPORT_MAP: {
                     const int n = ForkExtras::exportMap(engine);
                     if (n < 0) Theme::showToast("NO SD CARD", "Or it is busy. Try again", Theme::RED, 3000);
-                    else { char sub[40]; snprintf(sub, sizeof sub, "%d places in sightings.kml", n);
+                    else { char sub[40]; snprintf(sub, sizeof sub, "%d places saved to the card", n);
                            Theme::showToast("MAP SAVED", sub, Theme::GREEN, 3500); }
                     break;
                 }

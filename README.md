@@ -645,7 +645,7 @@ the Tab5's radio. It is new: the names it gives signals are guesses.
 | CLOSER BUZZ | A sound and a toast when a watched device's arrow turns to closer, at most every 2 minutes per device. |
 | BACKGROUND SHUFFLE | A different background every hour, or at every boot. |
 | SQUAD MAP | Pins from your squad: spots they shared, and where they saw a device you shared (red). **SHARE SPOT** sends yours, on boards with GPS. |
-| EXPORT MAP TO SD | Every sighting with a place, and the squad's pins, to `/squachwatch/sightings.kml` for Google Earth or Google My Maps. Places get positions on boards with GPS. |
+| EXPORT MAP TO SD | Every sighting with a place, and the squad's pins, to `squachwatch-sightings.kml` at the top of the card, for Google Earth or Google My Maps. Places get positions on boards with GPS. A wipe (the duress PIN, FORGET EVERYTHING) deletes it with the log. |
 | PLAY SNAKE | Also behind every cabinet on the ARCADE background when there's no movie pack on the card. |
 
 Squad shares ride on squad messages (`WATCH!`, `SEEN!`, `AT!`), so they need
