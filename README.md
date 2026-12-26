@@ -1130,7 +1130,7 @@ firmware in the emulator:
 ## Every outfit
 
 Squachy has twenty-eight costumes, picked in **Settings → APPEARANCE → OUTFIT**.
-TANOOKI, UNICORN and, on this fork, the **BLACK HOODIE** (from
+TANOOKI, UNICORN and, on this fork, the **HOODIE** (from
 [SquachEmit](https://github.com/retrodroid32/SquachEmit)) are his from the start.
 So are six more on the Freenove boards and the T-Deck: **GHILLIE**, **LAB COAT**,
 **LUMBERJACK**, **DJ**, **8-BIT** (he is redrawn in chunky blocks) and

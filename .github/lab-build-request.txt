@@ -1,2 +1,2 @@
-V151-TRIAL-45
-SPECTRUM says why it did not start, STARTING SPECTRUM text, one SYSTEM heading in Settings, even text sizes in Settings and FORK EXTRAS
+V151-TRIAL-46
+RING keeps its own memory on the S3 boards and says why it cannot ring, the 3D Squachy cleaned up, BLACK HOODIE renamed HOODIE

@@ -1437,9 +1437,9 @@ static const OutfitDef OUTFITS[] = {
     { "STRIPES",        OUTFIT_BY_EVENT },
     { "MOTH HOOD",      OUTFIT_BY_EVENT },
     { "RED WINGS",      OUTFIT_BY_EVENT },
-    // Fork: the BLACK HOODIE from retrodroid32's SquachEmit (its R14.20-22
+    // Fork: the HOODIE (was BLACK HOODIE) from retrodroid32's SquachEmit (its R14.20-22
     // art, redrawn on this body). Open from the start, like UNICORN.
-    { "BLACK HOODIE",   0 },
+    { "HOODIE",         0 },
     // Fork: open from the start on the S3 boards; not in the classic CYDs'
     // two-slot builds, which have no flash to spare for them.
 #if SQW_OUTFITS_PLUS
@@ -7069,7 +7069,7 @@ static void auraFront(TFT_eSPI& t, int cx2, int hy, int ground, uint32_t now, Mo
 // own: this is our Squachy, not a visitor: the cuff's ring is where the
 // chain goes, and only ours wears the chain.
 static void ankleCuff(TFT_eSPI& t, float scale, bool own);
-// BLACK HOODIE's cloth (fork, from SquachEmit). Not true black: on the 8-bit
+// HOODIE's cloth (fork, from SquachEmit). Not true black: on the 8-bit
 // panels everything that dark collapses to one black and the hood, pocket
 // and strings vanish, so a charcoal navy with a lighter trim.
 static const uint16_t HD_INK    = 0x0863;   // (10, 12, 24)  outline
