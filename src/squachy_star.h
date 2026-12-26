@@ -48,7 +48,7 @@ void draw(TFT_eSPI& t, int cx, int floorY, float scale, uint8_t f, bool flip, fl
     uint16_t pal[32];
     for (uint8_t i = 0; i < 32; i++) {
         const uint8_t c = i < sizeof PAL || colors != PAL ? colors[i] : 0;
-        pal[i] = Look::c332(c >> 5, c >> 2 & 7, c & 3);
+        pal[i] = colors == PAL ? PAL565[i] : Look::c332(c >> 5, c >> 2 & 7, c & 3);   // fork: the plain look's own RGB565
         if (i >= 1 && i <= 7 && amt) pal[i] = Theme::blend(pal[i], fur, amt);     // his browns
     }
     pal[dark] = Theme::blend(TFT_BLACK, lens, 90); pal[shine] = lens;
