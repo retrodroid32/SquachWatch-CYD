@@ -315,18 +315,41 @@ static void takeHealCount() {
 static const uint32_t SPECBOOT_MAGIC = 0x5BEC7201u;
 RTC_NOINIT_ATTR static uint32_t g_specBoot;
 static bool s_specBoot = false;
+// Fork: why the last try at SPECTRUM came back to SquachWatch, said on the
+// clear screen once (a failed start used to look like a plain reboot).
+// g_specLive is set for the whole SPECTRUM boot and cleared by its own
+// restart, so finding it set after any other reset means it crashed.
+static const uint32_t SPECLIVE_MAGIC = 0x5BEC71CEu;
+RTC_NOINIT_ATTR static uint32_t g_specLive;
+RTC_NOINIT_ATTR static char g_specWhy[44];
+static char s_specWhy[44] = "";
+static void specWhy(const char* why) {
+    strncpy(g_specWhy, why ? why : "", sizeof g_specWhy - 1);
+    g_specWhy[sizeof g_specWhy - 1] = '\0';
+}
 static void takeSpecBoot() {
     const uint32_t v = g_specBoot;
     g_specBoot = 0;
-    if (esp_reset_reason() != ESP_RST_SW || v != SPECBOOT_MAGIC) return;
+    const esp_reset_reason_t rr = esp_reset_reason();
+    if (g_specLive == SPECLIVE_MAGIC) {
+        g_specLive = 0;
+        if (rr != ESP_RST_SW) snprintf(s_specWhy, sizeof s_specWhy, "It crashed (reset %d)", (int)rr);
+        else if (g_specWhy[0] && memchr(g_specWhy, 0, sizeof g_specWhy)) snprintf(s_specWhy, sizeof s_specWhy, "%s", g_specWhy);
+    }
+    g_specWhy[0] = 0;
+    if (rr != ESP_RST_SW || v != SPECBOOT_MAGIC) return;
     s_specBoot = SdrRadio::claimBank();
+    if (!s_specBoot) snprintf(s_specWhy, sizeof s_specWhy, "No room: %s", SdrRadio::lastError());
+    Serial.printf("[spectrum] boot: bank %s\n", s_specBoot ? "claimed" : SdrRadio::lastError());
 #if defined(CONFIG_IDF_TARGET_ESP32)
     // Bluetooth never runs in this boot: its reserved 60 KB joins the heap.
     if (s_specBoot) esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
 #endif
 }
-[[noreturn]] static void spectrumRestart(bool into) {
+[[noreturn]] static void spectrumRestart(bool into, const char* why = nullptr) {
     g_specBoot = into ? SPECBOOT_MAGIC : 0;
+    if (!into && why && *why) { specWhy(why); g_specLive = SPECLIVE_MAGIC; }   // said after the restart
+    else if (!into) g_specLive = 0;
     Serial.printf("[spectrum] restarting %s\n", into ? "into it" : "back to SquachWatch");
     serialDrain();
     delay(150);
@@ -8025,13 +8048,17 @@ static void spectrumShot(int y, int w, int n, uint16_t* px) {
 #endif
 #if defined(TAB5)
     // The C6 takes a few seconds to come up, and the link with it.
-    tab5RadioScreen("SPECTRUM", "Tuning in...", "", "", nullptr, nullptr, -1);
+    tab5RadioScreen("SPECTRUM", "Starting...", "", "", nullptr, nullptr, -1);
 #endif
     if (!uiSpectrumInit(&tft, w, h)) Serial.println("[spectrum] no memory for the picture");
     const bool up = SpectrumEngine::begin();
     Serial.printf("[spectrum] %s; heap %u/%u\n", up ? "listening" : SdrRadio::lastError(),
                   (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
-    if (!up) spectrumRestart(false);
+    if (!up) {
+        char why[44];
+        snprintf(why, sizeof why, "The radio: %s", SdrRadio::lastError());
+        spectrumRestart(false, why);
+    }
     // Read twice a pass, or a quick tap falls between two of them; and a
     // finger is only gone after two empty looks, which a resistive panel's
     // dropouts in the middle of a drag are not.
@@ -8613,7 +8640,7 @@ void setup() {
 #endif
 #if SQW_SPECTRUM
 #if defined(TAB5)
-    const bool frameWanted = true;          // room for it, and "Tuning in..." is drawn in it
+    const bool frameWanted = true;          // room for it, and "Starting..." is drawn in it
 #else
     const bool frameWanted = !s_specBoot;   // drawn straight on the glass: see spectrumRun()
 #endif
@@ -8896,7 +8923,7 @@ void setup() {
     uiClearSetBatterySource(boardBatteryState);
 #endif
 #if SQW_SPECTRUM
-    if (s_specBoot) { initTouchFit(); spectrumRun(); }
+    if (s_specBoot) { g_specLive = SPECLIVE_MAGIC; g_specWhy[0] = 0; initTouchFit(); spectrumRun(); }
 #endif
     // Recovery escape hatch: hold touch ANYWHERE for ~1s right here to
     // wipe a saved calibration back to defaults. A bad calibration can
@@ -10876,6 +10903,13 @@ void loop() {
     Clock::pollSerial();
     runtimeTick(millis());
     forkExtrasLoop(millis());   // fork: TRIAL-43 extras
+#if SQW_SPECTRUM
+    if (s_specWhy[0] && state == AppState::CLEAR && millis() > 3000) {
+        Serial.printf("[spectrum] did not start: %s\n", s_specWhy);
+        Theme::showToast("SPECTRUM DIDN'T START", s_specWhy, Theme::AMBER, 8000);
+        s_specWhy[0] = 0;
+    }
+#endif
     if (state != AppState::DESK && state != AppState::BOOT) {
         const uint8_t t = uiDeskTimerTick(millis(), false);
         if (t) Theme::showToast(t == 1 ? "FOCUS DONE" : "BREAK OVER", t == 1 ? "Five minutes off" : "Back to it", Theme::GREEN, 5000);
@@ -13730,8 +13764,8 @@ void loop() {
                             PANEL.setTextFont(1);
                             PANEL.setTextSize(1);
                             PANEL.setTextColor(Theme::CYAN, Theme::BG);
-                            PANEL.setCursor((tft.width() - PANEL.textWidth("TUNING IN...")) / 2, tft.height() / 2 - 4);
-                            PANEL.print("TUNING IN...");
+                            PANEL.setCursor((tft.width() - PANEL.textWidth("STARTING SPECTRUM...")) / 2, tft.height() / 2 - 4);
+                            PANEL.print("STARTING SPECTRUM...");
                             panelShow();
                             spectrumRestart(true);
                         }

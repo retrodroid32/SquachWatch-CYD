@@ -512,6 +512,10 @@ static uint16_t foldBit(RowGroupId g) { return (uint16_t)(1u << (uint8_t)g); }
 
 static RowGroupId groupFor(SettingsRow r) {
     if (r == SettingsRow::TURNED_OFF) return RowGroupId::BEHAVIOR;
+    // Fork: WATCH LIST and HUNT TARGETS sit at the top, over the BEHAVIOR
+    // rows. Left to the default they drew a SYSTEM heading of their own up
+    // there, a second SYSTEM above the real one at the bottom.
+    if (r == SettingsRow::WATCH_TARGET || r == SettingsRow::HUNT_TARGET) return RowGroupId::BEHAVIOR;
     // Appearance sits with the Squachy rows because that is where it was asked
     // for and where a thumb opening this screen will not hit it by accident.
     // Boring mode filters every OTHER row in that group, though, and a lone
@@ -2426,7 +2430,7 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             break;
         }
         case SettingsRow::CRYPTID_GUIDE:
-            label = "CRYPTID FIELD GUIDE";
+            label = "CRYPTID GUIDE";   // fork: the full name ran too wide beside its count and stepped down a font size
             value = Squachy::mothmanUnlocked() ? "1/1 >" : "0/1 >";
             break;
         case SettingsRow::DEX: {

@@ -39,7 +39,11 @@ static int barTop(TFT_eSPI& t) { return Theme::computeButtonBar(t.width(), t.hei
 // ---- FORK EXTRAS ----------------------------------------------------------------
 static uint8_t s_exScroll = 0;
 static const int EX_TOP = 26;
-static int exRowH(TFT_eSPI& t) { t.setTextSize(2); const int h = t.fontHeight() + 10; t.setTextSize(1); return h; }
+// The label at size 2, its hint line under it at size 1: the
+// row is as tall as both (the hint ran into the label on the 3.5").
+static int exLabelSize(TFT_eSPI& t) { (void)t; return 2; }   // the size SETTINGS' rows read at
+static int exLabelH(TFT_eSPI& t) { t.setTextSize(exLabelSize(t)); const int h = t.fontHeight(); t.setTextSize(1); return h; }
+static int exRowH(TFT_eSPI& t) { t.setTextSize(1); return exLabelH(t) + t.fontHeight() + 8; }
 static bool rowShown(ExtrasRow r) {
 #if !SQUACH_MESH
     if (r == ExtrasRow::SQUAD_MAP) return false;
@@ -105,7 +109,8 @@ void uiExtrasTick(TFT_eSPI& t, uint32_t now) {
         const char *label, *value; exLabel(r, label, value);
         const int y = EX_TOP + k * rh;
         t.drawFastHLine(6, y + rh - 1, w - 12, Theme::PURPLE);
-        t.setTextSize(t.width() >= 400 ? 2 : 1);
+        const int lh = exLabelH(t);
+        t.setTextSize(exLabelSize(t));
         t.setTextColor(Theme::WHITE, Theme::BG);
         t.setCursor(8, y + 3); t.print(label);
         const int vw = t.textWidth(value);
@@ -113,7 +118,7 @@ void uiExtrasTick(TFT_eSPI& t, uint32_t now) {
         t.setCursor(w - vw - 10, y + 3); t.print(value);
         t.setTextSize(1);
         t.setTextColor(Theme::VAPOR_PURPLE, Theme::BG);
-        t.setCursor(8, y + rh - 11); t.print(exHelp(r));
+        t.setCursor(8, y + 3 + lh + 2); t.print(exHelp(r));
     }
     if (s_exScroll > 0) t.fillTriangle(w - 12, EX_TOP + 6, w - 4, EX_TOP + 6, w - 8, EX_TOP, Theme::CYAN);
     if (s_exScroll + vis < s_exN) t.fillTriangle(w - 12, bottom - 8, w - 4, bottom - 8, w - 8, bottom - 2, Theme::CYAN);

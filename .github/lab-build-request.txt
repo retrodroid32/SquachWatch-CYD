@@ -1,2 +1,2 @@
-V151-TRIAL-44
-Review fixes: FOLLOWING alert respects the lock and QUIET, HOME QUIET only for devices only ever heard at home, map file deleted by a wipe, HUNT TARGETS keeps the gauge device, BACK and trackball on the fork pages
+V151-TRIAL-45
+SPECTRUM says why it did not start, STARTING SPECTRUM text, one SYSTEM heading in Settings, even text sizes in Settings and FORK EXTRAS
