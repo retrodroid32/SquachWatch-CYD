@@ -13210,7 +13210,7 @@ void loop() {
                         Theme::showToast("RINGING...", "Asking it to beep", Theme::AMBER);
                         Serial.println("[ring] from the alert");
                     } else {
-                        Theme::showToast("CAN'T RING", "Bluetooth is busy", Theme::RED);
+                        Theme::showToast("CAN'T RING", TagRing::whyNot(), Theme::RED);
                     }
 #endif
                 } else if (uiAlertHitIgnore(tp.x, tp.y, tft.width(), tft.height())) {
@@ -16065,7 +16065,7 @@ void loop() {
 #if SQW_RING
                         if (TagRing::busy())                               Theme::showToast("RINGING...", "Still asking it", Theme::AMBER);
                         else if (TagRing::start(engine, engine.huntMac())) Theme::showToast("RINGING...", "Asking it to beep", Theme::AMBER);
-                        else                                               Theme::showToast("CAN'T RING", "Bluetooth is busy", Theme::RED);
+                        else                                               Theme::showToast("CAN'T RING", TagRing::whyNot(), Theme::RED);
 #endif
                         break;
                     case HuntAct::BACK:
