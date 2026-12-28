@@ -1,2 +1,2 @@
-V151-TRIAL-46
-RING keeps its own memory on the S3 boards and says why it cannot ring, the 3D Squachy cleaned up, BLACK HOODIE renamed HOODIE
+V151-TRIAL-47
+SPECTRUM wifi-init card names the error and free RAM, RING memory taken at the first ring so SPECTRUM boots keep it
