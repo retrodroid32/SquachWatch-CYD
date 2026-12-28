@@ -4,6 +4,7 @@
 #include <esp_wifi.h>
 #include <esp_event.h>
 #include <esp_heap_caps.h>
+#include <string.h>
 #include <nvs_flash.h>
 #include <soc/soc.h>
 #if defined(CONFIG_IDF_TARGET_ESP32)
@@ -93,7 +94,25 @@ bool begin() {
     cfg.dynamic_rx_buf_num = 2;
     cfg.ampdu_rx_enable = 0;
     cfg.ampdu_tx_enable = 0;
-    if (esp_wifi_init(&cfg) != ESP_OK)                 { s_err = "wifi init";  return false; }
+    {
+        // Fork: which error, and how much RAM there was, on the card the
+        // board shows when SPECTRUM comes back (all a plain "wifi init" said).
+        const esp_err_t e = esp_wifi_init(&cfg);
+        if (e != ESP_OK) {
+            static char why[40];
+            const char* name = esp_err_to_name(e);
+            if (!strncmp(name, "ESP_ERR_", 8)) name += 8;
+            snprintf(why, sizeof why, "wifi init %s %uK/%uK", name,
+                     (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+                     (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+            Serial.printf("[spectrum] esp_wifi_init: %s, internal %u free, largest %u, PSRAM %u free\n",
+                          esp_err_to_name(e), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                          (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+            s_err = why;
+            return false;
+        }
+    }
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if (esp_wifi_set_mode(WIFI_MODE_NULL) != ESP_OK)   { s_err = "wifi mode";  return false; }
     if (esp_wifi_start() != ESP_OK)                    { s_err = "wifi start"; return false; }

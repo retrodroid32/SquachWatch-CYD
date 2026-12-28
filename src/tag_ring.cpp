@@ -322,12 +322,15 @@ bool busy() { return s_busy; }
 static const char* s_whyNot = "Bluetooth is busy";
 const char* whyNot() { return s_whyNot; }
 
-// Fork: the ring task's 6 KB stack, kept for it on the S3 boards. Asked of
-// the heap each time, it sometimes wasn't there in one piece on a busy
-// Freenove 3.5, and RING said "Bluetooth is busy" with nothing busy at all.
+// Fork: the ring task's 6 KB stack, kept for it on the S3 boards once it
+// has been had. Asked of the heap each time, it sometimes wasn't there in one
+// piece on a busy Freenove 3.5, and RING said "Bluetooth is busy" with nothing
+// busy at all. Taken at the first ring, not at boot, so a SPECTRUM boot (which
+// never rings and wants every byte for its radio) doesn't pay for it.
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define RING_OWN_STACK 1
-static StackType_t  s_ringStack[6144 / sizeof(StackType_t)];
+static const size_t RING_STACK_WORDS = 6144 / sizeof(StackType_t);
+static StackType_t* s_ringStack = nullptr;
 static StaticTask_t s_ringTcb;
 static TaskHandle_t s_ringLast = nullptr;
 #else
@@ -360,7 +363,8 @@ bool start(DetectionEngine& eng, const uint8_t mac[6]) {
     eng.startUpdateRadio();   // scan and the squad's advert off while connected
     // 6 KB: the client's calls block in this task, not on the host task.
 #if RING_OWN_STACK
-    s_task = xTaskCreateStatic(ringTask, "ring", sizeof s_ringStack / sizeof s_ringStack[0], nullptr, 2, s_ringStack, &s_ringTcb);
+    if (!s_ringStack) s_ringStack = (StackType_t*)heap_caps_malloc(RING_STACK_WORDS * sizeof(StackType_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_task = s_ringStack ? xTaskCreateStatic(ringTask, "ring", RING_STACK_WORDS, nullptr, 2, s_ringStack, &s_ringTcb) : nullptr;
     s_ringLast = s_task;
     if (!s_task) {
 #else
