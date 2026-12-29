@@ -782,6 +782,9 @@ static bool rowHere(SettingsRow r) {
     // Fork: the Freenove's LoRa add-on: its rows only when the chip answered at boot.
     if ((r == SettingsRow::WATCH_LORA || r == SettingsRow::WATCH_LORA_CHATS || r == SettingsRow::LORA_TX) &&
         !loraFitted()) return false;
+    // Fork: the home screen draws this fork's pill grid on every screen but
+    // the smallest, whatever TOP BOXES says: no switch that does nothing.
+    if (r == SettingsRow::DET_STYLE && !Theme::compact()) return false;
     // TEXT has one size off the large panels (it never grows): no
     // slider, rather than one with a single stop.
     if (r == SettingsRow::FONT_TEXT && !Theme::large()) return false;

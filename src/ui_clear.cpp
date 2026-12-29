@@ -2,7 +2,7 @@
 // SquachWatch-CYD — clear (idle) screen implementation
 #include "due.h"
 #include "ui_clear.h"
-#include "ui_battery.h"
+#include "ui_log.h"     // a category CLR restarts its pill (fork extra)
 #if SQW_LORA_PAGES
 #include "ui_lorachat.h"   // the LORA n NEW pill: the tiles drop under it while it is up
 #endif
@@ -1991,16 +1991,177 @@ static bool    s_watchPillOn = false;
 // bubble. Returns where the WATCH pill's free span must end, or -1.
 static int16_t s_cornerClockPillR = -1;
 
-// ---- the battery gauge: a lava lamp, in lamp.inc --------------------------------
+// ---- the battery gauge: a lava lamp -------------------------------------------
+// Picked from the battery lab (2026-10-10): a vaporwave lava lamp under the
+// menu icon, filled to the charge, with no box behind it -- a one-pixel
+// outline traced round its shape instead, glowing the lava's colour beside
+// the lit glass. Blobs rise and sink; on the cable they bubble faster and the
+// lamp brightens, bubbles stream up, its glowing edge beats and a rainbow
+// scrolls through the cap and base; under 10% it
+// flickers like a dying bulb; full, it twinkles.
+// The lava drifts pink -> purple -> cyan, the theme's own colours.
+//
+// The art is 11 x 19 "pixels", doubled on the 3.5in. It is built in a small
+// grid first, so the outline can be traced round whatever got drawn, and then
+// goes on the screen as runs -- about 40 fillRects a frame, not 300.
 static BatterySource s_battSrc = nullptr;
 void uiClearSetBatterySource(BatterySource fn) { s_battSrc = fn; }
 bool uiClearHasBattery() { return s_battSrc != nullptr; }
 bool uiClearBatteryNow(uint8_t& pct, bool& charging) { return s_battSrc && s_battSrc(pct, charging); }
 
-#if SQW_BATTERY || defined(SQUACHSIM)     // the CYDs have no cell to show: not a byte of it
-#define SQW_LAMP 1
-#include "lamp.inc"
-#endif
+static float lampHash(uint32_t a, uint32_t b) {
+    uint32_t h = (a * 374761393u + b * 668265263u) ^ 0x5bd1e995u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return (float)(h ^ (h >> 16)) / 4294967295.0f;
+}
+
+// Full-strength colour at `deg` round the colour wheel, 0..359.
+static uint16_t lampRainbow(uint16_t deg) {
+    const uint8_t f = (uint8_t)((deg % 60) * 255 / 60);
+    uint8_t r, g, b;
+    switch (deg / 60) {
+        case 0:  r = 255;     g = f;       b = 0;       break;
+        case 1:  r = 255 - f; g = 255;     b = 0;       break;
+        case 2:  r = 0;       g = 255;     b = f;       break;
+        case 3:  r = 0;       g = 255 - f; b = 255;     break;
+        case 4:  r = f;       g = 0;       b = 255;     break;
+        default: r = 255;     g = 0;       b = 255 - f; break;
+    }
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+// Where the lamp goes: h2 is the size of one art pixel in HALF pixels (so it
+// can be 1.5), and (ox, oy) the top left of its outline. Small screens: under
+// the menu icon. The 3.5in draws it triple size (asked for 2026-10-10), under the
+// menu icon in both orientations. Portrait's two-line speech bubble overlaps
+// the side of the glass, and that is wanted: the bubble is drawn later and
+// sits on top, like any other bubble over the background.
+// The 320-wide boards draw it double, hard against the left edge (asked for
+// 2026-10-12, on the Marauder V8); the art's outline column is x -1, so ox = s
+// puts that on pixel 0. The 240-wide screens go hard against the left edge
+// too, and the watches draw it one and a half times (both asked for
+// 2026-10-13, on the T-Watch); the 135-row sticks keep it as drawn.
+static void lampPlace(TFT_eSPI& t, int& h2, int& ox, int& oy) {
+    h2 = Theme::large() ? 6 : t.width() >= 320 ? 4 : Theme::compact() ? 2 : 3;
+    ox = 0;
+    oy = Theme::TITLE_ICON_BAND_H + 3 - h2 / 2;     // art row 0 where it always was
+}
+
+static void drawLavaLamp(TFT_eSPI& t, uint32_t now, uint8_t L, bool chg) {
+    // Art x -1..11 and y -1..19: the lamp plus a ring for its outline.
+    static const int GW = 13, GH = 21;
+    uint16_t col[GH][GW];
+    uint8_t  kind[GH][GW] = {};          // 0 nothing, 1 lamp, 2 outline
+    auto put = [&](int x, int y, uint16_t c) {
+        if (x < -1 || x > 11 || y < -1 || y > 19) return;
+        kind[y + 1][x + 1] = 1; col[y + 1][x + 1] = c;
+    };
+    auto fill = [&](int x, int y, int w, int h, uint16_t c) {
+        for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) put(x + i, y + j, c);
+    };
+    // The glass widens from 5 wide under the cap to 9 at the base.
+    auto glass = [](int y, int& a, int& z) {
+        const float hw = 2.0f + (float)(y - 3) / 11.0f * 2.5f;
+        a = (int)lroundf(5.0f - hw); z = (int)lroundf(5.0f + hw);
+    };
+    const bool low = L <= 10 && !chg;
+    const int  n   = (int)lroundf(12.0f * L / 100.0f);   // rows of lava, of 12
+
+    const uint16_t metal  = Theme::PURPLE;
+    const uint16_t metalD = Theme::blend(Theme::PURPLE, TFT_BLACK, 90);
+    const float k = (sinf((float)now / 1800.0f) + 1.0f) * 0.5f;
+    const uint16_t hue = k < 0.5f
+        ? Theme::blend(Theme::VAPOR_PINK, Theme::VAPOR_PURPLE, (uint16_t)(k * 2.0f * 256.0f))
+        : Theme::blend(Theme::VAPOR_PURPLE, Theme::CYAN, (uint16_t)((k - 0.5f) * 2.0f * 256.0f));
+    uint16_t liq = hue;
+    if (low && lampHash(1, now / 90) > 0.55f) liq = Theme::blend(hue, TFT_BLACK, 179);
+    if (chg) liq = Theme::blend(hue, TFT_WHITE, (uint16_t)((0.15f + 0.15f * sinf((float)now / 150.0f)) * 256.0f));
+    const uint16_t liqEdge   = Theme::blend(liq, TFT_BLACK, 102);
+    const uint16_t emptyFill = 0x2065;   // ( 35, 12, 45)
+    const uint16_t emptyEdge = 0x51ED;   // ( 80, 60,110)
+
+    // The cap and base: purple, or on the cable a rainbow scrolling through
+    // them row by row, one lap every two seconds or so.
+    auto metalRow = [&](int y, bool dark) -> uint16_t {
+        if (!chg) return dark ? metalD : metal;
+        const uint16_t c = lampRainbow((uint16_t)((now / 6 + (uint32_t)y * 24u) % 360u));
+        return dark ? Theme::blend(c, TFT_BLACK, 90) : c;
+    };
+    fill(4, 0, 3, 1, metalRow(0, false)); fill(3, 1, 5, 1, metalRow(1, false)); fill(3, 2, 5, 1, metalRow(2, true));
+    for (int y = 3; y <= 14; y++) {
+        int a, z; glass(y, a, z);
+        const bool filled = 14 - y < n;
+        for (int x = a; x <= z; x++) {
+            const bool edge = x == a || x == z;
+            put(x, y, filled ? (edge ? liqEdge : liq) : (edge ? emptyEdge : emptyFill));
+        }
+    }
+    if (n > 1) {
+        const float sp = chg ? 2.5f : 1.0f;
+        static const float PH[3] = { 0.0f, 1.7f, 3.1f };
+        for (int i = 0; i < 3; i++) {
+            const uint16_t c = i == 1 ? Theme::CYAN : Theme::VAPOR_YELLOW;
+            const float ph = (float)now * sp / 900.0f + PH[i];
+            const int yy = 14 - (int)lroundf((sinf(ph) + 1.0f) * 0.5f * (float)(n - 1));
+            int a, z; glass(yy, a, z);
+            const int xx = (int)lroundf(5.0f + sinf(PH[i] * 3.0f + i) * (float)(z - a) / 4.0f);
+            put(xx, yy, c); put(xx + 1, yy, c);
+            const int y2 = yy + (cosf(ph) > 0.0f ? 1 : -1);
+            if (14 - y2 < n && y2 <= 14) put(xx, y2, c);
+        }
+    }
+    if (chg && n >= 2) {
+        // On the cable: a stream of bubbles racing up through the lava, so
+        // charging reads from across the room and not only side by side.
+        const uint16_t fizz = Theme::blend(hue, TFT_WHITE, 200);
+        static const uint8_t BX[3] = { 4, 6, 5 };
+        for (int i = 0; i < 3; i++) {
+            const uint32_t ph = (now + (uint32_t)i * 233u) % 700u;
+            const int yy = 14 - (int)(ph * (uint32_t)n / 700u);
+            if (yy > 14 - n) put(BX[i] + (int)((now / 140 + i) % 2), yy, fizz);
+        }
+    }
+    fill(2, 15, 7, 1, metalRow(15, true)); fill(2, 16, 7, 1, metalRow(16, false));
+    fill(2, 17, 7, 1, metalRow(17, false)); fill(1, 18, 9, 1, metalRow(18, false));
+    if (L >= 100 && (now / 300) % 2 == 0) put(5, 0, TFT_WHITE);
+
+    // The outline: every empty neighbour of the lamp. Black, except beside
+    // the lit part of the glass, where it glows the lava's colour.
+    // On the cable the glow beats, bright to dim, about once a second.
+    const uint16_t glow = chg
+        ? Theme::blend(hue, TFT_BLACK, (uint16_t)(60.0f + 110.0f * (0.5f + 0.5f * sinf((float)now / 160.0f))))
+        : Theme::blend(hue, TFT_BLACK, 154);
+    for (int gy = 0; gy < GH; gy++) for (int gx = 0; gx < GW; gx++) {
+        if (kind[gy][gx]) continue;
+        bool touch = false;
+        for (int dy = -1; dy <= 1 && !touch; dy++) for (int dx = -1; dx <= 1; dx++) {
+            const int ny = gy + dy, nx = gx + dx;
+            if (ny >= 0 && ny < GH && nx >= 0 && nx < GW && kind[ny][nx] == 1) { touch = true; break; }
+        }
+        if (!touch) continue;
+        const int y = gy - 1;
+        kind[gy][gx] = 2;
+        col[gy][gx] = (y >= 3 && y <= 14 && 14 - y < n) ? glow : TFT_BLACK;
+    }
+
+    int h2, ox, oy;
+    lampPlace(t, h2, ox, oy);
+    // Each art pixel's edges land on whole pixels, so at 1.5 the rows and
+    // columns come out 1 and 2 pixels by turns, with no gaps.
+    for (int gy = 0; gy < GH; gy++) {
+        const int y0 = oy + (gy * h2 >> 1), y1 = oy + ((gy + 1) * h2 >> 1);
+        int gx = 0;
+        while (gx < GW) {
+            if (!kind[gy][gx]) { gx++; continue; }
+            const uint16_t c = col[gy][gx];
+            int run = 1;
+            while (gx + run < GW && kind[gy][gx + run] && col[gy][gx + run] == c) run++;
+            const int x0 = ox + (gx * h2 >> 1), x1 = ox + ((gx + run) * h2 >> 1);
+            t.fillRect(x0, y0, x1 - x0, y1 - y0, c);
+            gx += run;
+        }
+    }
+}
 
 // Asks the board for its battery once a second, and draws the lamp when there
 // is a cell to show.
@@ -2020,20 +2181,14 @@ static bool battRead(uint32_t now, uint8_t& pctOut, bool& chgOut) {
 }
 
 static void drawBatteryGauge(TFT_eSPI& t, uint32_t now) {
-#if SQW_LAMP
     // TERMINAL MODE has its own battery, in the LOG's title bar: the lamp
     // stood on the LOG's title and its TIME heading.
     if (Settings::boringMode() || !Settings::lavaLamp()) return;   // LAVA LAMP OFF (#132)
     uint8_t pct; bool chg;
     if (!battRead(now, pct, chg)) return;
-#if SQW_BATTERY
-    drawBatteryLamp(t, now, pct, chg, uiBatteryMinutes(now));
-#else
-    drawBatteryLamp(t, now, pct, chg, -1);
-#endif
-#else
-    (void)t; (void)now;
-#endif
+    int h2, ox, oy;
+    lampPlace(t, h2, ox, oy);
+    if (DrawBand::has(oy, oy + (21 * h2 >> 1))) drawLavaLamp(t, now, pct, chg);
 }
 
 #if defined(TWATCH_S3)
@@ -2193,7 +2348,7 @@ static void drawWatchPill(TFT_eSPI& t, int screenW, bool watching, bool hunting,
 
 // The counter tiles as last drawn, each with the column it counts.
 struct CounterTile { int16_t x, y, w, h; DetectionType type; };
-static const uint8_t TILE_MAX = 12;
+static const uint8_t TILE_MAX = 16;   // every pill (fork grid) or every tile
 static CounterTile s_tiles[TILE_MAX];
 static uint8_t     s_tileN = 0;
 
@@ -2211,7 +2366,9 @@ bool uiClearCounterHit(int x, int y, DetectionType& column) {
     // A few pixels past the tile each way: they are only 12 rows tall.
     for (uint8_t i = 0; i < s_tileN; i++) {
         const CounterTile& c = s_tiles[i];
-        if (x >= c.x - 3 && x < c.x + c.w + 3 && y >= c.y - 3 && y < c.y + c.h + 3) {
+        // Pills are finger-sized already, and three pixels apart: exact.
+        const int m = c.h >= 18 ? 0 : 3;
+        if (x >= c.x - m && x < c.x + c.w + m && y >= c.y - m && y < c.y + c.h + m) {
             column = c.type;
             return true;
         }
@@ -2228,7 +2385,7 @@ uint8_t uiClearCounterStops(int16_t* xs, int16_t* ys, uint8_t cap) {
     return n;
 }
 
-bool uiClearHuntPillHit(int x, int y) {   // fork: HUNT TARGETS
+bool uiClearHuntPillHit(int x, int y) {
     return s_huntPillOn &&
            x >= s_hpX && x < s_hpX + s_hpW && y >= s_hpY && y < s_hpY + s_hpH;
 }
@@ -2432,7 +2589,6 @@ void uiClearDrawCrowd(TFT_eSPI& t, uint32_t now, const Mesh::SquadMember* crowd,
     const bool allNames = total <= 4;
     if (s_tapName && (int32_t)(s_tapUntil - now) <= 0) s_tapName = false;
     s_crowdN = 0;
-    Squachy::setNeighbor((int)cw);
 
     auto wantsName = [&](uint8_t i) {
         return allNames || (s_tapName && memcmp(s_tapMac, crowd[i].mac, 6) == 0);
@@ -2582,7 +2738,6 @@ void uiClearDrawCrowd(TFT_eSPI& t, uint32_t now, const Mesh::SquadMember* crowd,
         Squachy::tick(t, cx, bandTop, band, now, advance, 0.3f, false, 0, (uint8_t)pct);
         Squachy::setCompany(false);
     }
-    Squachy::setNeighbor(0);
     // 4. the visitor's words, over everybody.
     Squachy::drawDeferredBubble(t, now);
 }
@@ -3111,10 +3266,10 @@ static const char* counterLabel(DetectionType t) {
         case DetectionType::RAVEN:       return "RAV";
         case DetectionType::ALPR:        return "ALPR";
         case DetectionType::CAMERA:      return "CAM";
-        case DetectionType::SAMSUNG_TAG: case DetectionType::GOOGLE_TAG: return "TRACKER";   // its own picture, when it is the only kind there
+        case DetectionType::SAMSUNG_TAG: return "STAG";
+        case DetectionType::GOOGLE_TAG:  return "GTAG";
         case DetectionType::TILE:        return "TILE";
         case DetectionType::RING:        return "RING";
-        case DetectionType::LISTENER:    return "MIC";
         // Four letters, like HACK: this row is packed six-across.
         case DetectionType::IBEACON:     return "BCON";
         case DetectionType::DEAUTH:      return "DEAUTH";
@@ -3149,34 +3304,105 @@ static const char* counterLabel(DetectionType t) {
 static bool mineColumn()   { return MyAlerts::count() > 0; }
 static bool beaconFolded() { return mineColumn() && Settings::typeEnabled(DetectionType::IBEACON); }
 
+bool uiClearColumnHolds(DetectionType column, DetectionType d) {
+    if (d == column) return true;
+    switch (column) {
+        case DetectionType::AIRTAG:
+            return d == DetectionType::GOOGLE_TAG || d == DetectionType::TILE || d == DetectionType::SAMSUNG_TAG ||
+                   (d == DetectionType::IBEACON && beaconFolded());
+        case DetectionType::CAMERA: return d == DetectionType::RING || d == DetectionType::LISTENER;
+        case DetectionType::HACKER: return d == DetectionType::EVILTWIN;
+        default:                    return false;
+    }
+}
+
+// The column's devices since boot, folded the same way as its live count.
+static uint16_t counterBoot(const DetectionEngine& eng, DetectionType column) {
+    uint32_t n = 0;
+    for (uint8_t d = 1; d < (uint8_t)DetectionType::COUNT; d++)
+        if (uiClearColumnHolds(column, (DetectionType)d)) {
+            n += eng.bootTypeCount((DetectionType)d);
+        }
+    return n > 0xFFFF ? 0xFFFF : (uint16_t)n;
+}
+
+// Live devices of one type. (Its category list's CLR went with upstream's
+// rebuilt LOG.)
+static uint16_t liveOf(const DetectionEngine& eng, DetectionType d) { return eng.countByType(d); }
+
+// A column's live count, its folded types included (uiClearColumnHolds): a
+// Ring doorbell and a smart speaker count as CAM, Tile/SmartTag/Find Hub tags
+// (and beacons, when folded) as TRACKER, an evil twin as HACK -- one device
+// is never split across two columns.
 static uint16_t counterCount(const DetectionEngine& eng, DetectionType t) {
-    uint16_t n = eng.countByType(t);
-    if (t == DetectionType::AIRTAG && beaconFolded()) n += eng.countByType(DetectionType::IBEACON);
-    if (t == DetectionType::AIRTAG) {
-        n += eng.countByType(DetectionType::GOOGLE_TAG)
-           + eng.countByType(DetectionType::TILE)
-           + eng.countByType(DetectionType::SAMSUNG_TAG);
+    uint32_t n = 0;
+    for (uint8_t d = 1; d < (uint8_t)DetectionType::COUNT; d++)
+        if (uiClearColumnHolds(t, (DetectionType)d)) n += liveOf(eng, (DetectionType)d);
+    return n > 0xFFFF ? 0xFFFF : (uint16_t)n;
+}
+
+// A counter tile drawn as a Windows XP taskbar button: a rounded box with a
+// glossy blue gradient, a small square "tray icon" in the device's own
+// colour, and white bold text. state 0 lit, 1 flashing for attention (XP's
+// orange), 2 greyed out.
+static const int XP_ICON_W = 9;     // the icon and the gap after it
+static const int XP_ADV    = 7;     // per letter: 5 wide, 1 bolder, 1 gap
+static void drawXpTile(TFT_eSPI& t, int x, int y, int w, int h, const char* txt,
+                       uint16_t iconCol, uint8_t state, int pad, int k = 1) {
+    // Top and bottom of the gradient, then the edge, per state.
+    // The blue is the channel's #0099FF at the bottom, lighter up top.
+    static const uint16_t TOP[3]  = { 0x661F /* #66C2FF */, 0xFD8A /* #FFB050 */, 0x8C77 /* #8C8EB8 */ };
+    static const uint16_t BOT[3]  = { 0x04DF /* #0099FF */, 0xDB02 /* #DC6010 */, 0x4A90 /* #4A5282 */ };
+    static const uint16_t EDGE[3] = { 0x0AF5 /* #0A5CA8 */, 0x8A00 /* #884000 */, 0x2929 /* #282448 */ };
+    // Black text (asked for 2026-10-05: white on the blue was hard to read).
+    // No drop shadow: at this size it only muddied the letters.
+    static const uint16_t INK[3]  = { 0x0000, 0x0000, 0x2104 };
+    if (state > 2) state = 2;
+    for (int r = 1; r < h - 1; r++) {
+        // A bright gloss line under the top edge, then the gradient down.
+        uint16_t c = Theme::blend(TOP[state], BOT[state], (uint16_t)(r * 256 / (h - 1)));
+        if (r == 1) c = Theme::blend(c, 0xFFFF, 110);
+        const int inset = (r == 1 || r == h - 2) ? 1 : 0;
+        t.drawFastHLine(x + 1 + inset, y + r, w - 2 - 2 * inset, c);
     }
-    // A Ring doorbell is a camera, and on a row this tight that is the
-    // level the column needs to work at. It keeps its own type, colour,
-    // icon and name everywhere else -- the LOG still says RING -- and the
-    // column it gives up is what makes room for beacons below.
-    if (t == DetectionType::CAMERA) {
-        n += eng.countByType(DetectionType::RING);
-        // A smart speaker is a microphone in the room, which is the question
-        // the CAM column answers in a hotel: what in here is recording?
-        n += eng.countByType(DetectionType::LISTENER);
+    t.drawRoundRect(x, y, w, h, 3 * k, EDGE[state]);
+    // The tray icon: the device's colour in a little bevelled square.
+    const int is = 6 * k;
+    const int ix = x + pad, iy = y + (h - is) / 2;
+    t.fillRect(ix, iy, is, is, state == 2 ? Theme::blend(iconCol, 0x8410, 160) : iconCol);
+    t.drawFastHLine(ix, iy, is, 0xFFFF);
+    t.drawFastVLine(ix, iy, is, 0xFFFF);
+    t.drawFastHLine(ix, iy + is - 1, is, EDGE[state]);
+    t.drawFastVLine(ix + is - 1, iy, is, EDGE[state]);
+    // Tahoma Bold, near enough: each letter twice, a pixel apart. One
+    // letter at a time on a 7-pixel advance: the font's own 6 leaves no gap
+    // once the letters are a pixel wider, and they ran together (2026-10-05).
+    // k: 2 on the large panels, the whole tile drawn at double size.
+    const int ty = y + (h - 8 * k) / 2;
+    int tx = ix + XP_ICON_W * k;
+    t.setTextColor(INK[state]);
+    t.setTextSize(k);
+    for (const char* c = txt; *c; c++, tx += XP_ADV * k) {
+        t.setCursor(tx, ty);         t.write(*c);
+        t.setCursor(tx + 1, ty);     t.write(*c);
     }
-    // EVILTWIN folds into HACKER the same way, and for a better reason than
-    // saving a column: a rogue AP is not a category of hardware, it is a
-    // thing pentest hardware DOES. A Pineapple running PineAP karma is an
-    // evil twin -- the same box, seen by its behaviour instead of by its
-    // signature. Counting them apart would split one device across two
-    // columns and read as two problems.
-    if (t == DetectionType::HACKER) {
-        n += eng.countByType(DetectionType::EVILTWIN);
-    }
-    return n;
+    t.setTextSize(1);
+}
+
+// The FONTS page's preview: one tile, lit, at the scale the main screen
+// draws them. Returns its width.
+// The FONTS page's preview, in upstream's newer form (a type and a count).
+int uiClearSampleTile(TFT_eSPI& t, int x, int y, const char* txt, uint16_t iconCol);
+int uiClearSampleTile(TFT_eSPI& t, int x, int y, DetectionType ty, uint16_t n) {
+    char txt[18];
+    snprintf(txt, sizeof txt, "%s %u", counterLabel(ty), (unsigned)n);
+    return uiClearSampleTile(t, x, y, txt, Theme::colorFor(ty));
+}
+int uiClearSampleTile(TFT_eSPI& t, int x, int y, const char* txt, uint16_t iconCol) {
+    const int k = Theme::xpTileScale();
+    const int w = ((int)strlen(txt) * XP_ADV + 10 + XP_ICON_W) * k;
+    drawXpTile(t, x, y, w, 12 * k, txt, iconCol, 0, 5 * k, k);
+    return w;
 }
 
 // CLASSIC's counters: one plain line of LABEL:COUNT pairs.
@@ -3207,17 +3433,6 @@ static void drawCounterLine(TFT_eSPI& t, int w, int y, const DetectionEngine& en
 }
 
 // The same folds, asked the other way round: which column a device lands in.
-bool uiClearColumnHolds(DetectionType column, DetectionType d) {
-    if (d == column) return true;
-    switch (column) {
-        case DetectionType::AIRTAG:
-            return d == DetectionType::GOOGLE_TAG || d == DetectionType::TILE || d == DetectionType::SAMSUNG_TAG ||
-                   (d == DetectionType::IBEACON && beaconFolded());
-        case DetectionType::CAMERA: return d == DetectionType::RING || d == DetectionType::LISTENER;
-        case DetectionType::HACKER: return d == DetectionType::EVILTWIN;
-        default:                    return false;
-    }
-}
 
 // All types in one place, chunked into rows of at most MAX_PER_ROW at
 // draw time (see uiClearTick()) instead of two hand-split arrays --
@@ -3267,13 +3482,6 @@ static uint8_t activeCounterTypes(DetectionType* out) {
 #endif
     return n;
 }
-#include "pills.inc"
-// The FONTS page's preview: one of them, lit, at the scale the main screen draws them.
-int uiClearSampleTile(TFT_eSPI& t, int x, int y, DetectionType ty, uint16_t n) {
-    const Pill p = { ty, ty, n, true, false, -60, 0, 0, false };
-    pillOne(t, x, y, p, Theme::xpTileScale(), false, false, 9999, 9999, 0, false);
-    return pillOne(t, x, y, p, Theme::xpTileScale(), false, false, 9999, 9999, 0, true);
-}
 // Portrait (narrow) caps at 4 per row -- see the comment above. Landscape
 // has plenty of width for the original 7-and-6 two-row split (that's
 // exactly what this produces: 13 types / 2 rows), so row count is
@@ -3321,10 +3529,6 @@ static bool qvga(TFT_eSPI& t) {
 }
 static float visitBoost(TFT_eSPI& t) {
     if (tallBig(t)) return 2.0f;
-    // The Tab5 and the 10.1" CrowPanel: 1.2 was picked on the 3.5", and at this
-    // height the pair filled the screen, bigger than he is alone on SMALL. A
-    // fifth smaller on MEDIUM, and the SIZE row counts here (2026-12-27).
-    if (wideBig(t) && t.height() >= 360) return (float)Settings::squachySizePct() / 85.0f;
     if (wideBig(t)) return 1.2f;
     if (qvga(t) && t.width() > t.height()) return 1.2f;
     return 1.0f;
@@ -3469,7 +3673,6 @@ static void drawVisit(TFT_eSPI& t, uint32_t now, const SquachMesh::Peer* guest,
 
     Squachy::setCompany(true);
     Squachy::setCompanyShare(share);
-    Squachy::setNeighbor(2 * gap);
     Squachy::setSizeBoost(visitBoost(t));
     Squachy::tick(t, w / 2 - gap + hostLeanPx(), titleBottom,
                   bandH,
@@ -3550,7 +3753,6 @@ static void drawVisit(TFT_eSPI& t, uint32_t now, const SquachMesh::Peer* guest,
         Squachy::setNameTag((guest->custom && guest->name[0]) ? guest->name
                                                               : Squachy::nicknameAt(guest->nick));
         Squachy::setHeadset(guest->phone);   // a phone wears the headset, as in the crowd
-        Squachy::setNeighbor(abs(gx - (w / 2 - gap)));   // his wings close as he walks up
         Squachy::drawWaving(t, gx, squachyBottom - encLift - scriptGuestLift(now, gs,
                                 squachyBottom - (int)(58.0f * gs) - 20), now, gs,
                             msgFresh ? nullptr : s_visitGuestLine,
@@ -3583,7 +3785,6 @@ static void drawVisit(TFT_eSPI& t, uint32_t now, const SquachMesh::Peer* guest,
         Squachy::setShadesPreview(-1);
         Squachy::setOutfitPreview(-1);
     }
-    Squachy::setNeighbor(0);
     // The dice's visitor, part-way through his hole: the sky back over what
     // is above it, then the hole's far rim over the sky.
     if (saved) {
@@ -4879,6 +5080,57 @@ bool uiClearFreeRoll() { return false; }
 void uiClearDiePlayNow() {}
 #endif
 
+// ---- the pill grid (fork design) --------------------------------------------
+// One pill per counted type, zeroes included, in balanced rows above the
+// buttons. Each pill's box is also its touch box, and a pill at zero still
+// opens its list: a device that has gone quiet stays one tap away.
+//   outline  green: something here now; blue: seen this boot; purple: neither
+//   label    white once seen, grey before
+//   numbers  live (green) / since boot (blue), the total shortened past 9,999
+static void drawPillGrid(TFT_eSPI& t, uint32_t now, int w, int top, int rowH, uint8_t rows,
+                         const DetectionEngine& eng, const DetectionType* types, uint8_t n) {
+    (void)now;
+    if (!n || !rows) return;
+    const uint8_t base = n / rows, rem = n % rows;
+    uint8_t at = 0;
+    t.setTextFont(1);
+    t.setTextSize(1);
+    t.setTextWrap(false);
+    for (uint8_t row = 0; row < rows; row++) {
+        const uint8_t cols = (uint8_t)(base + (row < rem ? 1 : 0));
+        if (!cols) continue;
+        const int gap = 3, margin = 5;
+        const int cellW = (w - 2 * margin - (cols - 1) * gap) / cols;
+        const int used = cols * cellW + (cols - 1) * gap;
+        const int py = top + row * rowH, ph = rowH - 2;
+        const bool paint = DrawBand::has(py, py + rowH);
+        for (uint8_t col = 0; col < cols; col++, at++) {
+            const DetectionType type = types[at];
+            const int px = (w - used) / 2 + col * (cellW + gap), pw = cellW;
+            if (s_tileN < TILE_MAX) s_tiles[s_tileN++] = { (int16_t)px, (int16_t)py, (int16_t)pw, (int16_t)ph, type };
+            if (!paint) continue;
+            const uint32_t live = counterCount(eng, type);
+            const uint32_t seen = counterBoot(eng, type);
+            const uint16_t outline = live ? Theme::GREEN : seen ? Theme::VAPOR_BLUE : Theme::PURPLE;
+            t.fillRoundRect(px, py, pw, ph, 3, Theme::BG);
+            t.drawRoundRect(px, py, pw, ph, 3, outline);
+            const char* label = counterLabel(type);
+            t.setTextColor((live || seen) ? Theme::WHITE : Theme::W95_SHADOW, Theme::BG);
+            t.setCursor(px + (pw - t.textWidth(label)) / 2, py + 2);
+            t.print(label);
+            char liveText[8], totalText[8];
+            snprintf(liveText, sizeof liveText, "%lu", (unsigned long)live);
+            if (seen >= 10000u) snprintf(totalText, sizeof totalText, "%luk", (unsigned long)(seen / 1000u));
+            else                snprintf(totalText, sizeof totalText, "%lu", (unsigned long)seen);
+            const int liveW = t.textWidth(liveText), slashW = t.textWidth("/");
+            int nx = px + (pw - liveW - slashW - t.textWidth(totalText)) / 2;
+            t.setTextColor(Theme::GREEN, Theme::BG);      t.setCursor(nx, py + 11); t.print(liveText);  nx += liveW;
+            t.setTextColor(Theme::W95_HILITE, Theme::BG); t.setCursor(nx, py + 11); t.print("/");       nx += slashW;
+            t.setTextColor(Theme::VAPOR_BLUE, Theme::BG); t.setCursor(nx, py + 11); t.print(totalText);
+        }
+    }
+}
+
 void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool advance, bool scanMenu) {
     int w = t.width();
     int h = t.height();
@@ -4901,14 +5153,29 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // bigger digits could only be paid for with four rows instead of two --
     // and four bars of counters under the mascot is not what that screen is
     // for. The counters stay small and stay two lines.
-    const uint8_t counterRows = landscape ? COUNTER_ROWS_LANDSCAPE : COUNTER_ROWS_PORTRAIT;
+    // THE PILL GRID (this fork's design, kept over upstream's tiles): every
+    // counted type as a pill above the buttons, zeroes included, live/total
+    // in each. Not on the 135-row screens, which have no room for a grid
+    // and keep upstream's own counters.
+    const bool pills = !Theme::compact();
+    static const int PILL_ROW_H = 22;
+    uint8_t counterRows = landscape ? COUNTER_ROWS_LANDSCAPE : COUNTER_ROWS_PORTRAIT;
+    if (pills) {
+        DetectionType ty[MAX_COUNTER_TYPES];
+        const uint8_t n = activeCounterTypes(ty);
+        // Never seven to a landscape row: three rows only then. Portrait
+        // takes four to a row.
+        counterRows = landscape ? (uint8_t)(n > 12 ? 3 : COUNTER_ROWS_LANDSCAPE)
+                                : (uint8_t)((n + MAX_PER_ROW_PORTRAIT - 1) / MAX_PER_ROW_PORTRAIT);
+    }
 
     Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
     // FOB MODE: no buttons, so the bar's rows belong to the scene. Pushing it
     // off the bottom moves everything that stands on it down to the floor.
     if (s_fob) bar.y = h + 2;
     const int lineH          = 14;
-    const int countersTop    = bar.y - counterRows * lineH - 6;
+    const int countersTop    = pills ? bar.y - counterRows * PILL_ROW_H - 5
+                                     : bar.y - counterRows * lineH - 6;
     // The counter rows alone sit 9px lower than countersTop, and nothing
     // else does. Measured off a rendered landscape frame before any of
     // this: the headline's ink ended at row 172, the two counter rows ran
@@ -4939,7 +5206,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // Orientation-independent by construction. The last row's ink lands at
     // bar.y - 14 + this whatever counterRows is, so portrait's four rows
     // clear the buttons by the same 4px landscape's two do.
-    const int counterTextTop = countersTop + 9;
+    const int counterTextTop = pills ? countersTop : countersTop + 9;
 
 
     // ...which frees the rows it used to sit in, and Squachy takes them.
@@ -4958,6 +5225,10 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // two rows above his crest scaled, and the crest is only 8 rows off the
     // top today, so there is far less room up there than the empty-looking
     // rows suggest. See the measurement in the commit that added this.
+    // Where the pets stand: the line Squachy's feet used to land on, kept
+    // when he moved down onto the buttons (asked for 2026-10-04).
+    const int petFloor = counterTextTop - 2;
+
     const int titleBottom  = 16;
 
     // The counter tiles moved to a strip under the title bar, as many rows
@@ -4967,6 +5238,10 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // title bar to the counters, which are at the bottom, with NEARBY over
     // his feet.
     const bool xp = Settings::detXp();
+    // XP's counter tiles only where the pill grid is not drawn (see `pills`):
+    // with the grid, Squachy keeps CLASSIC's band and stands on the pills.
+    // The XP setting still decides the rest (no NEARBY headline in XP).
+    const bool xpTiles = xp && !pills;
     // XP's tiles start a couple of rows from the very top, in the title
     // bar between its corner icons, the way a taskbar sits. Not when the
     // WATCHING / HUNTING pill is up -- that lives in the same middle of the
@@ -4996,7 +5271,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     const bool miniTiles    = Theme::compact();
     // The tiles' own row height: twice the counters' on the large panels,
     // where every tile is drawn at double size (drawXpTile's k).
-    // TEXT SIZE > TOP BOXES moves it between the two (Theme::xpTileScale()). Made
+    // FONTS > XP TILES moves it between the two (Theme::xpTileScale()). Made
     // BIGGER than the panel draws them, they may take one more row; a day
     // too crowded for even that draws them at the panel's own size until
     // there are fewer kinds again (the fit below sets s_bigTilesFrom).
@@ -5012,8 +5287,8 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     const uint8_t rowsKept  = miniTiles ? 1
                             : (extraRows && s_tileRowsLast > counterRows) ? s_tileRowsLast : counterRows;
     const int tileLineH     = lineH * tileK;
-    const int bandTop       = xp ? tilesTop + rowsKept * tileLineH : titleBottom;
-    const int squachyBottom = xp ? bar.y - 1 : counterTextTop - 2;
+    const int bandTop       = xpTiles ? tilesTop + rowsKept * tileLineH : titleBottom;
+    const int squachyBottom = xpTiles ? bar.y - 1 : counterTextTop - 2;
     // A panel far taller than it is wide -- the phone app's emulator, shaped
     // like the phone; no board is -- would hand him a band twice his usual
     // height, and he grows to fill whatever he is given, so he came out
@@ -5026,10 +5301,6 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // renders at 240x533 (sizes 110/90/75% of the width, on the buttons or raised).
     const bool tallPanel    = h * 5 > w * 8;
     const int sqFeet        = tallPanel ? h * 4 / 5 : squachyBottom;
-    // Where the pets stand: beside him, on the same ground. They kept the line
-    // his feet used to land on when he moved down onto the buttons, which was
-    // empty sky then; every background has a floor now, and they hung over it.
-    const int petFloor      = sqFeet;
     const int sqCap         = sqFeet - w * 9 / 10;
     const int sqTop         = (tallPanel && sqCap > bandTop) ? sqCap : bandTop;
     // His feet stay where they are put now, so they are put right on the bar.
@@ -5046,7 +5317,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // feet land. Cameos still stand level with him at countersTop; the
     // backgrounds that fill a bright ground band keep filling to where the
     // numbers actually begin, instead of stopping nine pixels short of them.
-    Theme::setBackgroundFloor(squachyBottom, xp ? bar.y : counterTextTop);
+    Theme::setBackgroundFloor(squachyBottom, xpTiles ? bar.y : counterTextTop);
     // From the very top of the screen, not from titleBottom. The title bar
     // used to own rows 0-15 and paint them every frame; with it gone they
     // belonged to nobody and kept whatever the previous frame left there.
@@ -5068,7 +5339,6 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     if (alleyPainted)                 {}
     else if (s_infoOnly)              t.fillRect(0, 0, w, h, Theme::BG);
     else if (Settings::boringMode())  uiTerminalDraw(t, now, eng, titleBottom + 2, bar.y - 2);
-    else if (!Settings::serious() && Squachy::scene(t, now, w, h, sqFeet)) {}
     else                              Theme::drawActiveBackground(t, now, 0, h, eng, advance);
     Theme::clearBackgroundFloor();
     // December 1 to 26: snow, lights under the tiles, a drift at his feet.
@@ -5108,7 +5378,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // panel (asked for 2026-10-13; the large panels used to rise over the
     // tiles and hide the ones underneath). The pets' balloons keep under the
     // same edge (Pet::tick's band top).
-    if (xp) Squachy::setBubbleRiseTo(s_tilePx ? tilesTop + s_tilePx + 1 : 1);
+    if (xpTiles) Squachy::setBubbleRiseTo(s_tileRowsLast ? tilesTop + s_tileRowsLast * tileLineH + 1 : 1);
 
     // Squachy: main character, reacts to events, cracks jokes when idle.
     // His available region runs all the way to countersTop (not
@@ -5213,7 +5483,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
         // Everybody in range, whether or not one of them is on screen.
         {
             const uint8_t squad = Mesh::squadCount(now);
-            if (squad >= 1) drawSquadBadge(t, w - 4, xp ? squachyBottom - 1 : counterTextTop - 2, squad);
+            if (squad >= 1) drawSquadBadge(t, w - 4, xpTiles ? squachyBottom - 1 : counterTextTop - 2, squad);
         }
         drawMessageUi(t, now, bandTop, squachyBottom);
 #endif
@@ -5258,18 +5528,26 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
         // The flag goes inside the guard with the drawing it describes. Left
         // outside it, the pass that cannot reach the title bar would clear a
         // pill the other pass had just drawn, and it would stop being tappable.
-        if (DrawBand::has(0, titleBottom)) {
+        // In the scene: stacked at the left edge under the lava lamp (where
+        // the lamp stands, lamp or not). TERMINAL MODE and the info-only
+        // screen keep them in the title bar, where nothing else is.
+        const bool stacked = !Settings::boringMode() && !s_infoOnly;
+        int lh2, lox, loy;
+        lampPlace(t, lh2, lox, loy);
+        const int stackTop = loy + (21 * lh2 >> 1) + 3;
+        const int top = stacked ? stackTop : 0;
+        const int bot = stacked ? stackTop + 2 * 16 + 4 : titleBottom;
+        if (DrawBand::has(top, bot)) {
             s_watchPillOn = false;
             s_huntPillOn  = false;
             // Right of the pill: the watch's corner clock, drawn earlier (see
             // drawCornerClock()); -1 elsewhere, the old fixed reserve.
-            // Fork: WATCH and HUNT as two pills, with how many each has and
-            // an amber dot for WATCH cards not yet seen.
             if (watching || hunting)
                 drawWatchPill(t, w, watching, hunting, s_cornerClockPillR,
                               (uint8_t)WatchList::count(),
                               TargetRoster::watch().unreadCount([](const uint8_t* m, bool b) { return WatchList::find(m, b) >= 0; }),
-                              (uint8_t)(TargetRoster::hunt().n ? TargetRoster::hunt().n : (hunting ? 1 : 0)));
+                              (uint8_t)(TargetRoster::hunt().n ? TargetRoster::hunt().n : (hunting ? 1 : 0)),
+                              stacked ? stackTop : -1);
         }
     }
 
@@ -5440,7 +5718,7 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // pet is thirty pixels wide and moving, so passing in front reads as
     // depth rather than as an obstruction.
     //
-    // Drawn after the counters now (see below): with TOP BOXES on ICONS or WORDS the
+    // Drawn after the counters now (see below): with DETECTIONS on XP the
     // counter buttons sit along the top, and C1iPPY's balloon has to land on
     // top of them rather than under them.
 
@@ -5467,7 +5745,11 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // TERMINAL MODE: COUNTS says this, in its own window.
     if (Settings::boringMode()) {
         s_tileN = 0;
-        s_tileRowsLast = 0; s_tilePx = 0;
+        s_tileRowsLast = 0;
+    } else if (pills) {
+        s_tileN = 0;
+        s_tileRowsLast = 0;
+        drawPillGrid(t, now, w, counterTextTop, PILL_ROW_H, counterRows, eng, counterTypes, counterN);
     } else if (!xp) {
         // CLASSIC: every type, zeroes and all, in balanced rows -- except on
         // a screen as small as the StickS3's, where there is no room for a
@@ -5501,34 +5783,144 @@ void uiClearTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
                 if (counterCount(eng, counterTypes[i]) > 0) counterTypes[kept++] = counterTypes[i];
             counterN = kept;
         }
+        // As few rows as they fit in, sitting on the buttons; the space for the
+        // most rows is still kept, so Squachy never changes size as things come
+        // and go.
+        const uint8_t perRowCap = landscape ? MAX_COUNTER_TYPES : MAX_PER_ROW_PORTRAIT;
+        uint16_t tileW[MAX_COUNTER_TYPES];
+        char     tileTxt[MAX_COUNTER_TYPES][18];
+        for (uint8_t i = 0; i < counterN; i++) {
+            // Here now, and how many this boot when that is more: "FLOCK 2/5".
+            const unsigned live = counterCount(eng, counterTypes[i]);
+            const unsigned seen = counterBoot(eng, counterTypes[i]);
+            if (miniTiles)        snprintf(tileTxt[i], sizeof(tileTxt[i]), "%u", live);
+            else if (seen > live) snprintf(tileTxt[i], sizeof(tileTxt[i]), "%s %u/%u", counterLabel(counterTypes[i]),
+                                           live, seen > 999 ? 999 : seen);
+            else                  snprintf(tileTxt[i], sizeof(tileTxt[i]), "%s %u", counterLabel(counterTypes[i]), live);
+            tileW[i] = (uint16_t)(((int)strlen(tileTxt[i]) * XP_ADV + 10 + XP_ICON_W) * tileK);
+        }
+        int tileGap = 4 * tileK, tilePad = 5 * tileK;
+        uint8_t rowsUsed = 0;
         // A row that reaches into the title bar's icon band keeps between the
         // corner icons: the menu on the left, rotate (and the lock, when the
         // PIN is on) on the right. Centred, so the same margin both sides.
-        const int iconMargin = Theme::TITLE_ICON_W + (Security::enabled() ? 26 : 0) + 3
+        const int iconMargin = (Theme::TITLE_ICON_W + (Security::enabled() ? 26 : 0) > Theme::TITLE_ICON_W
+                                    ? Theme::TITLE_ICON_W + (Security::enabled() ? 26 : 0)
+                                    : Theme::TITLE_ICON_W) + 3
                                + Theme::titleBarStatusW()   // the SD and Wi-Fi icons (fork extra)
 #if defined(CYD_GPS)
                                + (gpsLabelShown() ? gpsLabelW() + 2 : 0)   // the GPS label, left of the icons
 #endif
                                ;
-        pillsDraw(t, eng, counterTypes, counterN, s_litMask, w, tilesTop, tileLineH, miniTiles ? 1 : counterRows + extraRows, tileK, miniTiles, iconMargin, now, !s_infoOnly, s_tileRowsLast);
+        auto rowRoom = [&](uint8_t row) {
+            const int top = tilesTop + row * tileLineH;
+            return top < Theme::TITLE_ICON_BAND_H ? w - 2 * iconMargin : w - 8;
+        };
+        // Tighter tiles, once, if a crowded day will not fit the rows there are.
+        for (uint8_t pass = 0; pass < 2 && counterN && !rowsUsed; pass++) {
+        if (pass == 1) {
+            tileGap = 2 * tileK; tilePad = 2 * tileK;
+            for (uint8_t i = 0; i < counterN; i++) tileW[i] -= 6 * tileK;
+        }
+        for (uint8_t r = 1; r <= (miniTiles ? 1 : counterRows + extraRows); r++) {
+            const uint8_t bse = counterN / r, rem = counterN % r;
+            bool fits = true;
+            uint8_t st = 0;
+            for (uint8_t row = 0; row < r && fits; row++) {
+                const uint8_t n = bse + (row < rem ? 1 : 0);
+                int rw = 0;
+                for (uint8_t k = 0; k < n; k++) rw += tileW[st + k] + (k ? tileGap : 0);
+                if (n > perRowCap || rw > rowRoom(row)) fits = false;
+                st += n;
+            }
+            if (fits) { rowsUsed = r; break; }
+        }
+        }
+        // One row of mini tiles that still will not fit: as many as do, the
+        // last of them saying how many more there are.
+        if (miniTiles && counterN && !rowsUsed) {
+            rowsUsed = 1;
+            uint8_t keep = counterN;
+            while (keep > 1) {
+                char more[8];
+                snprintf(more, sizeof more, "+%u", (unsigned)(counterN - keep + 1));
+                const int moreW = (int)strlen(more) * XP_ADV + 10 + XP_ICON_W - 6;
+                int rw = moreW;
+                for (uint8_t k = 0; k + 1 < keep; k++) rw += tileW[k] + tileGap;
+                if (rw <= rowRoom(0)) {
+                    snprintf(tileTxt[keep - 1], sizeof tileTxt[keep - 1], "%s", more);
+                    tileW[keep - 1] = (uint16_t)moreW;
+                    break;
+                }
+                keep--;
+            }
+            counterN = keep;
+        }
+        // Bigger than the panel's own and still no fit: back to its own size
+        // from the next frame, for as long as there are this many kinds.
+        if (counterN && !rowsUsed && tileK > tileNative) s_bigTilesFrom = counterN;
+        else if (s_bigTilesFrom && counterN < s_bigTilesFrom) s_bigTilesFrom = 0;
         s_tileKindsLast = counterN;
+        if (counterN && !rowsUsed) rowsUsed = counterRows + extraRows;
+        s_tileRowsLast = rowsUsed;
+        // A kind that has just turned up flashes orange for a few seconds, the
+        // way an XP taskbar button asks for you.
+        static uint32_t s_tileSince[(uint8_t)DetectionType::COUNT] = {};
+        {
+            bool live[(uint8_t)DetectionType::COUNT] = {};
+            for (uint8_t i = 0; i < counterN; i++) live[(uint8_t)counterTypes[i]] = true;
+            for (uint8_t i = 0; i < (uint8_t)DetectionType::COUNT; i++) {
+                if (!live[i]) s_tileSince[i] = 0;
+                else if (!s_tileSince[i]) s_tileSince[i] = now ? now : 1;
+            }
+        }
+        s_tileN = 0;
+        int bX = 0, bY = 0, bW = 0, bH = 0;
+        const bool bub = !Settings::boringMode() && !s_infoOnly && Squachy::ownBubble(bX, bY, bW, bH);
+        if (counterN) {
+            const uint8_t bse = counterN / rowsUsed, rem = counterN % rowsUsed;
+            uint8_t st = 0;
+            for (uint8_t row = 0; row < rowsUsed; row++) {
+                const uint8_t n = bse + (row < rem ? 1 : 0);
+                const int rowY = tilesTop + 2 + row * tileLineH;
+                int rw = 0;
+                for (uint8_t k = 0; k < n; k++) rw += tileW[st + k] + (k ? tileGap : 0);
+                int x = (w - rw) / 2;
+                const bool paint = DrawBand::has(rowY - 2, rowY + tileLineH);
+                for (uint8_t k = 0; k < n; k++) {
+                    const uint8_t i = st + k;
+                    const DetectionType ty = counterTypes[i];
+                    bool lit = false;
+                    for (uint8_t d = 0; d < (uint8_t)DetectionType::COUNT && d < 32; d++)
+                        if ((s_litMask & (1u << d)) && uiClearColumnHolds(ty, (DetectionType)d)) { lit = true; break; }
+                    const int ty0 = rowY - 2, th = 12 * tileK;
+                    // A tile under his speech bubble waits for it to go: the
+                    // bubble is the one that has something to say right now.
+                    const bool underBubble = bub && x < bX + bW && x + tileW[i] > bX && ty0 < bY + bH && ty0 + th > bY;
+                    if (paint && !underBubble) {
+                        // Lit is XP blue; just arrived flashes orange; only your
+                        // own ignored or snoozed things are a greyed-out slate.
+                        const uint32_t since = s_tileSince[(uint8_t)ty];
+                        const bool flash = lit && since && now - since < 3000 && ((now - since) / 500) % 2 == 0;
+                        // The "+N" tile stands for several kinds: grey, not one of their colours.
+                        drawXpTile(t, x, ty0, tileW[i], th, tileTxt[i],
+                                   (miniTiles && tileTxt[i][0] == '+') ? (uint16_t)0x8410 : Theme::colorFor(ty),
+                                   flash ? 1 : (lit ? 0 : 2), tilePad, tileK);
+                    }
+                    if (s_tileN < TILE_MAX) s_tiles[s_tileN++] = { (int16_t)x, (int16_t)ty0, (int16_t)tileW[i], (int16_t)th, ty };
+                    x += tileW[i] + tileGap;
+                }
+                st += n;
+            }
+        }
     }
 
     // The pet, last of the scene: over the counters, under the buttons.
     Pet::setGround(sqFeet);
     if (alleyPainted) AlleyMode::overlay(t, now, bandTop, squachyBottom);
     else if (!Settings::boringMode() && !s_infoOnly) drawPets(t, now, w, h, bandTop, petFloor);
-    // ...but under his words. The alley cat perches at the height of his bubble
-    // and sat on the line, and a pet in the air can cross it.
-    if (!Settings::boringMode() && !s_infoOnly) {
-        int bx, by, bw, bh, px = 0, py = 0;
-        if (Squachy::ownBubble(bx, by, bw, bh) &&
-            (alleyPainted || (Pet::anyOut(now) && (Theme::large() ||     // his words are down on the pets' floor there
-                              (Pet::drawnAt(px, py) && py > by - 60 && py < by + bh + 60)))))
-            Squachy::redrawOwnBubble(t, now);
-    }
     if (s_infoOnly) {
-        const int top = (s_tilePx ? tilesTop + s_tilePx : 18) + 6;
+        const int top = (s_tileRowsLast ? tilesTop + s_tileRowsLast * tileLineH : 18) + 6;
         int y = top;
         t.setTextFont(1); t.setTextSize(1); t.setTextWrap(false);
         t.setTextColor(Theme::AMBER, Theme::BG);

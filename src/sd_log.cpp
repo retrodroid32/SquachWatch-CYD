@@ -60,6 +60,12 @@ static const bool LOOP_SD = true;
 #else
 static const bool LOOP_SD = false;
 #endif
+// Fork (TRIAL-50): no room for the monitor task's stack. The Freenove 3.5
+// on upstream's Dec 28 work had under 24 KB of internal RAM left at boot, so
+// its card waited for good (SD WORKER DEFERRED - LOW RAM, ATTEMPTS 0). Then
+// the loop mounts and writes, as on the boards that never have the task, and
+// the task is still tried every ten seconds in case the room comes back.
+static bool s_loopFallback = false;
 
 // This board's slot, if it has one. The T-Watch has none (GPIO19/20 are the
 // S3's USB pins); the CrowPanel's shares GPIO 4/5/6 with the I2S amplifier
@@ -464,7 +470,12 @@ void SdLog::tick() {
         }
         if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(s_loopSector); }
 #else
-        if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(nullptr); }
+        if (s_loopFallback && !_ready && !_released && !_rescan) {
+            static uint32_t fbAt=0;
+            const bool noCard=!strcmp(_statusDetail,"NO CARD RESPONSE");
+            if (now-fbAt>=(noCard?30000u:10000u)) { fbAt=now; _rescan=true; }
+        }
+        if (_rescan && !_ready && (LOOP_SD || s_loopFallback)) { _rescan=false; remount(nullptr); }
 #endif
         serviceWritesLocked(); unlock();
     }
@@ -489,6 +500,7 @@ void SdLog::startMonitor() {
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<24000u ||
         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<12000u) {
         if (!_ready) _statusDetail="SD WORKER DEFERRED - LOW RAM";
+        if (!s_loopFallback) { s_loopFallback=true; _rescan=true; }   // the loop mounts it meanwhile
         return;
     }
     if (!_mutex) _mutex=(void*)xSemaphoreCreateMutex();
