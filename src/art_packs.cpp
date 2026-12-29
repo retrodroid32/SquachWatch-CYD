@@ -9,6 +9,7 @@
 #include "outfit_pack.h"
 #include "theater.h"
 #include <esp_heap_caps.h>
+#include <errno.h>
 __attribute__((weak)) void uiSignalRelease();   // ui_signal.cpp: the show lets go of its buffers (none on stepping-stone builds)
 void consoleLendFrame();      // main.cpp: the screen's frame memory, lent
 bool consoleRestoreFrame();   // false: it could not come back (a restart brings it)
@@ -193,10 +194,18 @@ bool putShelf(const char* name, uint32_t size, uint32_t want) {
 
 }  // namespace
 
+// The one file slot of a board without PSRAM, back from a film that is holding
+// it: with the slot taken no pack opens, and every one read as out of date.
+struct Slot {
+    const bool parked = Theater::reelPark();
+    ~Slot() { if (parked) Theater::reelUnpark(); }
+};
+
 void list() {
 #if SQW_PACK_SHELF
     if (PackShelf::ok()) { PackShelf::list(); if (SQW_WEAR) Serial.println("[pack] takes outfits"); Serial.println("[pack] ls end"); return; }
 #endif
+    Slot slot;
     FramePush::busLock();
     DIR* d = ::opendir(DIR_PATH);
     if (d) {
@@ -238,6 +247,7 @@ bool put(const char* name, uint32_t size, uint32_t want) {
     // The packs stop reading the card while it is written: ALLEY CAT steps
     // out and the stock pet stands in until the new file is checked.
     packsLetGo();
+    Slot slot;
     FramePush::busLock();
     const int mk = ::mkdir(DIR_PATH, 0777);
     const int mkErr = mk == 0 ? 0 : errno;
@@ -417,7 +427,7 @@ bool putTheater(const char* name, uint32_t size, uint32_t want, bool fast) {
     // "bumpers/NAME": into the theater folder's bumpers/ (NEWSROOM's card bumpers)
     const bool bump = !strncasecmp(name, "bumpers/", 8);
     if (bump) name += 8;
-    if (!goodFilmName(name)) { Serial.println("[theater] put failed: bad name (a-z 0-9 _ -, then .sqr, .txt, .cap, .sqg or .sqa)"); return false; }
+    if (!goodFilmName(name)) { Serial.println("[theater] put failed: bad name"); return false; }
     if (size < 1 || size > 1024u * 1024u * 1024u) { Serial.println("[theater] put failed: bad size"); return false; }
     char tmp[72], dst[72];
     const char* dir = bump ? "/sd/theater/bumpers" : "/sd/theater";

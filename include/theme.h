@@ -401,8 +401,22 @@ namespace Theme {
     void petFontOn(TFT_eSPI& t);
     bool petFontSmaller(TFT_eSPI& t);
 
+    // Drawn in the look picked under Settings > SCREEN > BUTTON STYLE
+    // (src/theme_buttons.inc). Lit while the finger is on it, or `pressed`.
     void drawButton(TFT_eSPI& t, int x, int y, int w, int h,
                     const char* label, bool pressed, uint8_t textSize = 1);
+    enum ButtonLook : uint8_t { LOOK_CARDS, LOOK_GLOSS, LOOK_DOCK, LOOK_KEYS, LOOK_NEON, LOOK_CLASSIC, LOOK_COUNT };
+    const char* buttonLookName(uint8_t look);
+    // The buttons' pictures, 14 dots square. picture() draws one on its own, and
+    // drawPicButton() is drawButton() with one picked for it, in a color if given.
+    enum : uint8_t { BI_SCAN, BI_LOG, BI_MODE, BI_BACK, BI_CLEAR, BI_BLE, BI_WIFI, BI_WARN, BI_SQUAD,
+                     BI_SEND, BI_TYPE, BI_HUNT, BI_DICE, BI_PEN, BI_PLUS, BI_CHECK, BI_CROSS, BI_BUBBLE, BI_SMILE, BI_HOME, BI_NONE };
+    void picture(TFT_eSPI& t, uint8_t pic, int x, int y, int s, uint16_t c);
+    void drawPicButton(TFT_eSPI& t, int x, int y, int w, int h, const char* label, bool on, uint8_t pic, uint16_t col = 0);
+    bool buttonLooksOn();             // false: the plain ones, Serious Mode's, or a board with no touch screen
+    // One in a color of the caller's own, or (look >= 0) a sample of that look.
+    void drawLookButton(TFT_eSPI& t, int x, int y, int w, int h, const char* label, uint16_t col, bool on, bool down, int look = -1);
+    void setFinger(int x, int y);     // where the screen is being touched, -1 for nowhere: that button lights up
 
 #if defined(CARDPUTER_ADV)
     // Context hotkeys: every drawButton()/drawWin95Button() records its box
@@ -479,9 +493,15 @@ namespace Theme {
     // BACK_CLR: a category list's BACK (middle, ButtonId::LOG) and CLR (right).
     enum class ButtonBarMode { MAIN, SCAN_PICKER, LOG, BACK_ONLY, BACK_CLR };
     void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode = ButtonBarMode::MAIN);
-    // LOG's CLR asks first: armed, it reads SURE? until a second tap clears or
-    // the moment passes (main.cpp).
-    void setLogClearArmed(bool armed);
+    // The same bar with 1 to 5 buttons of the caller's own, all one width: what
+    // the lists use, for turning a page. The hit test has no gaps in it and goes
+    // on down to the edge of the screen. on: the one to light, or -1.
+    struct StripGeom { int x[5], w[5], y, h; };
+    StripGeom computeStrip(int screenW, int screenH, int n);
+    void drawStrip(TFT_eSPI& t, const char* const* label, int n, int on = -1);
+    int  hitStrip(int x, int y, int screenW, int screenH, int n);
+    // The nearest of the three, all the way to the foot of the screen: no
+    // dead ground between them or under them.
     ButtonId hitTestButtonBar(int x, int y, int screenW, int screenH);
 
     // 1-pixel horizontal scanline (used on the boot screen).
@@ -657,7 +677,7 @@ namespace Theme {
     // trails behind him, off to the left -- so anything travelling left has
     // to pass true or he moonwalks.
     void drawLilGuy(TFT_eSPI& t, int x, int baseY, uint32_t now, uint8_t scale,
-                    bool flip = false);
+                    bool flip = false, int floorY = 32767);
 
     // True once, after the lil guy has been tapped mid-stroll on the flying
     // toasters. main.cpp polls it and unlocks the pet -- same shape as
@@ -751,6 +771,8 @@ namespace Theme {
     // with a blunt tip and feather divisions drawn back onto the mass.
     // Mirror a wing by passing (180 - angDeg) with a negated curl.
     // `shade` fills the lower half; it defaults to the flock's own grey.
+    // One slice of the TOASTERS background's toast, `w` wide, about its middle.
+    void toastSlice(TFT_eSPI& t, int cx, int cy, int w, uint32_t now);
     void drawWing(TFT_eSPI& t, float sx, float sy, float len, float angDeg,
                   float flap, float width, uint8_t ndiv,
                   uint16_t body, uint16_t edge, float curl, float lift,

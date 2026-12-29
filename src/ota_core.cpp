@@ -167,6 +167,13 @@ const char* failWords(Fail f) {
         case Fail::LOST_CONNECTION: return "The browser disconnected. Your current version is untouched. Try again closer to the board.";
         case Fail::BAD_CODE:        return "The wrong code was entered three times. Start again for a new code.";
         case Fail::TOO_BIG:
+#if defined(MARAUDER_V8) || defined(ZLX_ESP32_2)
+            // On partitions_updater_8mb.csv since 2026-12-25. One still on the
+            // two 3.5 MB slots needs a USB install for it: this chip will not
+            // rewrite its own table (the CYDs' WiFi move, ota_move.h).
+            if (maxImageSize() && maxImageSize() < 0x400000)
+                return "Bigger updates need one USB install from squachwatch.com. Nothing was changed.";
+#endif
 #if defined(SQW_FLASH_8MB)
             // The StickS3 and Cardputer ADV moved to 3.5 MB slots
             // (partitions_ota_8mb.csv) on 2026-12-02. One still on the CYDs'
@@ -206,7 +213,23 @@ bool updaterLayout() {
     return s_is == 1;
 }
 
-bool available() { return updaterLayout() || esp_ota_get_next_update_partition(nullptr) != nullptr; }
+// Launcher lives in a "test" app partition, or on the P4 in the factory one.
+// None of our own tables has a test app, and the only factory app in them is
+// the updater.
+bool underLauncher() {
+    static int8_t s_is = -1;
+    if (s_is < 0) {
+        const esp_partition_t* run = esp_ota_get_running_partition();
+        const esp_partition_t* t = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_TEST, nullptr);
+        const esp_partition_t* f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, nullptr);
+        s_is = (t && t != run) || (f && f != run && strcmp(f->label, "updater") != 0);
+        if (s_is) Serial.println("[ota] installed by Launcher: updates are its job");
+    }
+    return s_is == 1;
+}
+
+bool available() { return !underLauncher() && (updaterLayout() || esp_ota_get_next_update_partition(nullptr) != nullptr); }
+bool online()    { return underLauncher() || available(); }
 
 const char* runningSlot() {
     const esp_partition_t* p = esp_ota_get_running_partition();
@@ -427,6 +450,7 @@ const char* takeBootNote(const char** sub, bool* good) {
 void refreshOther() {
     s_otherOk     = false;
     s_otherVer[0] = '\0';
+    if (underLauncher()) return;             // its slots come and go: what we remember of one says nothing
     const esp_partition_t* other = esp_ota_get_next_update_partition(nullptr);
     // With one SquachWatch slot the "next" one wraps round to this one.
     if (!other || other == esp_ota_get_running_partition()) return;
@@ -520,6 +544,9 @@ Fail handToUpdater(const char* ssid, const char* pass, const char* target) {
 
 Fail begin(uint32_t size, const uint8_t* sig, uint8_t sigLen) {
     abort();
+#if !defined(SQW_UPDATER)
+    if (underLauncher()) return Fail::WRITE_ERROR;   // the slot after ours is somebody else's
+#endif
     const esp_partition_t* target = esp_ota_get_next_update_partition(nullptr);
     if (!target || target == esp_ota_get_running_partition()) return Fail::WRITE_ERROR;
     if (size < 1024 || size > target->size) return Fail::TOO_BIG;

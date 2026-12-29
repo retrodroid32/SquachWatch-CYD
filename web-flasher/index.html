@@ -737,6 +737,9 @@
   .finish.done .finish-title{color:var(--green)}
   .finish.failed .finish-title{color:var(--vapor-pink)}
   .finish-sub{font-size:.9rem;margin:0;line-height:1.4}
+  /* The tip jar, once a flash has worked and not before. */
+  .finish .donate{display:none;margin:12px 0 4px;min-height:44px;box-sizing:border-box;max-width:100%}
+  .finish.done .donate{display:inline-flex}
   .tools-for{margin:-4px 0 10px;font-family:'VT323', monospace;font-size:1rem;color:var(--vapor-blue);letter-spacing:.03em}
   .identify-row[hidden],.pack-btns a[hidden]{display:none}
   .help-box li{margin:0 0 8px;font-size:0.9rem;line-height:1.4}
@@ -906,6 +909,7 @@
       <div class="finish-bar"><span></span></div>
       <p class="finish-title" id="finishTitle"></p>
       <p class="finish-sub" id="finishSub"></p>
+      <a class="donate" href="https://ko-fi.com/squach" target="_blank" rel="noopener"><span class="heart" aria-hidden="true">&#9829;</span> IT'S FREE. BUY SQUACHY A COFFEE?</a>
     </div>
 
     <section class="step" id="step3Sec" aria-labelledby="step3">
@@ -1828,7 +1832,10 @@ var SQW_LAB = {};
           var want = (window.location.search.match(/[?&]board=([a-z0-9-]+)/) || [])[1];
           if (want) {
             for (var i = 0; i < select.options.length; i++) {
-              if (select.options[i].value === './manifest-lab-' + want + '.json') {
+              // An old-layout name (cyd) means its current build (cyd-next):
+              // the old one is frozen and has no test build of its own.
+              if (select.options[i].value === './manifest-lab-' + want + '.json' ||
+                  select.options[i].value === './manifest-lab-' + want + '-next.json') {
                 select.selectedIndex = i;
                 applySelection('board');
                 break;
@@ -2180,7 +2187,9 @@ var SQW_LAB = {};
       }
       // Both lines low: the board runs. Opening the port may have reset it,
       // so give it the whole boot, update check and all, before talking.
-      try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+      // One at a time, RTS first: both at once restarts the boards with their own USB.
+      try { await port.setSignals({ requestToSend: false }); } catch (e) {}
+      try { await port.setSignals({ dataTerminalReady: false }); } catch (e) {}
       if (auto) {
         var seen = '', r0 = port.readable.getReader(), d0 = new TextDecoder(), w0 = Date.now(), up = false;
         while (Date.now() - w0 < 240000) {
@@ -2308,7 +2317,9 @@ var SQW_LAB = {};
       packResult.textContent = 'Pick the board’s port...';
       port = await navigator.serial.requestPort();
       await port.open({ baudRate: isNativeUsb(port) ? 115200 : 2000000, bufferSize: 65536 });
-      try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+      // One at a time, RTS first: both at once restarts the boards with their own USB.
+      try { await port.setSignals({ requestToSend: false }); } catch (e) {}
+      try { await port.setSignals({ dataTerminalReady: false }); } catch (e) {}
       reader = port.readable.getReader();
       writer = port.writable.getWriter();
       var dec = new TextDecoder(), enc = new TextEncoder(), seen = '', pending = null;
@@ -3271,7 +3282,159 @@ var SQW_LAB = {};
   // Lab builds arrive later, from a fetch; the code box changes the select
   // without an event. One cheap look a third of a second covers both.
   new MutationObserver(render).observe(select, { childList: true, subtree: true });
-  setInterval(function () { if (select.selectedIndex !== last) sync(); }, 300);
+  setInterval(function () {
+    if (select.selectedIndex === last) return;
+    var visible = Array.prototype.some.call(host.querySelectorAll('.tile'), function (b) {
+      return b.dataset.members.split(',').map(Number).indexOf(select.selectedIndex) >= 0;
+    });
+    if (visible) sync(); else render();
+  }, 300);
+})();
+
+// ---- FIND MY BOARD -----------------------------------------------------
+// Two ways to know a plugged-in board. One already running SquachWatch
+// (v1.54 on) answers WHO on its console with its build name: that picks the
+// exact board and screen. Anything else -- a new board, or an older
+// SquachWatch -- is read through its bootloader: the chip and the flash
+// size, and the list narrows to the released boards built for that pair
+// (web-flasher/board-chips.json, from tools/boards.json).
+(function () {
+  var btn = document.getElementById('findBtn');
+  var out = document.getElementById('findAnswer');
+  if (!btn || !out) return;
+  // A phone (no Web Serial) still follows a board link; it cannot install.
+  var noSerial = !('serial' in navigator);
+  if (noSerial) {
+    btn.disabled = true;
+    btn.textContent = '[ FIND MY BOARD ] (needs Chrome or Edge on a computer)';
+  }
+  var CHIP = { 'ESP32': 'esp32', 'ESP32-S3': 'esp32s3', 'ESP32-C5': 'esp32c5', 'ESP32-P4': 'esp32p4' };
+  function tell(t, warn) { out.className = 'board-code-answer' + (warn ? ' warn' : ''); out.textContent = t; }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  // The console, for WHO. Null when nothing answered in time.
+  async function askWho(port) {
+    var native = false;
+    try { native = (port.getInfo() || {}).usbVendorId === 0x303A; } catch (e) {}
+    await port.open({ baudRate: native ? 115200 : 2000000, bufferSize: 65536 });
+    // One at a time, RTS first: both at once restarts the boards with their own USB.
+    try { await port.setSignals({ requestToSend: false }); } catch (e) {}
+    try { await port.setSignals({ dataTerminalReady: false }); } catch (e) {}
+    var reader = port.readable.getReader(), dec = new TextDecoder(), enc = new TextEncoder();
+    var text = '', t0 = Date.now(), asked = 0, next = 300, ours = false, m = null;
+    try {
+      while (Date.now() - t0 < 16000) {
+        if (Date.now() - t0 >= next && asked < 7) {
+          var w = port.writable.getWriter();
+          await w.write(enc.encode('\nWHO\n'));
+          w.releaseLock();
+          asked++; next += 2500;
+        }
+        var c = await Promise.race([reader.read(), wait(300).then(function () { return { done: false, value: null }; })]);
+        if (c.done) break;
+        if (c.value) text += dec.decode(c.value, { stream: true });
+        m = /\[who\] board=([A-Za-z0-9_-]+) version=(\S+)/.exec(text);
+        if (m) break;
+        if (/\[frame\]|SQWVER/.test(text)) ours = true;
+        if (/\[security\] locked/.test(text)) ours = true;
+        if (text.length > 40000) text = text.slice(-4000);
+      }
+    } finally {
+      try { await reader.cancel(); } catch (e) {}
+      try { reader.releaseLock(); } catch (e) {}
+      try { await port.close(); } catch (e) {}
+    }
+    return { who: m ? { env: m[1], version: m[2] } : null, ours: ours };
+  }
+
+  // The bootloader, for the chip and its flash.
+  async function readChip(port) {
+    var mod = await import('https://unpkg.com/esptool-js@0.6.1/bundle.js');
+    var transport = new mod.Transport(port);
+    var loader = new mod.ESPLoader({ transport: transport, baudrate: 115200, enableTracing: false });
+    try {
+      var desc = await loader.main();
+      var name = loader.chip.CHIP_NAME;
+      var flash = await loader.detectFlashSize();
+      return { desc: desc, chip: CHIP[name] || '', name: name, flash: flash };
+    } finally {
+      try {
+        await transport.setRTS(true);
+        await wait(100);
+        await loader.after();
+      } catch (e) {}
+      try { await transport.disconnect(); } catch (e) {}
+    }
+  }
+
+  // A link to one board: ?board=<env> opens the page with it picked. Each
+  // board shows its own as a QR code (UPDATE FIRMWARE > USB LINK), and
+  // "copy a link to this board" makes one to send someone. ?lab=1 keeps its
+  // own meaning for board= (that board's test build); see the lab block.
+  var want = '';
+  try { want = (window.location.search.match(/[?&]board=([a-z0-9-]+)/) || [])[1] || ''; } catch (e) {}
+  if (want && !/(?:^|[?&])lab=1(?:&|$)/.test(window.location.search)) {
+    var nm = window.squachPickEnv && window.squachPickEnv(want);
+    if (nm) tell('From your link: ' + nm + (noSerial ? '. Open this page in Chrome or Edge on a computer, with the board plugged in, to install.'
+                                                     : '. Check it and press Install.'));
+    else tell('That link names the ' + want + ' build, which is not on this list: it may be a test build. Open squachwatch.com/?lab=1&board=' + want + ' for those.', true);
+  }
+  var linkBtn = document.getElementById('boardLinkBtn'), linkOut = document.getElementById('boardLinkOut');
+  if (linkBtn) linkBtn.addEventListener('click', function () {
+    var m = (document.getElementById('installBtn').getAttribute('manifest') || '').match(/manifest-(?:lab-)?([a-z0-9-]+)\.json$/);
+    if (!m) return;
+    var url = 'https://squachwatch.com/?board=' + m[1];
+    linkOut.textContent = url;
+    var done = function () { linkOut.textContent = url + '  (copied)'; };
+    try {
+      navigator.clipboard.writeText(url).then(done, function () {
+        var r = document.createRange(); r.selectNodeContents(linkOut);
+        var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      });
+    } catch (e) {}
+  });
+
+  if (!noSerial) btn.addEventListener('click', async function () {
+    btn.disabled = true;
+    var port;
+    try {
+      tell('Pick the board\u2019s port...');
+      port = await navigator.serial.requestPort();
+      tell('Asking the board what it is... (up to 15 s)');
+      var r = await askWho(port);
+      if (r.who) {
+        var name = window.squachPickEnv && window.squachPickEnv(r.who.env);
+        if (name) tell('FOUND: ' + name + ', running SquachWatch ' + r.who.version + '. Picked below: check it and press Install.');
+        else tell('It runs the ' + r.who.env + ' build (' + r.who.version + '), which is not on this list: it may be a test build. Open squachwatch.com/?lab=1 for those.', true);
+        return;
+      }
+      tell((r.ours ? 'It runs an older SquachWatch that cannot say its model, so ' : 'No SquachWatch answered, so ') +
+           'reading its chip instead. If nothing happens, hold BOOT while you press RESET...');
+      await wait(400);
+      var c = await readChip(port);
+      var chips = await (await fetch('./board-chips.json', { cache: 'no-store' })).json();
+      var envs = Object.keys(chips).filter(function (e) { return chips[e].chip === c.chip && chips[e].flash === c.flash; });
+      var label = 'An ' + c.name + ' with ' + c.flash + ' of flash';
+      if (!envs.length) {
+        envs = Object.keys(chips).filter(function (e) { return chips[e].chip === c.chip; });
+        label = 'An ' + c.name;
+      }
+      if (!envs.length) { tell('It is an ' + c.desc + ', and SquachWatch has no build for that chip yet.', true); return; }
+      var n = window.squachOnly ? window.squachOnly(label, envs) : 0;
+      if (n === 1) {
+        var only1 = envs.filter(function (e) { return window.squachPickEnv && window.squachPickEnv(e); })[0];
+        tell(label + ': that is the ' + (only1 ? 'board picked below' : 'one board below') + '. Check it and press Install.');
+      } else {
+        tell(label + ' (' + c.desc + '). ' + n + ' boards use it: tap yours below.');
+      }
+    } catch (err) {
+      var msg = err && err.message ? err.message : 'unknown error';
+      if (err && err.name === 'NotFoundError') tell('No port picked. Plug the board in with a data cable and try again.', true);
+      else tell('Couldn\u2019t read it: ' + msg + '. Close any other page or program using the board and try again.', true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
 })();
 </script>
 </body>

@@ -14,6 +14,7 @@ static const RowHelp HELP[] = {
     { SettingsRow::SERIOUS_LOOK, "Pick what reads best where you are", nullptr },
     { SettingsRow::SERIOUS_HOME, "A summary, or every catch as it happens", nullptr },
 #endif
+    { SettingsRow::NEWSROOM, "His TV show, about what's near you", nullptr },
     { SettingsRow::BORING_MODE, "A plain live log instead of Squachy", nullptr },
     { SettingsRow::CONFIDENCE, "How sure it must be to alert. All get logged",
       "ALL alerts on every catch. MED+ skips the ones that are only a maybe. HIGH ONLY waits until it is sure. Whatever you pick, everything still goes in the LOG." },
@@ -84,7 +85,7 @@ static const RowHelp HELP[] = {
     { SettingsRow::THEME, "The color of everything", nullptr },
     { SettingsRow::BACKGROUND, "What plays behind the main screen", nullptr },
     { SettingsRow::BACKGROUND_LOCK, "Stops edge taps changing the background", nullptr },
-    { SettingsRow::DET_STYLE, "How the main screen counts your catches", nullptr },
+    { SettingsRow::DET_STYLE, "What is around you, counted at the top", "ICONS: pictures, and names when they fit. WORDS: names only. CLASSIC: the old rows." },
     { SettingsRow::LAVA_LAMP, "The battery gauge on the main screen", nullptr },
     { SettingsRow::SEASONAL, "Dresses up from December 1 to 26", nullptr },
     { SettingsRow::BRIGHTNESS, "Lower lasts longer on a battery", nullptr },
@@ -92,18 +93,23 @@ static const RowHelp HELP[] = {
     { SettingsRow::RGB_SWAP, "Only if red things look blue", nullptr },
     { SettingsRow::ROTATION_LOCK, "Stops the turn button from working", nullptr },
     { SettingsRow::STATUS_LIGHT, "The light on the board: when and what color", nullptr },
-    { SettingsRow::FONTS, "How big each kind of text is", nullptr },
+    { SettingsRow::FONTS, "How big each kind of text is, and how long it stays", nullptr },
+    { SettingsRow::TEXT_SPEED, "How long words stay up", "SLOW is half as long again, SLOWER is twice as long. Bubbles, pop-ups, alerts and the NEWSROOM." },
     { SettingsRow::ALERT_CARD, "Which window an alert opens in", nullptr },
     { SettingsRow::ALERT_STYLE, "Twelve styles. Opens one to flick through", nullptr },
     { SettingsRow::ALERT_MOTION, "Off shows the card at once", nullptr },
     { SettingsRow::ALERT_DESK, "Off is a plain color behind the window", nullptr },
     // DESK SETTINGS
     { SettingsRow::DESK_BACKGROUND, "The desk keeps a background of its own", nullptr },
-    { SettingsRow::CLOCK_FONT, "The shape of the numbers", nullptr },
+    { SettingsRow::CLOCK_FONT, "Which clock sits on the desk", nullptr },
     { SettingsRow::CLOCK_BACKDROP, "What plays inside the clock", nullptr },
     { SettingsRow::DESK_ALERT, "How much of the desk a catch takes over",
-      "CARD is a small one in the corner. BIG CARD covers most of the screen for a few seconds. FULL SCREEN goes straight to the alert. A tap on either card opens the whole alert." },
+      "CARD is a small one in the corner. BIG CARD covers most of the screen for a few seconds. FULL SCREEN goes straight to the alert. A tap on either card opens the whole alert. Police gear always takes the full screen." },
+#if SQW_GRID
+    { SettingsRow::TIME_ZONE, "Where you are, for the clock", nullptr },
+#else
     { SettingsRow::TIME_ZONE, "Tap left or right to step through them", nullptr },
+#endif
     // SYSTEM
     { SettingsRow::PRIVACY, "Hides names and addresses, for filming", nullptr },
 #if defined(SENSE_CYD_APP)
@@ -115,6 +121,14 @@ static const RowHelp HELP[] = {
 #if defined(ESP32) && !defined(TWATCH_S3)
     { SettingsRow::LAST_RUN, "How long it ran before this start", nullptr },
 #endif
+#if SQW_GRID
+    { SettingsRow::RADIO_TOOLS, "Feel people move, or see the radio waves",
+      "HUMAN SENSING and SPECTRUM. Each needs the whole radio, so nothing is detected while one is open. Each says so and asks first." },
+    { SettingsRow::BIG_BUTTONS, "Fewer to a page, twice the size",
+      "For a screen that is hard to hit, or for gloves." },
+    { SettingsRow::BUTTON_LOOK, "How every button is drawn", "SCAN, LOG and MODE, and the buttons on every other page. They all follow your theme's colors." },
+    { SettingsRow::TURNED_OFF, "Kinds you switched off. Tap: all back on", nullptr },
+#endif
     { SettingsRow::CALIBRATE, "If taps land in the wrong place", nullptr },
     { SettingsRow::CHECK_COLORS, "If the colors look wrong", nullptr },
     { SettingsRow::DIAGNOSTICS, "Memory, radios and version, for bug reports", nullptr },
@@ -122,6 +136,11 @@ static const RowHelp HELP[] = {
     { SettingsRow::UPDATE_CHECK, "Joins your WiFi for a moment at start", nullptr },
     { SettingsRow::NEWS_FEED, "Real headlines for the news show, at start", nullptr },
     { SettingsRow::WIFI_NETWORKS, "Your own WiFi, for updates and news", nullptr },
+#if SQW_SD_SAVE
+    { SettingsRow::SD_SAVE, "Settings and unlocks, copied to the SD card",
+      "Kept up to date by itself. If the board is ever erased, or other firmware has been on it, it finds the copy and asks. WiFi, squad and PIN are never on the card." },
+    { SettingsRow::SD_LOAD, "Put a save on the card back. Asks first", nullptr },
+#endif
     { SettingsRow::RESET_STATS, "Every count back to zero. Asks first", nullptr },
     { SettingsRow::RESTORE_DEFAULTS, "Settings as they came. Asks first", nullptr },
 #if defined(TWATCH_S3)

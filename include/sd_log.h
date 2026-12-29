@@ -32,8 +32,12 @@ void sdBusRestore();
 
 class SdLog {
 public:
-    bool begin();              // returns true if card mounted
+    // returns true if card mounted. early: only that, before anything else is
+    // up (sd_save.cpp); end() lets it go again and begin() starts over.
+    bool begin(bool early = false);
+    void end();
     bool ready() const { return _ready; }
+    bool released() const { return _released; }   // let go for HUMAN SENSING: there, just not mounted
     void logEvent(const Detection& d);
     void tick();               // diagnostics and serialized fallback
     void startMonitor();       // called after mesh initialization on low-memory boards

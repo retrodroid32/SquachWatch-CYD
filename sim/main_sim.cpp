@@ -23,6 +23,7 @@
 #include "theme.h"
 #include "december.h"
 #include "serious.h"
+#include "sd_save.h"
 #include "settings.h"
 #include "squachy.h"
 #include "pet.h"
@@ -86,6 +87,7 @@ extern float g_simHuntAt, g_simHuntRate;
 #include "ui_notice.h"
 #include "ui_busy.h"
 #include "ui_battery.h"
+#include "ui_sayhi.h"
 #include "ui_light.h"
 #include "ui_nudge.h"
 #include "ui_squadupdate.h"
@@ -120,7 +122,83 @@ void simSenseStep(uint32_t now);
 // counters, LOG rows, an ALERT target. Seeded through the engine's own
 // public postBle() so it goes through the same pushLog() path the real
 // firmware uses.
+// SQUACHSIM_DAY=1: a day's worth, for pictures of the LOG. Set SQUACHSIM_T0 and
+// SQUACHSIM_EPOCH with it, or none of it can be hours ago.
+static void seedDay(DetectionEngine& eng) {
+    struct S { DetectionType ty; const char* v; const char* n; int8_t r; int first, last; uint8_t stops; int8_t slope; };   // minutes ago; last < 0: here now
+    static const S A[] = {
+        { DetectionType::AIRTAG, "Apple", "AirTag", -52, 190, -1, 4, 6 }, { DetectionType::RING, "Amazon", "Ring Doorbell", -66, 540, -1, 0, 0 },
+        { DetectionType::FLOCK, "Flock", "Flock Safety", -68, 6, -1, 0, 5 }, { DetectionType::HACKER, "nyanBOX", "nyanBOX LV 7", -59, 9, -1, 0, 4 },
+        { DetectionType::META, "Meta", "Ray-Ban Meta", -73, 4, -1, 0, -5 }, { DetectionType::IBEACON, "iBeacon", "B9407F 10.42", -61, 125, -1, 0, 1 },
+        { DetectionType::SAMSUNG_TAG, "Samsung", "SmartTag2", -58, 41, 22, 0, 0 }, { DetectionType::HACKER, "Flipper", "Flipper Ozzyx", -49, 75, 48, 0, 0 },
+        { DetectionType::TILE, "Tile", "Tile Mate", -81, 160, 112, 0, 0 }, { DetectionType::DRONE, "DroneID", "SIMDRONE-0001", -71, 205, 186, 0, 0 },
+        { DetectionType::AXON, "Axon", "Axon Body 4", -64, 338, 331, 0, 0 }, { DetectionType::FLOCK, "Flock", "Flock Safety", -77, 452, 446, 0, 0 } };
+    const char* t0 = getenv("SQUACHSIM_T0");
+    const uint32_t now = t0 ? (uint32_t)strtoul(t0, nullptr, 10) : millis();
+    for (int i = (int)(sizeof A / sizeof *A) - 1; i >= 0; i--) {
+        Detection d{};
+        for (int b = 0; b < 6; b++) d.mac[b] = (uint8_t)(0x10 * (i + 1) + b);
+        d.rssi = A[i].r; d.type = A[i].ty; d.conf = confidenceFor(A[i].ty); d.vendor = A[i].v; snprintf(d.name, sizeof d.name, "%s", A[i].n);
+        d.firstSeen = now - A[i].first * 60000u; d.lastSeen = A[i].last < 0 ? now - 900 : now - A[i].last * 60000u;
+        d.active = A[i].last < 0; d.hits = (uint16_t)(3 + i * 7); d.stops = A[i].stops; d.prevRssi = (int8_t)(d.rssi - A[i].slope);
+        static const int8_t W[12] = { 0, 3, -2, 1, 4, -1, 2, -3, 1, 3, -1, 0 };
+        for (int k = 0; k < Detection::SPARK_N; k++) d.spark[k] = (int8_t)(d.rssi - A[i].slope * (Detection::SPARK_N - 1 - k) / 3 + W[(k + i * 5) % 12]);
+        d.sparkHead = 0; d.sparkCount = Detection::SPARK_N;
+        eng.postBle(d);
+        if (A[i].ty == DetectionType::RING) for (uint32_t q = 20000; q < 20009; q++) Regulars::noteOnDay(d.mac, d.type, q);
+        if (A[i].ty == DetectionType::IBEACON) { IgnoreList::begin(); IgnoreList::add(d.mac, d.type); }
+    }
+}
+// ...and the days before it, in the black box. _DAY=n: n more than the eight.
+static void seedKept(uint32_t epoch, int more) {
+    static const struct { DetectionType t; int8_t r; const char* n; int h; } O[] = {
+        { DetectionType::META, -74, "Ray-Ban Meta", 24 * 9 + 2 }, { DetectionType::DRONE, -70, "", 24 * 3 + 5 }, { DetectionType::HACKER, -60, "Old Flipper", 24 * 2 + 3 },
+        { DetectionType::AXON, -71, "Axon Body 4", 24 * 2 + 1 }, { DetectionType::TILE, -80, "Tile Mate", 30 }, { DetectionType::RING, -69, "Ring Doorbell", 27 },
+        { DetectionType::AIRTAG, -77, "AirTag", 22 }, { DetectionType::FLOCK, -72, "Flock Safety", 20 } };
+    const int all = (int)(sizeof O / sizeof *O);
+    for (int k = 0; k < all + more; k++) {
+        const auto& o = O[k < more ? k % all : k - more];
+        Clock::setEpoch(epoch - (k < more ? 24 * 10 : o.h) * 3600u - (k < more ? (more - k) * 5400u : (uint32_t)k * 660u));
+        Detection old{};
+        for (int b = 0; b < 6; b++) old.mac[b] = (uint8_t)(0xA0 + (k + 1) * 8 + b);
+        old.mac[0] = (uint8_t)(k >> 8); old.mac[1] = (uint8_t)k;
+        old.type = o.t; old.rssi = o.r; old.hits = 4; snprintf(old.name, sizeof old.name, "%s", o.n);
+        BlackBox::noteDetection(old, false);
+    }
+    Clock::setEpoch(epoch);
+}
+// SQUACHSIM_HAND="40:120,200;60:300,90-300,20,8": a finger on LOG or SCAN. At
+// frame 40, a tap; at 60, a drag from one place to another over 8 frames.
+// Whatever it opens or leaves for is printed, not done.
+static void simHand(TFT_eSprite& f, DetectionEngine& eng, bool scan, bool ble, uint32_t t) {
+    static int n = 0; static bool was = false; n++;
+    bool on = false; int x = 0, y = 0;
+    for (const char* p = getenv("SQUACHSIM_HAND"); p && *p; p = strchr(p, ';') ? strchr(p, ';') + 1 : nullptr) {
+        int at = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0, len = 3;
+        const int got = sscanf(p, "%d:%d,%d-%d,%d,%d", &at, &x0, &y0, &x1, &y1, &len);
+        if (got < 3 || n < at || n >= at + len) continue;
+        on = true; x = got == 6 ? x0 + (x1 - x0) * (n - at) / (len - 1) : x0; y = got == 6 ? y0 + (y1 - y0) * (n - at) / (len - 1) : y0;
+    }
+    const bool down = on && !was, up = was && !on; was = on;
+    int row = -1; Detection d{};
+    const char* say = nullptr;
+    if (scan) {
+        switch (uiRawScanTouch(eng, ble, f.width(), f.height(), x, y, on, down, up, t, d)) {
+            case ScanTap::BACK: say = "back"; break;    case ScanTap::SWITCH: say = "switch"; break;
+            case ScanTap::AGAIN: say = "again"; break;  case ScanTap::OPEN: say = "open"; break;
+            default: break;
+        }
+    } else {
+        switch (uiLogTouch(eng, f.width(), f.height(), x, y, on, down, up, t, row)) {
+            case LogTap::BACK: say = "back"; break;     case LogTap::CLEAR: say = "clear"; break;
+            case LogTap::OPEN: say = "open"; if (const Detection* r = uiLogRow(eng, row)) d = *r; break;
+            default: break;
+        }
+    }
+    if (say) printf("[hand] frame %d: %s %s \"%s\"\n", n, say, detectionTypeName(d.type), d.name);
+}
 static void seedDetections(DetectionEngine& eng) {
+    if (getenv("SQUACHSIM_DAY")) { seedDay(eng); return; }
     struct Seed { DetectionType type; const char* vendor; const char* name; int8_t rssi; uint16_t hits; };
     static const Seed seeds[] = {
         { DetectionType::AIRTAG,  "Apple",   "AirTag",        -42, 7 },
@@ -135,9 +213,13 @@ static void seedDetections(DetectionEngine& eng) {
         // Named after the aircraft rather than after a service UUID, which
         // is what the decoder buys. See the Remote ID seed below.
         { DetectionType::DRONE,   "DroneID", "SIMDRONE-0001", -71, 2 },
+        { DetectionType::AXON,    "Axon",    "Axon Body 3",   -58, 2 },   // only when SQUACHSIM_ONLY asks for it
     };
     uint32_t now = millis();
+    // SQUACHSIM_ONLY=RING,DRONE (the LOG's names for them): nothing else is around.
+    const char* only = getenv("SQUACHSIM_ONLY");
     for (size_t i = 0; i < sizeof(seeds) / sizeof(seeds[0]); i++) {
+        if (only ? !strstr(only, detectionTypeName(seeds[i].type)) : seeds[i].type == DetectionType::AXON) continue;
         Detection d{};
         for (int b = 0; b < 6; b++) d.mac[b] = (uint8_t)(0x10 * (i + 1) + b);
         d.rssi      = seeds[i].rssi;
@@ -152,13 +234,14 @@ static void seedDetections(DetectionEngine& eng) {
             d.vendor = getenv("SQUACHSIM_HACKER"); snprintf(d.name, sizeof(d.name), "%s", d.vendor);
         }
         d.firstSeen = now - 30000 - (uint32_t)i * 5000;
-        d.lastSeen  = now - (uint32_t)i * 1200;
+        d.lastSeen  = now - (only ? 0 : (uint32_t)i * 1200);
         d.hits      = seeds[i].hits;
         d.active    = true;
         // Two of them stand in for rows the black box brought back from
         // an earlier boot: faded, with no closer/further arrow.
-        d.restored  = (i >= 4) ? 1 : 0;
-        d.active    = (i >= 4) ? false : true;
+        // Not when SQUACHSIM_ONLY picked them: those are all here now.
+        d.restored  = (i >= 4 && !only) ? 1 : 0;
+        d.active    = (i >= 4 && !only) ? false : true;
         d.prevRssi  = (int8_t)(d.rssi - (i % 3 == 0 ? 7 : (i % 3 == 1 ? -8 : 1)));
         eng.postBle(d);
         // The Ring is a regular: seen on three days, so the LOG names it.
@@ -619,6 +702,12 @@ int main(int argc, char** argv) {
         const bool want = msgs || inboxLine >= 0 || !inboxText.empty();
         if (Settings::messagesOn() != want) Settings::toggleMessages();
         if (want) MeshTalk::setPhrase("GIBSON MOTHMAN PHREAK NESSIE ZEROCOOL");
+        if (want && getenv("SQUACHSIM_TX")) {           // and able to answer
+            const uint8_t own[6] = { 0x24, 0x0A, 0xC4, 0x09, 0x09, 0x09 };
+            MeshTalk::setOwnMac(own);
+            Settings::setMeshConsent(true);
+            if (!Settings::meshTransmit()) Settings::cycleMeshTransmit();
+        }
     }
     if (inboxLine >= 0) {
         const uint8_t from[6] = { 0x24, 0x0A, 0xC4, 0xBF, 0x00, 0x7E };
@@ -687,6 +776,9 @@ int main(int argc, char** argv) {
         chg = strchr(b, 'c') != nullptr;
         return true;
     });
+    // SQUACHSIM_BATTMIN=140: and this long left (or until full), instead of ten
+    // minutes of watching it.
+    if (const char* bm = getenv("SQUACHSIM_BATTMIN")) uiBatteryPretend = atoi(bm);
     // SQUACHSIM_PRIVACY=1: PRIVACY MODE on, for shots of the masked screens.
     if (getenv("SQUACHSIM_PRIVACY") && !Settings::privacyMode()) Settings::togglePrivacyMode();
     // SQUACHSIM_TERMINAL=1: TERMINAL MODE on (the dashboard in Squachy's place).
@@ -697,6 +789,9 @@ int main(int argc, char** argv) {
     // SQUACHSIM_SERIOUS=0..2: SERIOUS MODE on, in that look.
     { extern void uiTerminalAirSim(int, uint8_t); for (int i = 0; i < 60; i++) uiTerminalAirSim(i, (uint8_t)(14 + i * 13 % 11 + (i > 22 && i < 34 ? 30 + i * 7 % 13 : 0))); }
     Settings::setSerious(false);
+    // SQUACHSIM_BTNLOOK=N: BUTTON STYLE. SQUACHSIM_FINGER="x,y": a finger resting there.
+    if (const char* bl = getenv("SQUACHSIM_BTNLOOK")) for (int n = atoi(bl); Settings::buttonLook() != n && n < Theme::LOOK_COUNT; ) Settings::cycleButtonLook();
+    if (const char* fg = getenv("SQUACHSIM_FINGER")) { int fx = -1, fy = -1; if (sscanf(fg, "%d,%d", &fx, &fy) == 2) Theme::setFinger(fx, fy); }
     if (const char* sr = getenv("SQUACHSIM_SERIOUS")) { Settings::setSerious(true); while (Settings::seriousLook() != atoi(sr) % 3) Settings::stepSeriousLook(); Settings::setSeriousLog(getenv("SQUACHSIM_SERLOG") != nullptr); }
     else
 #endif
@@ -704,7 +799,8 @@ int main(int argc, char** argv) {
     // SQUACHSIM_TMSORT=3 (or 3-): the terminal LOG sorted by that heading, 0 TIME .. 3 dBm; '-' flips it.
     if (const char* ts = getenv("SQUACHSIM_TMSORT")) uiTerminalSetSort((uint8_t)atoi(ts), strchr(ts, '-') ? -1 : 1);
     // SQUACHSIM_CLASSIC=1: DETECTIONS set to CLASSIC (NEARBY and the full counter rows).
-    if (getenv("SQUACHSIM_CLASSIC") && Settings::detXp()) Settings::toggleDetXp();
+    if (getenv("SQUACHSIM_CLASSIC")) while (Settings::detXp()) Settings::cycleDetStyle();
+    if (getenv("SQUACHSIM_WORDS")) while (!Settings::pillWords()) Settings::cycleDetStyle();     // TOP BOXES: WORDS
     // SQUACHSIM_FONTS=mtbs: the FONTS page's four sliders, one digit each for
     // MENUS, TEXT, BUTTONS, BUBBLES -- 0..4 for -2..+2, 2 as built.
     // SQUACHSIM_FONTPREVIEW=k: which kind the page's preview box shows.
@@ -743,6 +839,8 @@ int main(int argc, char** argv) {
     }
     // SQUACHSIM_SAY="LINE": a line in his bubble as the screen opens, for
     // comparing bubble sizes across panels.
+    // SQUACHSIM_SQSIZE=n: n presses of the SQUACHY SIZE button first.
+    if (const char* z = getenv("SQUACHSIM_SQSIZE")) for (int i = atoi(z); i > 0; i--) Settings::cycleSquachySize();
     if (const char* say = getenv("SQUACHSIM_SAY")) Squachy::announce(say);
     // SQUACHSIM_ENCOUNTER=n: random encounter n (encounters.h's order) starts
     // with the capture, as if the dice had just picked it.
@@ -759,6 +857,8 @@ int main(int argc, char** argv) {
     // SQUACHSIM_YETI=0 or 1: the yeti pet (--pet 2) comes straight on and
     // dances the disco (0) or the floss (1).
     if (const char* yd = getenv("SQUACHSIM_YETI")) Pet::yetiDance((int8_t)atoi(yd));
+    // SQUACHSIM_VAPOR=0..7: VAPOR SHAGGY (--pet 1) comes on doing that job.
+    if (const char* vj = getenv("SQUACHSIM_VAPOR")) Pet::vaporJob((int8_t)atoi(vj));
     // SQUACHSIM_MEATY=0..3: MEATY (--pet 6) does the igloo, the hot dog,
     // Shake it, or splits into three.
     if (const char* mw = getenv("SQUACHSIM_MEATY")) Pet::meatyAct((int8_t)atoi(mw));
@@ -876,6 +976,7 @@ int main(int argc, char** argv) {
         if      (screen == "clear")    { Theme::setRedGlyph(!Squachy::th3Unlocked()); uiClearEmoteTick(t); uiClearTick(frame, t, engine, true, false); if (getenv("SQUACHSIM_LISTEN")) uiListenRow(frame, t, t - 2300, t - 200, Theme::computeButtonBar(frame.width(), frame.height()).y - 4);
                                          if (headsUp || simToast || getenv("SQUACHSIM_POWEROFF")) Theme::drawToast(frame, t); }
         else if (screen == "log") {
+            simHand(frame, engine, false, false, t);
             uiLogTick(frame, t, engine);
             // --info on this screen: the MORE INFO panel by itself, for the clips.
             if (infoType >= 0)
@@ -888,6 +989,7 @@ int main(int argc, char** argv) {
             // of them arriving a second into the capture.
             if (getenv("SQUACHSIM_SNOOZE")) uiAlertSetSnoozePicking(true);
             if (getenv("SQUACHSIM_BROWSE")) uiAlertSetPreview(true);
+            if (getenv("SQUACHSIM_ARRIVE")) uiAlertSetArrive(true);   // Squachy brings it
             if (const char* q = getenv("SQUACHSIM_QUEUE")) {
                 static bool queued = false;
                 const uint32_t from = now + (uint32_t)frames * STEP_MS;
@@ -934,6 +1036,9 @@ int main(int argc, char** argv) {
 #endif
         else if (screen == "ignorelist") uiIgnoreListTick(frame, t);
         else if (screen == "light")    uiLightTick(frame, t, engine);
+#if SQW_SD_SAVE
+        else if (screen == "saveask")  { frame.fillRect(0, 0, frame.width(), frame.height(), Theme::BG); Ask::draw(frame, SdSave::question(false)); }
+#endif
         else if (screen == "diary")    uiDiaryTick(frame, t, engine);
         else if (screen == "desk")     {
             // SQUACHSIM_WAIT: a serious card up with this many behind it. SQUACHSIM_NOTE: the watch panel.
@@ -952,6 +1057,7 @@ int main(int argc, char** argv) {
         else if (screen == "busy")     uiBusyTick(frame, t);
 #if SQW_BATTERY
         else if (screen == "battery")  uiBatteryTick(frame, t + 42 * 600000u);
+        else if (screen == "sayhi")    uiSayHiTick(frame, t);
 #endif
         else if (screen == "signal")   {
             // SQUACHSIM_MAILAT="ms:NAME:TEXT;ms:NAME:#6": squad messages arriving
@@ -1043,14 +1149,26 @@ int main(int argc, char** argv) {
             uiSpectrumDraw(out, n * 60);
         }
         else if (screen == "hunt")     { if (poseIdx == 12) huntFilm(engine, t); engine.loop(); if (getenv("SQUACHSIM_OFFER")) { static Detection od; simMakeDetection(od, (DetectionType)atoi(getenv("SQUACHSIM_OFFER")), t); uiHuntSetOffer(&od); } uiHuntTick(frame, t, engine); }
-        // SQUACHSIM_SCANNING=1: still listening (the SCAN.LOG feed); =wifi for a WiFi scan.
+        // SQUACHSIM_SCANMS=ms: each half of the sweep, from its start (none: over at
+        // once). SQUACHSIM_SCANNING=1: never over; =wifi: in its WiFi half.
         else if (screen == "rawscan")  {
-            const bool scanning = getenv("SQUACHSIM_SCANNING") != nullptr;
-            uiRawScanSetFoot(Notice::stripH() + 2);
-            uiRawScanTick(frame, t, engine, !(scanning && !strcmp(getenv("SQUACHSIM_SCANNING"), "wifi")), !scanning);
+            const char* never = getenv("SQUACHSIM_SCANNING");
+            static bool ble = !(never && !strcmp(never, "wifi")); static uint32_t overAt = 0;
+            const bool ser = Settings::serious();
+            static bool begun = false;
+            if (!begun) { begun = true; engine.startRawBleScan(); if (!ble) engine.startRawWifiScan(); }
+            if (!never && !overAt) {
+                if (ble && !ser && engine.rawBleScanDone()) { ble = false; engine.startRawWifiScan(); }
+                if (ble ? ser && engine.rawBleScanDone() : engine.rawWifiScanDone()) { engine.finishRawScan(); overAt = t ? t : 1; }
+            }
+            const bool done = overAt != 0, back = done && t - overAt < 6000;
+            const uint32_t left = never ? 5400 : engine.rawScanLeftMs() + (ble && !ser ? 2500 : 0);
+            simHand(frame, engine, true, ble, t);
+            uiRawScanSetFoot(ser && (!done || back) ? Notice::stripH() + 2 : 0);
+            uiRawScanTick(frame, t, engine, ble, done, left, back);
             const int nb = Theme::computeButtonBar(frame.width(), frame.height()).y - 4;
-            if (scanning) Notice::paused(frame, nb, 5400, 8000);
-            else          Notice::strip(frame, nb, "LISTENING AGAIN", "Sweep done. Alerts are back on.", Theme::GREEN);
+            if (ser && !done)     Notice::paused(frame, nb, left, 8000);
+            else if (ser && back) Notice::strip(frame, nb, "LISTENING AGAIN", "Sweep done. Alerts are back on.", Theme::GREEN);
         }
         else if (screen == "phone")    uiPhoneTick(frame, t, engine);
         else if (screen == "bingo")    uiBingoTick(frame, t, engine);
@@ -1275,6 +1393,12 @@ int main(int argc, char** argv) {
         // that zone, for rendering one of them.
         if (const char* z = getenv("SQUACHSIM_ZONE")) Settings::setTimeZone((uint8_t)atoi(z));
     }
+    else if (screen == "log" && getenv("SQUACHSIM_DAY")) {
+        BlackBox::begin();
+        const char* ep = getenv("SQUACHSIM_EPOCH");
+        seedKept(ep ? (uint32_t)strtoul(ep, nullptr, 10) : 1797447600u, atoi(getenv("SQUACHSIM_DAY")) - 1);
+        uiLogInit(frame);
+    }
     else if (screen == "log") {
         // The second row ignored, so the screen shows its IGNORED tag. The
         // sim's NVS is in memory unless SQUACHSIM_NVS says otherwise, so
@@ -1305,6 +1429,50 @@ int main(int argc, char** argv) {
         if (const char* pg = getenv("SQUACHSIM_PAGE")) uiSettingsOpenPage((SettingsPage)atoi(pg));
         // SQUACHSIM_ROW=N: the row last tapped; _PEEK=N: the row held; _ASK=N: the row asking.
         // SQUACHSIM_OFFTYPES=n,n: kinds switched off first.
+#if SQW_GRID
+        // The pages of buttons. SQUACHSIM_BIGBTN=1: BIGGER BUTTONS on. SQUACHSIM_MODES=1:
+        // MODE's menu. SQUACHSIM_TAPS="x,y;x,y": pressed there first, one after
+        // the other. SQUACHSIM_HOLD="x,y": a finger resting there.
+        if (getenv("SQUACHSIM_BIGBTN") && !Settings::bigButtons()) Settings::toggleBigButtons();
+        if (getenv("SQUACHSIM_MODES")) uiSettingsGridModes(Settings::serious() ? GridMode::SERIOUS : Settings::boringMode() ? GridMode::TERM : GridMode::HOME);
+        for (const char* p = getenv("SQUACHSIM_TAPS"); p && *p; p = strchr(p, ';') ? strchr(p, ';') + 1 : nullptr) {
+            int tx = 0, ty = 0; bool out = false;
+            if (sscanf(p, "%d,%d", &tx, &ty) != 2) break;
+            uiSettingsTick(frame, 1000, engine);
+            const SettingsRow r = uiSettingsGridTap(frame, tx, ty, out);
+            switch (r) {
+                case SettingsRow::DESK_MODE:       uiSettingsOpenPage(SettingsPage::DESK); break;
+                case SettingsRow::JOURNAL:         uiSettingsOpenPage(SettingsPage::JOURNAL); break;
+                case SettingsRow::ALERT_CARD:      uiSettingsOpenPage(SettingsPage::ALERT_CARD); break;
+                case SettingsRow::WARDRIVE_PAGE:   uiSettingsOpenPage(SettingsPage::WARDRIVE); break;
+                case SettingsRow::WATCH_SETTINGS:  uiSettingsOpenPage(SettingsPage::WATCH); break;
+                case SettingsRow::FONTS:           uiSettingsOpenPage(SettingsPage::FONTS); break;
+#if SQW_SOUND_ROWS
+                case SettingsRow::SOUND:           uiSettingsOpenPage(SettingsPage::SOUND); break;
+                case SettingsRow::SOUND_EACH:      uiSettingsOpenPage(SettingsPage::SOUND_EACH); break;
+#endif
+                case SettingsRow::SHOW_ALL:        uiSettingsToggleShowAll(); break;
+                case SettingsRow::SEASONAL:        Settings::toggleSeasonal(); break;
+                case SettingsRow::PRIVACY:         Settings::togglePrivacyMode(); break;
+                case SettingsRow::BACKGROUND_LOCK: Settings::toggleBackgroundLocked(); break;
+                case SettingsRow::BIG_BUTTONS:     Settings::toggleBigButtons(); break;
+                case SettingsRow::BUTTON_LOOK:     Settings::cycleButtonLook(); break;
+                case SettingsRow::DET_STYLE:       Settings::cycleDetStyle(); break;
+                case SettingsRow::RESET_STATS: case SettingsRow::RESTORE_DEFAULTS: uiSettingsSetConfirm(r); break;
+#if SQW_SD_SAVE
+                case SettingsRow::SD_SAVE:         Settings::toggleSdSave(); break;
+                case SettingsRow::SD_LOAD:         SdSave::look(); uiSettingsSetConfirm(r); break;
+#endif
+                default: break;
+            }
+            if (out) fprintf(stderr, "settings: BACK, out\n");
+            else if (r != SettingsRow::NONE) fprintf(stderr, "settings: row %d\n", (int)r);
+        }
+        if (const char* v = getenv("SQUACHSIM_HOLD")) {
+            int tx = 0, ty = 0, ax, ay;
+            if (sscanf(v, "%d,%d", &tx, &ty) == 2) { uiCardsPress(false, false, 0, 0, 1000, ax, ay); uiCardsPress(true, true, tx, ty, 1001, ax, ay); }
+        }
+#endif
         if (const char* v = getenv("SQUACHSIM_ROW"))  uiSettingsNoteChanged((SettingsRow)atoi(v), 1);
         if (const char* v = getenv("SQUACHSIM_PEEK")) uiSettingsPeek((SettingsRow)atoi(v), 200);
         if (const char* v = getenv("SQUACHSIM_ASK"))  uiSettingsSetConfirm((SettingsRow)atoi(v));
@@ -1315,6 +1483,9 @@ int main(int argc, char** argv) {
     else if (screen == "serioustour") { Settings::setSerious(true); }
 #endif
     else if (screen == "detfilter")  { uiDetFilterInit(frame); if (getenv("SQUACHSIM_ASK")) uiDetFilterTap((DetectionType)atoi(getenv("SQUACHSIM_ASK"))); }
+#if SQW_SD_SAVE
+    else if (screen == "saveask")    { SdSave::look(); }
+#endif
     else if (screen == "diary")      uiDiaryInit(frame);
     else if (screen == "signal")     {
         if (const char* lk = getenv("SQUACHSIM_SIGLOOK")) uiSignalSetLook((uint8_t)atoi(lk));
@@ -1417,6 +1588,21 @@ int main(int argc, char** argv) {
         }
     }
 #if SQW_BATTERY
+    else if (screen == "sayhi") {
+        // SQUACHSIM_HI=line,seconds in,face: sending it (nothing: choosing).
+        // The face is one of faces.py's, or 0 for one not heard again yet.
+        static const char* const FC[] = { "", "(\xe2\x97\x95\xe2\x80\xbf\xe2\x80\xbf\xe2\x97\x95)", "(\xe2\x99\xa5\xe2\x80\xbf\xe2\x80\xbf\xe2\x99\xa5)", "(\xe2\x8c\x90\xe2\x96\xa0_\xe2\x96\xa0)", "(-__-)" };
+        const uint8_t mac[6] = { 0xa2, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6 };
+        SayHi::target(mac, getenv("SQUACHSIM_HACKER") ? getenv("SQUACHSIM_HACKER") : "PWNIMUS");
+        uiSayHiOpen();
+        int ln = 0, in = 0, fc = 0;
+        if (const char* e = getenv("SQUACHSIM_HI")) {
+            sscanf(e, "%d,%d,%d", &ln, &in, &fc);
+            SayHi::start(ln < 0 ? "WWWWWWWWWWWW WWWWWWWWWWW" : SayHi::line((uint8_t)ln), now - (uint32_t)in * 1000u);
+            if (in >= 60) { SayHi::start(SayHi::line((uint8_t)ln), now - 59990u); SayHi::sent(now); }
+            if (fc) SayHi::heard(mac, SayHi::faceKey(FC[fc % 5]));
+        }
+    }
     else if (screen == "battery") {
         // SQUACHSIM_BATT: the percent now, after seven hours off the cable. 0 = on it.
         static int pct; static bool chg;
@@ -1639,13 +1825,47 @@ int main(int argc, char** argv) {
             const size_t an = SquachMesh::encode(p, ad + 2);
             Mesh::onManufacturerData(ad, an + 2, SEEDS[0].mac, millis());
         }
+        // SQUACHSIM_CHAT="<ON MY WAY|>BRING SNACKS": a talk with the first of
+        // them, '<' heard and '>' sent, twenty seconds apart.
+        if (const char* c = getenv("SQUACHSIM_CHAT")) {
+            const uint8_t own[6] = { 0x24, 0x0A, 0xC4, 0x09, 0x09, 0x09 };
+            MeshTalk::setOwnMac(own);
+            Settings::setMeshConsent(true);
+            if (!Settings::meshTransmit()) Settings::cycleMeshTransmit();
+            uint32_t n = 500;
+            for (const char* q = c; *q; q++) if (*q == '<' || *q == '>') SimClock::nowMs -= 40000;
+            for (const char* q = c; *q; n += 4) {
+                char txt[MeshMsg::TEXT_MAX + 1] = ""; const char way = *q++; size_t k = 0;
+                for (; *q && *q != '|'; q++) if (k < MeshMsg::TEXT_MAX) txt[k++] = *q;
+                if (*q) q++;
+                txt[k] = 0;
+                SimClock::nowMs += 40000;
+                if (way == '>') MeshTalk::sendText(txt, millis());
+                else for (uint8_t i = 0, tot = MeshMsg::textParts(txt); i < tot; i++) {
+                    uint8_t f[MeshMsg::TEXT_FRAME_LEN];
+                    MeshTalk::onFrame(SEEDS[0].mac, f, MeshMsg::sealTextPart(MeshCrypto::impl(), SEEDS[0].mac, n + i, txt, i, tot, f, sizeof f), "BIGFOOT");
+                }
+                MeshTalk::tick(millis());
+            }
+        }
         uiSquadInit(frame, screen == "roster");
     }
     else if (screen == "phrase")     {
         uiMeshPhraseInit(frame);
         if (phraseMode >= 0) uiMeshPhraseDemo((uint8_t)phraseMode);
     }
-    else if (screen == "compose")    uiMeshComposeInit(frame);
+    else if (screen == "compose")    {
+        uiMeshComposeInit(frame);
+        // SQUACHSIM_PRESS="8,3": which of the screen's own targets are tapped,
+        // counted the way uiMeshComposeStopRects() lists them.
+        for (const char* q = getenv("SQUACHSIM_PRESS"); q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : nullptr) {
+            uiMeshComposeTick(frame, millis(), engine, false);
+            int16_t rx[40], ry[40], rw[40], rh[40];
+            const int n = uiMeshComposeStopRects(rx, ry, rw, rh, 40), k = atoi(q) < 0 ? n + atoi(q) : atoi(q);
+            if (k >= 0 && k < n) uiMeshComposeTouch(rx[k] + rw[k] / 2, ry[k] + rh[k] / 2, millis());
+        }
+        if (const char* ty = getenv("SQUACHSIM_TYPED")) uiMeshComposeSetTyped(ty);
+    }
     else if (screen == "phone")      {
         // Set rather than toggled: the NVS shim may remember a previous run.
         if (Settings::phoneQwerty() != qwerty) Settings::togglePhoneQwerty();
@@ -1812,6 +2032,16 @@ int main(int argc, char** argv) {
                 if (!getenv("SQUACHSIM_EPOCH")) Clock::setEpoch(1795185780u);
             }
         }
+        // SQUACHSIM_SPARK=-84:-80:...: its last minute of signal, oldest first.
+        if (const char* sp = getenv("SQUACHSIM_SPARK")) {
+            Detection& row = *const_cast<Detection*>(d);
+            row.sparkCount = row.sparkHead = 0;
+            for (const char* q = sp; q && *q; q = strchr(q, ':') ? strchr(q, ':') + 1 : nullptr) {
+                row.rssi = (int8_t)atoi(q); row.spark[row.sparkHead] = row.rssi;
+                row.sparkHead = (uint8_t)((row.sparkHead + 1) % Detection::SPARK_N);
+                if (row.sparkCount < Detection::SPARK_N) row.sparkCount++;
+            }
+        }
         uiAlertInit(frame, *d);
 #if defined(CYD_GPS)
         if (gps) {
@@ -1857,6 +2087,8 @@ int main(int argc, char** argv) {
         else if (Pet::clippyHit(x, y)) { Pet::clippyGrab(x, y, when); Pet::clippyRelease(when); }
         else if (uiClearEncounterTap(x, y, when)) {}   // the Lost Signal, the Elder's photo
         else if (Squachy::hitTest(x, y)) { Squachy::noteTapAt(x, y); Squachy::trigger(Squachy::Event::PETTED); }
+        // The screen edges, only for her alley here: --bg picks the scene otherwise.
+        else if (Settings::alleyMode() && (x < W / 10 || x >= W - W / 10)) { if (!AlleyMode::edgeTap(when)) Settings::cycleBackground(); }
         else {
             Theme::backgroundTap(x, y, when);
             if (Theme::consumeOwlReek()) Squachy::unlockShambler();

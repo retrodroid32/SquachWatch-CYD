@@ -145,6 +145,8 @@ namespace Squachy {
     // detection, a particular background or a gesture nobody is told
     // about, so without this there is no way to see the set. Any tap
     // ends it; it also ends on its own after the last pose.
+    // His one sunrise, in place of the background. False: draw the background.
+    bool scene(TFT_eSPI& t, uint32_t now, int w, int h, int floorY);
     void startShowOff();
     // His wander, now, towards dir (+1 right, -1 left): edge to edge and back,
     // as the idle roll starts it. For the emulator's motion checks.
@@ -296,6 +298,7 @@ namespace Squachy {
     bool meatyUnlocked();
     void unlockMeaty(const char* why);
     void chooseAlleyCat();   // console ALLEY: earn ALLEY CAT and choose her
+    void putAlleyCatAway();  // the stock pet back in her place, if earned
     // Mothman: found by tapping the red eyes in the FIREFLIES treeline, which
     // brings MOTH HOOD with him; tapping him while he is out earns RED WINGS.
     // relockMothman() is the console's MOTHMAN LOCK, false if NVS refused it.
@@ -556,6 +559,10 @@ namespace Squachy {
     // the boost's width limit. 0.5 by default: half each. The 3.5" in
     // portrait asks for more and stands them closer, arms overlapping.
     void setCompanyShare(float share);
+    // How far off the nearest other Squachy stands, middle to middle in
+    // pixels, for whoever is drawn next; 0 for nobody. Wings fold in by it,
+    // so they never lie across the other one's face (suits.inc).
+    void setNeighbor(int px);
 
     // True while the OTHER one is the one talking. It buys a slow nod, which
     // is the difference between a Squachy standing near a conversation and a
@@ -791,7 +798,8 @@ namespace Squachy {
                                      // The same boot with his left foot, out to
                                      // the left (the free roll's die sits by the
                                      // left-hand edge).
-                                     KICK_LEFT };
+                                     KICK_LEFT,
+                                     STRUM };   // both hands on a guitar
 #if SQUACH_MESH
     // The host's half of an emote's beat: any VisitPose, held for `ms`. The
     // older ones go through the same moods visitReach() and friends use.

@@ -1,4 +1,5 @@
 // SERIOUS MODE's screens. See serious.h.
+#include "ui_cards.h"
 #include "plain_words.h"
 #include "serious.h"
 #if SQW_SERIOUS
@@ -86,13 +87,13 @@ constexpr uint32_t T(DetectionType d) { return 1u << (uint8_t)d; }
 using D = DetectionType;
 // Worst first: the order of the list, and which one the headline names.
 const Group GROUPS[] = {
-    { "POLICE GEAR",   T(D::AXON) | T(D::RAVEN) },
+    { "POLICE GEAR",   T(D::AXON) },
     { "PLATE READERS", T(D::FLOCK) | T(D::ALPR) },
     { "TRACKERS",      T(D::AIRTAG) | T(D::SAMSUNG_TAG) | T(D::GOOGLE_TAG) | T(D::TILE) | T(D::IBEACON) },
     { "HACKING GEAR",  T(D::HACKER) | T(D::DEAUTH) | T(D::EVILTWIN) | T(D::SKIMMER) },
     { "SMART GLASSES", T(D::META) },
     { "DRONES",        T(D::DRONE) },
-    { "CAMERAS, MICS", T(D::CAMERA) | T(D::RING) | T(D::LISTENER) },
+    { "CAMERAS, MICS", T(D::CAMERA) | T(D::RING) | T(D::LISTENER) | T(D::RAVEN) },
     { "MY ALERTS",     T(D::MINE) | T(D::LORAWAN) },
 };
 const char* const SHORT[] = { "POLICE", "PLATES", "TRACKERS", "HACKING", "GLASSES", "DRONES", "CAMERAS", "MINE" };
@@ -335,6 +336,8 @@ void tour(TFT_eSPI& t) {
         { "LOG",  "What it caught, newest first",          "What it caught" },
 #if defined(STICKS3)
         { "HOLD THE SIDE BUTTON", "Back to this home screen, from anywhere", "Home, from anywhere" },
+#elif SQW_GRID
+        { "MODE", "Live log, desk clock, radio tools",     "Every other screen" },
 #else
         { "MODE", "Summary, live log or desk clock",       "Changes the screen" },
 #endif

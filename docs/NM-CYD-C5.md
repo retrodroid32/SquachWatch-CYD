@@ -17,7 +17,7 @@ and mounting holes, different silicon underneath:
 | Touch bus | its own SPI | **shares the display's SPI** |
 
 Vendor board support, including the schematic, is at
-[RockBase-iot/NM-CYD-C5](https://github.com/RockBase-iot/NM-CYD-C5).
+[RockBase-lab/NM-CYD-C5](https://github.com/RockBase-lab/NM-CYD-C5).
 
 ## Build and install
 
@@ -80,6 +80,10 @@ There is **no touch IRQ line**. The classic CYD wires one to GPIO36; this board
 does not have one at all, which is why the environment takes `-DRLPHANTOM_R=1`
 for the raw shared-bus touch path rather than the classic CYD's.
 
+Speaker: the **SPEAK** socket is driven by an amplifier on GPIO26. A small
+8 ohm speaker (0.5 to 2 W) plugs straight in. Sound is off until you turn it on
+in Settings, under **SOUND**.
+
 RGB LED: one WS2812 on GPIO27 (GRB). I²C is on 8/9. The GPS header is a
 low-power UART on 4/5.
 
@@ -119,8 +123,9 @@ the firmware listens for it yet.
 ## Validation
 
 A box under "Confirmed on the board" is only ticked from the board itself.
-It is on the web flasher. HUMAN SENSING is not on the ESP32-C5
-boards yet.
+It is on the web flasher. HUMAN SENSING runs here and on the
+Marauder V8, with SCOPE, SNEAK and VITALS; the other ESP32-C5 boards
+do not have it yet.
 
 ### Built, not yet run on hardware
 - [x] `pio run -e nm-cyd-c5` links a valid ESP32-C5 image

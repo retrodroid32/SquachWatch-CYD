@@ -24,7 +24,7 @@
 #if defined(SQW_SMALL)
 #define PET_WHERE "Settings > PET"
 #else
-#define PET_WHERE "Settings > APPEARANCE"
+#define PET_WHERE "Settings > SQUACHY"
 #endif
 
 namespace Settings {
@@ -72,8 +72,14 @@ namespace Settings {
     // ALLEY CAT mode: while she is the pet (and her card is in), background()
     // is ALLEY on every screen and the edge taps do not change it. The
     // question is asked of src/alley/alley_mode.cpp, which registers itself.
-    void setAlleyModeProvider(bool (*fn)());
+    void setAlleyModeProvider(bool (*fn)(), void (*leave)());
     bool alleyMode();
+    // Her cat put away, and the background that was there before her alley.
+    // Every way of picking another background does this first.
+    void leaveAlley();
+    // While true, everything here answers as if she were not out: the list of
+    // backgrounds is read this way, or ALLEY would be the only one on it.
+    void alleyAside(bool on);
     const char* backgroundName(Background b);
 
     // Reads all fields from NVS (namespace "settings"), falling back to
@@ -83,6 +89,11 @@ namespace Settings {
     void load();
 
     uint8_t    paletteIndex();
+    bool       bigButtons();          // BIGGER BUTTONS on the pages of buttons (ui_settings_grid.inc)
+    void       toggleBigButtons();
+    uint8_t    buttonLook();          // BUTTON STYLE: a Theme::ButtonLook
+    void       cycleButtonLook();
+    void       rehearse(bool on);     // while on, a setting can be stepped without being saved
     void       cyclePalette();       // advances+wraps, persists, applies to Theme
     // The Settings screen's folded groups (one bit per group), and the board
     // defaults its changed-dots compare against.
@@ -227,7 +238,8 @@ namespace Settings {
     // top, Squachy on the button bar) or CLASSIC (the NEARBY headline and
     // the full counter rows at the bottom, as before v1.31.0).
     bool       detXp();
-    void       toggleDetXp();
+    bool       pillWords();           // TOP BOXES set to WORDS: names, no pictures
+    void       cycleDetStyle();       // TOP BOXES: ICONS, WORDS, CLASSIC (detXp off)
     // LAVA LAMP on the APPEARANCE page, on boards with a battery: the home
     // screen's battery lamp, on (the default) or off (issue #132).
     bool       lavaLamp();
@@ -669,6 +681,14 @@ namespace Settings {
     const char* banterName();
     void        cycleBanter();
     float       banterScale();
+    // TEXT SPEED, on the FONTS page: how long words stay up, for anybody who
+    // wants longer to read them. 0 NORMAL, 1 SLOW (half as long again), 2
+    // SLOWER (twice as long). His bubbles, the pets', pop-up notes, alert
+    // cards, and the NEWSROOM's own clock, which slows a scene with its words.
+    uint8_t     textSpeed();
+    const char* textSpeedName();
+    void        cycleTextSpeed();
+    uint32_t    readingMs(uint32_t ms);   // a time meant for reading, at that speed
     const char* lightIdleName();
     uint8_t     lightColor();            // 0 THEME, 1..9 fixed colours, 10 BACKGROUND
     void        cycleLightColor();
@@ -701,6 +721,12 @@ namespace Settings {
     // 2 WHEN TYPING (on with a key, off a few seconds after the last).
     uint8_t     keyLight();
     void        cycleKeyLight();
+
+    // CARD BACKUP: a copy of the settings and unlocks on the SD card, kept up
+    // to date (sd_save.h). On from the start: it is no use to anybody who
+    // only finds it after losing them.
+    bool        sdSave();
+    void        toggleSdSave();
 
     // NEWS FEED: while the boot check is on the saved WiFi, also fetch real
     // headlines for NEWSROOM from news.squachwatch.com (news_feed.h). Off

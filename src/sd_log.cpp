@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "sd_log.h"
+#include "sd_save.h"
 #include <SPI.h>
 #include "outfit_pack.h"
 #include "frame_push.h"   // busLock(): the card shares the panel's bus
@@ -76,9 +77,29 @@ static const bool HAS_SLOT = true;
 static uint8_t s_loopSector[512];
 #endif
 
-bool SdLog::begin() {
+// Upstream's CARD BACKUP (sd_save.cpp) reads a save before anything else is
+// up: early mounts the card and nothing more, and end() lets it go again,
+// so the boot's own begin() starts over as before.
+static bool s_earlyMount = false;
+void SdLog::end() {
+    if (!s_earlyMount) return;
+    FramePush::busLock();
+    SdCardBackend::end();
+    FramePush::busUnlock();
+    s_earlyMount = false;
+    _ready = false;
+}
+
+bool SdLog::begin(bool early) {
     if (_ready) return true;
     if (!HAS_SLOT) return false;
+    if (early) {
+        FramePush::busLock();
+        const bool ok = SdCardBackend::mount(SD_MAX_FILES);
+        FramePush::busUnlock();
+        s_earlyMount = _ready = ok;
+        return ok;
+    }
     _slot=true;
     // There is a slot: SD FILES, the SD icon and DIAGNOSTICS' SD line show
     // from here on, mounted or not. Left at NO_SLOT, a card that waited for
@@ -360,7 +381,15 @@ void SdLog::wipe() {
         dir.close();
         if (!n) break;
         int removed=0;
-        for (int i=0;i<n;++i) if (CARD.remove(victims[i])) ++removed;
+        for (int i=0;i<n;++i) {
+#if SQW_SD_SAVE
+            // A save (sd_save.h) is scrubbed before it goes, as upstream does.
+            char full[48];
+            snprintf(full,sizeof full,"/sd%s",victims[i]);
+            if (!strncmp(victims[i],"/squachwatch-save-",18)) SdSave::scrub(full);
+#endif
+            if (CARD.remove(victims[i])) ++removed;
+        }
         if (!removed) break;
         vTaskDelay(1);
     }
