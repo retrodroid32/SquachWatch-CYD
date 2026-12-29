@@ -223,22 +223,29 @@ While it downloads, the screen turns into a broadcast: "UPDATE IN PROGRESS.
 DON'T TOUCH THAT DIAL." (on boards with PSRAM, and on every classic board,
 whose updater draws it; the others keep the plain progress bar).
 
-### The classic CYDs keep two slots
+### The classic CYDs are on the updater layout
 
-Upstream v1.54.0 moved its classic ESP32 boards to an updater layout with one
-bigger slot. This fork does not: its CYDs keep the two-copy layout they had
-in v1.22.0, so they update from v1.22.0 over WiFi or Bluetooth with nothing
-to move, and **SWITCH TO** still goes back to the previous version. The
-catch is room: each copy is about 1.9 MB and v1.24.0 fills 98.5 to 99% of it.
+Upstream v1.54.0 moved its classic ESP32 boards to an updater layout: a small
+updater plus one 2.75 MB slot for SquachWatch. This fork's classic CYDs (2.8"
+ST7789, 2.8" ILI9341 and 3.2") follow from v1.24.1, since v1.25.0 no longer
+fits half of the old two-copy layout. On the new layout they get NEWSROOM and
+its Theater and [Serious Mode](#serious-mode) too; the
+six newer outfits and the four newer backgrounds stay on the S3 boards and
+the T-Deck.
 
-So some things stay on the S3 boards and the T-Deck: NEWSROOM and its
-Theater (films and games from the card), [Spectrum](#spectrum),
-[Serious Mode](#serious-mode), the six newer outfits and the four newer
-backgrounds. Upstream v1.56 also ends its two-slot builds and offers
-MOVE + UPDATE by itself after an install; this fork turns that off, since its
-site has no new-layout builds to move to. The 3.2" CYD is the fullest of all,
-and leaves out the karma check, the boot clock join (its GPS sets the time),
-and a few of Squachy's boot, 3 AM and hang-out lines.
+- **New installs** from the web flasher go straight onto the new layout.
+- **A board on v1.24.0 or older** updates over WiFi to **v1.24.1**, the
+  stepping stone, which offers **MOVE + UPDATE**: it moves itself onto the
+  new layout over WiFi in about a minute and keeps its settings and logs.
+  For a tenth of a second it rewrites its storage map, and the screen says
+  so: don't unplug it then. If power is lost at that moment, it needs one
+  USB install from the flasher. Or install v1.25.0 over USB straight away.
+- After the move, **SWITCH TO** (going back to the previous version) is
+  gone; WiFi updates come through the updater.
+
+The 3.2" CYD is the fullest, and leaves out the karma check, the boot clock
+join (its GPS sets the time), and a few of Squachy's boot, 3 AM and hang-out
+lines.
 
 When a WiFi update can't get through, the screen says which thing is in the
 way: a hotel or school network that wants a sign-in page first, a network

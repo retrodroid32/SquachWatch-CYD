@@ -13,6 +13,7 @@ const BASE = 0;   // counting starts here
 const BOARDS = new Set([
   // The release builds (manifest-<id>.json) ...
   "cyd", "cyd-ili9341", "cyd32-st7798",
+  "cyd-std-next", "cyd-ili9341-next", "cyd32-st7798-next",   // v1.24.1 on: the updater layout
   "freenove-s3-40mhz", "freenove-s3-35", "freenove-s3-35-40", "tdeck-plus",
   // ... and the ids the ?lab=1 test builds install under (manifest-lab-<id>.json).
   "freenove-s3", "freenove35-st77922",

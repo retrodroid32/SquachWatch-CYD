@@ -841,9 +841,9 @@
            With ?lab=1 the script below swaps each for the test build that a
            LAB publish (tools/lab_site.py) left in the labMap block. -->
       <optgroup label="CHEAP YELLOW DISPLAYS (CYD)">
-      <option value="./manifest-cyd.json" data-keys="cyd 2432S028R 2.8 st7789 cheap yellow display sunton esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board." selected>2.8&quot; CYD &middot; ST7789 &mdash; ESP32-2432S028R, the usual screen</option>
-      <option value="./manifest-cyd-ili9341.json" data-keys="cyd 2432S028R 2.8 ili9341 cheap yellow display older esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board.">2.8&quot; CYD &middot; ILI9341 &mdash; ESP32-2432S028R, older screen</option>
-      <option value="./manifest-cyd32-st7798.json" data-keys="cyd 3.2 st7798 E32R32P resistive gps esp32" data-ocnote="This flasher has one build for this board.">3.2&quot; CYD &middot; resistive &mdash; ST7798 screen</option>
+      <option value="./manifest-cyd-std-next.json" data-keys="cyd 2432S028R 2.8 st7789 cheap yellow display sunton esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board." selected>2.8&quot; CYD &middot; ST7789 &mdash; ESP32-2432S028R, the usual screen</option>
+      <option value="./manifest-cyd-ili9341-next.json" data-keys="cyd 2432S028R 2.8 ili9341 cheap yellow display older esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board.">2.8&quot; CYD &middot; ILI9341 &mdash; ESP32-2432S028R, older screen</option>
+      <option value="./manifest-cyd32-st7798-next.json" data-keys="cyd 3.2 st7798 E32R32P resistive gps esp32" data-ocnote="This flasher has one build for this board.">3.2&quot; CYD &middot; resistive &mdash; ST7798 screen</option>
       </optgroup>
       <optgroup label="ESP32-S3 BOARDS">
       <option value="./manifest-freenove-s3-40mhz.json" data-keys="freenove FNK0104 2.8 esp32-s3 s3 40mhz" data-ocnote="40MHz only: at 80MHz this board's screen tears.">Freenove ESP32-S3 2.8&quot; &mdash; FNK0104</option>
@@ -857,7 +857,7 @@
     <section class="step" aria-labelledby="step2">
       <h3 class="step-title" id="step2"><span class="step-num">2</span> INSTALL</h3>
       <p class="picked" id="pickedLine"></p>
-    <esp-web-install-button id="installBtn" manifest="./manifest-cyd.json">
+    <esp-web-install-button id="installBtn" manifest="./manifest-cyd-std-next.json">
       <button slot="activate" class="install-btn">[ CONNECT &amp; INSTALL ]</button>
       <span slot="unsupported" class="unsupported">
         Your browser can't do this. Flashing needs Web Serial &mdash; Chrome,
@@ -1618,6 +1618,7 @@ var SQW_LAB = {};
     if (!API) return;
     var NAMES = {
       'cyd': '2.8" CYD', 'cyd-ili9341': '2.8" CYD', 'cyd32-st7798': '3.2" CYD',
+      'cyd-std-next': '2.8" CYD', 'cyd-ili9341-next': '2.8" CYD', 'cyd32-st7798-next': '3.2" CYD',
       'freenove-s3-40mhz': 'Freenove S3 2.8"', 'freenove-s3': 'Freenove S3 2.8"',
       'freenove-s3-35': 'Freenove S3 3.5"', 'freenove-s3-35-40': 'Freenove S3 3.5"', 'freenove35-st77922': 'Freenove S3 3.5"',
       'tdeck-plus': 'T-Deck'
@@ -1975,8 +1976,8 @@ var SQW_LAB = {};
     var codeIn = document.getElementById('boardCode');
     var codeOut = document.getElementById('boardCodeAnswer');
     var CODES = [
-      { re: /2432S028/,             v: './manifest-cyd.json',         say: 'That’s the 2.8" CYD. If the screen goes white, pick the ILI9341 one.' },
-      { re: /2432S032/,             v: './manifest-cyd32-st7798.json', say: 'That’s a 3.2" CYD. This flasher has the resistive ST7798 one, selected below.' },
+      { re: /2432S028/,             v: './manifest-cyd-std-next.json',         say: 'That’s the 2.8" CYD. If the screen goes white, pick the ILI9341 one.' },
+      { re: /2432S032/,             v: './manifest-cyd32-st7798-next.json', say: 'That’s a 3.2" CYD. This flasher has the resistive ST7798 one, selected below.' },
       { re: /FNK0?104N/,            v: './manifest-freenove-s3-35-40.json', say: 'That’s the Freenove ESP32-S3 3.5". Selected below.' },
       { re: /FNK0?104/,             v: './manifest-freenove-s3-40mhz.json', say: 'That’s the Freenove ESP32-S3 2.8". Selected below.' },
       { re: /T-?DECK/,              v: './manifest-tdeck-plus.json',  say: 'That’s the LilyGo T-Deck Plus. Selected below.' }
