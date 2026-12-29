@@ -1,2 +1,2 @@
-V151-TRIAL-50
-Freenove 3.5 after the upstream merge: SD card mounts without its worker task, SPECTRUM picture no longer scrambled; the fork pill grid back on the home screen
+V151-TRIAL-51
+12 KB of internal RAM back on the Freenoves (LoRa lists in PSRAM, taken when wanted) for the 3.5 SD, SPECTRUM and Bluetooth scan; no slide or glitch between screens
