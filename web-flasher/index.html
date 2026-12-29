@@ -927,6 +927,9 @@
         <a class="identify-btn identify-link" id="moviePackHd" href="#" target="_blank" rel="noopener">[ MOVIE PACK HD ]</a>
       </div>
       <p class="tool-desc" id="moviePackDesc">Films and games for NEWSROOM's movie night, the size this board plays. Unzip onto a microSD card with a card reader. Needs v1.25.0 or newer (or a TRIAL-36+ test build).</p>
+      <button id="movieCopyBtn" class="identify-btn">[ COPY MOVIE PACK TO CARD ]</button>
+      <p class="tool-desc">No card reader? Download the pack above, then pick the .zip here: it goes onto the board's card over this cable, card in. Big films take a while (the cable is slower than a card reader); files already on the card are skipped. The board's movie night is off while it copies.</p>
+      <div class="identify-result" id="movieCopyResult"></div>
     </div>
     <script>
     // The pack lives on a release, not on this site (too big for Pages, and release files cannot be fetched from a page).
@@ -2422,6 +2425,216 @@ var SQW_LAB = {};
       try { if (reader) { await reader.cancel(); reader.releaseLock(); } } catch (e3) {}
       try { if (port) await port.close(); } catch (e4) {}
       packBtn.disabled = false;
+    }
+  }
+
+  // Fork: COPY MOVIE PACK TO CARD. The pack is a zip the person downloaded
+  // (release files can't be fetched from a page); it is read here a file at
+  // a time, unzipped in the browser, and each film goes over the cable with
+  // the board's THEATER PUT, as tools/theater/put_reel.py does: FAST, the
+  // blocks the board allows sent ahead, acked "[pk]" or "[pa N]". The zip's
+  // own CRC-32 of each file is the one the board checks.
+  async function zipEntries(file) {
+    var tailLen = Math.min(file.size, 65557 + 20 + 56);
+    var tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+    var eocd = -1;
+    for (var i = tail.byteLength - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error('that file is not a zip');
+    var count = tail.getUint16(eocd + 10, true), cdSize = tail.getUint32(eocd + 12, true), cdOff = tail.getUint32(eocd + 16, true);
+    if (cdOff === 0xFFFFFFFF || count === 0xFFFF) {   // zip64
+      var loc = eocd - 20;
+      if (loc < 0 || tail.getUint32(loc, true) !== 0x07064b50) throw new Error('that zip is too big to read here');
+      var z64 = Number(tail.getBigUint64(loc + 8, true));
+      var rec = new DataView(await file.slice(z64, z64 + 56).arrayBuffer());
+      count = Number(rec.getBigUint64(32, true)); cdSize = Number(rec.getBigUint64(40, true)); cdOff = Number(rec.getBigUint64(48, true));
+    }
+    var cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+    var out = [], p = 0, dec = new TextDecoder();
+    for (var n = 0; n < count && p + 46 <= cd.byteLength; n++) {
+      if (cd.getUint32(p, true) !== 0x02014b50) break;
+      var method = cd.getUint16(p + 10, true), crc = cd.getUint32(p + 16, true);
+      var csize = cd.getUint32(p + 20, true), usize = cd.getUint32(p + 24, true);
+      var nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+      var lho = cd.getUint32(p + 42, true);
+      var name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
+      for (var x = p + 46 + nl; x + 4 <= p + 46 + nl + xl; ) {   // zip64 sizes and offset
+        var id = cd.getUint16(x, true), len = cd.getUint16(x + 2, true), q = x + 4;
+        if (id === 1) {
+          if (usize === 0xFFFFFFFF) { usize = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (csize === 0xFFFFFFFF) { csize = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (lho === 0xFFFFFFFF) { lho = Number(cd.getBigUint64(q, true)); q += 8; }
+        }
+        x += 4 + len;
+      }
+      out.push({ name: name, method: method, crc: crc >>> 0, csize: csize, usize: usize, lho: lho });
+      p += 46 + nl + xl + cl;
+    }
+    return out;
+  }
+  async function zipRead(file, e) {
+    var lh = new DataView(await file.slice(e.lho, e.lho + 30).arrayBuffer());
+    if (lh.getUint32(0, true) !== 0x04034b50) throw new Error(e.name + ': the zip is damaged');
+    var start = e.lho + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+    var blob = file.slice(start, start + e.csize);
+    if (e.method === 0) return new Uint8Array(await blob.arrayBuffer());
+    if (e.method !== 8) throw new Error(e.name + ': packed a way this page can\'t unpack');
+    return new Uint8Array(await new Response(blob.stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  }
+  function pickZip() {
+    return new Promise(function (res, rej) {
+      var inp = document.createElement('input');
+      inp.type = 'file'; inp.accept = '.zip,application/zip';
+      inp.addEventListener('change', function () { inp.files && inp.files[0] ? res(inp.files[0]) : rej(new Error('no file picked')); });
+      inp.addEventListener('cancel', function () { rej(new Error('no file picked')); });
+      inp.click();
+    });
+  }
+  var movieCopyBtn = document.getElementById('movieCopyBtn');
+  var movieCopyResult = document.getElementById('movieCopyResult');
+  async function copyMoviePack() {
+    movieCopyBtn.disabled = true;
+    movieCopyResult.className = 'identify-result';
+    var port = null, reader = null, writer = null;
+    try {
+      movieCopyResult.textContent = 'Pick the movie pack .zip you downloaded...';
+      var zip = await pickZip();
+      var films = [], left = [];
+      (await zipEntries(zip)).forEach(function (e) {
+        if (/\/$/.test(e.name)) return;
+        var m = /(?:^|\/)theater\/((?:bumpers\/)?)([^\/]+)$/i.exec(e.name);
+        if (!m) return;
+        var base = m[2].toLowerCase();
+        if (!/^[a-z0-9_-]+\.(sqr|txt|cap|sqg|sqa)$/.test(base)) { left.push(m[2]); return; }
+        e.put = (m[1] ? 'bumpers/' : '') + base; e.show = base;
+        films.push(e);
+      });
+      if (!films.length) throw new Error('that zip has no theater folder of films in it. Pick a MOVIE PACK zip');
+
+      movieCopyResult.textContent = 'Pick the board’s port...';
+      port = await navigator.serial.requestPort();
+      var native = isNativeUsb(port);
+      await port.open({ baudRate: native ? 115200 : 2000000, bufferSize: 65536 });
+      try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+      reader = port.readable.getReader();
+      writer = port.writable.getWriter();
+      var dec = new TextDecoder(), enc = new TextEncoder(), seen = '', pending = null, TIMEOUT = {};
+      async function waitFor(marks, ms) {
+        var t0 = Date.now();
+        for (;;) {
+          for (var i = 0; i < marks.length; i++) {
+            var at = seen.indexOf(marks[i]);
+            if (at >= 0) { var before = seen.slice(0, at); seen = seen.slice(at + marks[i].length); return { mark: marks[i], before: before }; }
+          }
+          var left = ms - (Date.now() - t0);
+          if (left <= 0) return { mark: null, before: seen };
+          if (!pending) pending = reader.read();
+          var c = await Promise.race([pending, new Promise(function (r) { setTimeout(function () { r(TIMEOUT); }, Math.min(left, 250)); })]);
+          if (c === TIMEOUT) continue;
+          pending = null;
+          if (c.done) throw new Error('the board went away');
+          seen += dec.decode(c.value, { stream: true });
+          if (seen.length > 200000) seen = seen.slice(-4000);
+        }
+      }
+      async function send(text) { await writer.write(enc.encode(text)); }
+      async function restOfLine() { return (await waitFor(['\n'], 1000)).before.replace(/^[:\s]+/, '').trim(); }
+
+      var ls = null, t0 = Date.now();
+      while (!ls && Date.now() - t0 < 60000) {
+        movieCopyResult.textContent = 'Waiting for the board to answer... (' + Math.ceil((60000 - (Date.now() - t0)) / 1000) + ' s)';
+        await send('\nTHEATER LS\n');
+        var got = await waitFor(['[theater] ls end'], 2000);
+        if (got.mark) ls = got.before;
+        else if (seen.indexOf('[security] locked') >= 0) throw new Error('the board is locked. Unlock it on the screen, then try again');
+      }
+      if (!ls) throw new Error('the board never answered. Is it on, and running SquachWatch v1.25.0 or newer?');
+      await new Promise(function (r) { setTimeout(r, 800); });
+      seen = '';
+      var have = {};
+      ls.split(/\r?\n/).forEach(function (l) { var m = /\[theater\] has (\S+) (-?\d+)/.exec(l); if (m) have[m[1].toLowerCase()] = +m[2]; });
+
+      var done = [], skipped = [], total = 0, sent0 = Date.now();
+      films.forEach(function (f) { if (f.put.indexOf('bumpers/') !== 0 && have[f.show] === f.usize) f.skip = true; else total += f.usize; });
+      var moved = 0;
+      for (var k = 0; k < films.length; k++) {
+        var f = films[k];
+        if (f.skip) { skipped.push(f.show); continue; }
+        movieCopyResult.textContent = f.show + ': unpacking...';
+        var data = await zipRead(zip, f);
+        if (data.length !== f.usize) throw new Error(f.show + ' did not unpack whole');
+        var crcHex = ('00000000' + f.crc.toString(16)).slice(-8);
+        var why = null;
+        for (var attempt = 0; attempt < 3; attempt++) {
+          why = null;
+          seen = '';
+          await send('THEATER PUT ' + f.put + ' ' + data.length + ' ' + crcHex + ' FAST\n');
+          var ready = await waitFor(['[theater] put ready', '[theater] put failed'], 10000);
+          if (ready.mark !== '[theater] put ready') { why = ready.mark ? await restOfLine() : 'no answer'; if (/no films here|bad name|cannot write/.test(why)) break; await new Promise(function (r) { setTimeout(r, 6000); }); continue; }
+          var ahead = Math.max(1, parseInt(await restOfLine(), 10) || 2);
+          await new Promise(function (r) { setTimeout(r, 200); });
+          var blocks = Math.ceil(data.length / 256), sentB = 0, acked = 0, tShown = 0;
+          while (acked < blocks) {
+            if (sentB < blocks && sentB - acked < ahead) {
+              var n = Math.min(ahead - (sentB - acked), blocks - sentB);
+              if (n >= 16 || sentB + n === blocks || sentB === acked) {
+                await writer.write(data.subarray(sentB * 256, Math.min((sentB + n) * 256, data.length)));
+                sentB += n;
+              }
+            }
+            var a = await waitFor(['[pk]\n', '[pa ', '[theater] put failed'], 8000);
+            if (a.mark === '[theater] put failed') { why = await restOfLine(); break; }
+            if (!a.mark) { why = 'it stopped answering at ' + Math.round(acked * 100 / blocks) + '%'; break; }
+            if (a.mark === '[pk]\n') {
+              acked++;
+              while (seen.indexOf('[pk]\n') === 0) { seen = seen.slice(5); acked++; }
+            } else {
+              var tot = parseInt((await waitFor([']'], 1000)).before, 10);
+              if (!isNaN(tot)) acked = Math.max(acked, tot);
+            }
+            if (Date.now() - tShown > 1000) {
+              tShown = Date.now();
+              var all = moved + Math.min(acked * 256, data.length), rate = all / Math.max((Date.now() - sent0) / 1000, 0.001);
+              movieCopyResult.textContent = f.show + ': ' + Math.round(acked * 100 / blocks) + '%  (' + (k + 1) + ' of ' + films.length + ', ' +
+                Math.round(rate / 1024) + ' KB/s, about ' + Math.max(1, Math.round((total - all) / rate / 60)) + ' min left in all)';
+            }
+          }
+          if (!why) {
+            var fin = await waitFor(['[theater] put done', '[theater] put failed'], 30000);
+            if (fin.mark !== '[theater] put done') why = fin.mark ? await restOfLine() : 'no answer at the end';
+          }
+          if (!why) break;
+          await new Promise(function (r) { setTimeout(r, 6000); });   // past the board's own 4-second give-up
+        }
+        if (why) throw new Error(f.show + ': the board said ' + why);
+        moved += data.length;
+        done.push(f.show);
+      }
+      seen = '';
+      await send('THEATER END\n');
+      await waitFor(['[theater] end'], 5000);
+      movieCopyResult.textContent = (done.length ? 'COPIED: ' + done.length + ' file' + (done.length === 1 ? '' : 's') + '.' : 'Nothing new.') +
+        (skipped.length ? ' Already on the card: ' + skipped.length + '.' : '') +
+        (left.length ? ' Left out (the board can\'t take them over the cable): ' + left.join(', ') + '.' : '') +
+        (done.length ? ' MOVIES and GAMES on the NEWSROOM remote list them.' : '');
+      if (done.length) say('Movie night is ON. I\'ll get the popcorn.', 7600);
+    } catch (err) {
+      movieCopyResult.className = 'identify-result err';
+      var msg = err && err.message ? err.message : 'unknown error';
+      if (err && err.name === 'NotFoundError') msg = 'no port picked';
+      movieCopyResult.textContent = 'Couldn’t copy it: ' + msg;
+    } finally {
+      try { if (writer) writer.releaseLock(); } catch (e2) {}
+      try { if (reader) { await reader.cancel(); reader.releaseLock(); } } catch (e3) {}
+      try { if (port) await port.close(); } catch (e4) {}
+      movieCopyBtn.disabled = false;
+    }
+  }
+  if (movieCopyBtn) {
+    if (!('serial' in navigator) || typeof DecompressionStream === 'undefined') {
+      movieCopyBtn.disabled = true;
+      movieCopyBtn.textContent = '[ COPY MOVIE PACK TO CARD ] (needs desktop Chrome or Edge)';
+    } else {
+      movieCopyBtn.addEventListener('click', copyMoviePack);
     }
   }
 
