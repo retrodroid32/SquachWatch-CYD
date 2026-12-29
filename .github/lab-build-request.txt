@@ -1,2 +1,2 @@
-V151-TRIAL-51
-12 KB of internal RAM back on the Freenoves (LoRa lists in PSRAM, taken when wanted) for the 3.5 SD, SPECTRUM and Bluetooth scan; no slide or glitch between screens
+V151-TRIAL-52
+A home pill opens the LOG on its kind; the Freenove SD card mounts with less internal RAM free and shows the numbers when it waits
