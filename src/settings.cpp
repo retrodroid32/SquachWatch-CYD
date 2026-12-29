@@ -1,5 +1,6 @@
 // SquachWatch-CYD — persisted user settings implementation
 #include "settings.h"
+#include "dry_prefs.h"
 #include <sound.h>      // <>: the Cardputer Zero has its own, first on its path
 #include "sound_kit.h"
 #include "alert_skin.h"   // which alert card skins this board carries
@@ -17,8 +18,10 @@
 
 namespace Settings {
 
-static Preferences s_prefs;
+static DryPrefs s_prefs;
 static uint8_t     s_palette    = 0;
+static bool        s_bigBtn     = false;
+static uint8_t     s_btnLook = 0;
 static Background  s_background = Background::DIGITAL;
 static uint16_t    s_mascotPace   = 120;   // PACE: ms between the mascot's steps
 static uint8_t     s_mascotTempo  = 70;    // TEMPO: percent on his durations
@@ -57,7 +60,7 @@ static const bool DEFAULT_ROTATION_LOCK = false;
 static bool        s_rotationLocked = DEFAULT_ROTATION_LOCK;
 static bool        s_aura = true;
 static bool        s_star = false;
-static bool        s_detXp = true;
+static bool        s_detXp = true, s_pillWords = false;   // TOP BOXES
 static bool        s_lavaLamp = true;
 static bool        s_seasonal = true;     // SEASONAL: AUTO (the December look) or OFF
 static uint16_t    s_seasonAsk = 0;       // the year the HOLIDAY MODE card last asked
@@ -100,7 +103,7 @@ static uint8_t s_autoQuiet = 0;
 static bool        s_backgroundLocked = false;
 static uint8_t     s_deskBg     = 255;     // 255: not picked yet, follow s_background
 static bool        s_deskActive = false;
-static uint8_t     s_clockFont     = 0;   // 0 segments, 1 Bangers
+static uint8_t     s_clockFont     = 0;   // 0 segments, 1 Bangers, 2 flip, 3 tubes
 static uint8_t     s_clockSize     = 1;   // 0 small, 1 medium, 2 large, 3 XL
 static bool        s_deskAlertFull = false;   // a desk detection opens the full ALERT by itself
 static bool        s_deskAlertBig  = false;   // the desk alert: a near full-screen box, not the small card
@@ -317,10 +320,13 @@ static bool    s_updateCheck  = true;
 static bool    s_showWifiIcon = true;
 static bool    s_showSdIcon   = true;
 static uint8_t s_keyLight     = 0;    // KEYBOARD LIGHT: OFF, the keyboard chip's own start-up state
+static bool    s_sdSave       = true;
 static bool    s_newsFeed     = false;   // NEWS FEED: real headlines at boot, off from new
 static uint8_t s_timeZone     = 10;   // UTC in Clock's table
 static bool    s_tzChosen     = false;
 static const char* const LIGHT_IDLE_NAMES[]  = { "OFF", "BREATHE", "SOLID" };
+static const char* const TEXT_SPEED_NAMES[] = { "NORMAL", "SLOW", "SLOWER" };
+static uint8_t s_textSpeed = 0;
 static const char* const BANTER_NAMES[]      = { "IMPORTANT", "LESS", "NORMAL", "MORE" };
 static const float       BANTER_SCALE[]      = { 2.5f, 2.5f, 1.0f, 0.5f };
 static uint8_t s_banter = 2;   // NORMAL: what every board did before the row existed
@@ -749,6 +755,9 @@ void load() {
     s_prefs.begin("settings", false);
     s_fold       = (uint16_t)s_prefs.getShort("fold", 0);
     s_hunt       = s_prefs.getUInt("hunt", 0);
+    s_bigBtn     = s_prefs.getBool("bigbtn", false);
+    s_btnLook    = s_prefs.getUChar("btnlook", 0);
+    if (s_btnLook >= Theme::LOOK_COUNT) s_btnLook = 0;
     s_palette    = (uint8_t)s_prefs.getUChar("pal", 0);
     if (s_palette >= Theme::PALETTE_COUNT) s_palette = 0;
     // SYNTHWAVE is the default a fresh device comes up on -- it is the
@@ -804,6 +813,7 @@ void load() {
     s_star           = s_prefs.getBool("star3d", false);
 #endif
     s_detXp          = s_prefs.getBool("detxp", true);
+    s_pillWords      = s_prefs.getBool("detwords", false);
     s_lavaLamp       = s_prefs.getBool("lavalamp", true);
     s_seasonal       = s_prefs.getBool("seasonal", true);
     s_seasonAsk      = (uint16_t)s_prefs.getUInt("seasonAsk", 0);
@@ -833,7 +843,7 @@ void load() {
     }
     s_clockBackdrop = s_prefs.getUChar("clkbg", 0);
     s_clock24Hour   = s_prefs.getBool("clk24", false);
-    if (s_clockFont > 1)     s_clockFont = 0;
+    if (s_clockFont > 3)     s_clockFont = 0;
     if (s_clockSize > 3)     s_clockSize = 1;
     if (s_clockBackdrop >= CLOCK_BG_N) s_clockBackdrop = 0;
     if (s_deskBg != 255 && s_deskBg >= BACKGROUND_COUNT) s_deskBg = 255;
@@ -977,6 +987,8 @@ void load() {
     s_lightMsgs    = s_prefs.getBool("ltMsg", true);
     s_lightIdle    = s_prefs.getUChar("ltIdle", 1);
     s_banter       = s_prefs.getUChar("banter", 2);
+    s_textSpeed    = s_prefs.getUChar("txtspd", 0);
+    if (s_textSpeed > 2) s_textSpeed = 0;
     if (s_banter > 3) s_banter = 2;
     s_lightColor   = s_prefs.getUChar("ltColor", 0);
     // Seven steps since v1.25: two dimmer ones went in under the old five,
@@ -995,6 +1007,7 @@ void load() {
     s_showSdIcon   = s_prefs.getBool("sdIco", true);
     s_keyLight     = s_prefs.getUChar("kbdLight", 0);
     if (s_keyLight > 2) s_keyLight = 0;
+    s_sdSave       = s_prefs.getBool("sdsave", true);
     s_newsFeed     = s_prefs.getBool("news", false);
     s_timeZone     = s_prefs.getUChar("tz", 10);
     s_tzChosen     = s_prefs.getBool("tzSet", false);
@@ -1055,6 +1068,11 @@ void setFoldMask(uint16_t m) {
 bool    defaultRotationLock() { return DEFAULT_ROTATION_LOCK; }
 uint8_t defaultAlertSkin()    { return DEFAULT_ALERT_SKIN; }
 
+bool bigButtons()       { return s_bigBtn; }
+void toggleBigButtons() { s_bigBtn = !s_bigBtn; s_prefs.putBool("bigbtn", s_bigBtn); }
+uint8_t buttonLook()    { return s_btnLook; }
+void cycleButtonLook()  { s_btnLook = (s_btnLook + 1) % Theme::LOOK_COUNT; s_prefs.putUChar("btnlook", s_btnLook); }
+void rehearse(bool on)  { DryPrefs::dry() = on; }
 void cyclePalette() {
     s_palette = (uint8_t)((s_palette + 1) % Theme::PALETTE_COUNT);
     s_prefs.putUChar("pal", s_palette);
@@ -1062,10 +1080,15 @@ void cyclePalette() {
 }
 
 // ALLEY CAT mode (src/alley/alley_mode.cpp): while she is the pet, her alley
-// is the background, on every screen, and the edge taps leave it alone.
+// is the background, on every screen. Picking any other background puts her
+// away: it used to do nothing, which left PET as the only way out.
 static bool (*s_alleyMode)() = nullptr;
-void setAlleyModeProvider(bool (*fn)()) { s_alleyMode = fn; }
-bool alleyMode() { return s_alleyMode && s_alleyMode(); }
+static void (*s_alleyLeave)() = nullptr;
+static bool s_alleyAside = false;
+void setAlleyModeProvider(bool (*fn)(), void (*leave)()) { s_alleyMode = fn; s_alleyLeave = leave; }
+bool alleyMode() { return !s_alleyAside && s_alleyMode && s_alleyMode(); }
+void leaveAlley() { if (alleyMode() && s_alleyLeave) s_alleyLeave(); }
+void alleyAside(bool on) { s_alleyAside = on; }
 
 Background background() {
     if (s_deskActive && s_deskBg != 255 && backgroundSelectable((Background)s_deskBg)) return (Background)s_deskBg;
@@ -1092,8 +1115,8 @@ static void stepDeskBackground(int dir) {
     s_prefs.putUChar("deskBg", s_deskBg);
 }
 uint8_t     clockFont()         { return s_clockFont; }
-const char* clockFontName()     { return s_clockFont ? "BANGERS" : "DIGITAL"; }
-void        cycleClockFont()    { s_clockFont = (uint8_t)((s_clockFont + 1) % 2); s_prefs.putUChar("clkfont", s_clockFont); }
+const char* clockFontName()     { static const char* const N[4] = { "DIGITAL", "BANGERS", "FLIP CLOCK", "GLOW TUBES" }; return N[s_clockFont]; }
+void        cycleClockFont()    { s_clockFont = (uint8_t)((s_clockFont + 1) % 4); s_prefs.putUChar("clkfont", s_clockFont); }
 uint8_t     clockSize()         { return s_clockSize; }
 const char* clockSizeName()     { static const char* const N[4] = { "SMALL", "MEDIUM", "LARGE", "X-LARGE" }; return N[s_clockSize]; }
 void        cycleClockSize()    { s_clockSize = (uint8_t)((s_clockSize + 1) % 4); s_prefs.putUChar("clksize", s_clockSize); }
@@ -1167,7 +1190,7 @@ static const uint32_t BG_SAVE_AFTER_MS = 1500;
 static uint32_t s_bgDirtyAt = 0;   // 0 = saved
 
 void cycleBackground() {
-    if (alleyMode()) return;
+    if (alleyMode()) { leaveAlley(); return; }   // back to the one that was there before her
     for (uint8_t i = 0; i < BACKGROUND_COUNT; i++) {
         s_background = (Background)(((uint8_t)s_background + 1) % BACKGROUND_COUNT);
         if (backgroundSelectable(s_background)) break;
@@ -1176,7 +1199,7 @@ void cycleBackground() {
 }
 
 void cyclePrevBackground() {
-    if (alleyMode()) return;
+    if (alleyMode()) { leaveAlley(); return; }   // back to the one that was there before her
     for (uint8_t i = 0; i < BACKGROUND_COUNT; i++) {
         s_background = (Background)(((uint8_t)s_background + BACKGROUND_COUNT - 1) % BACKGROUND_COUNT);
         if (backgroundSelectable(s_background)) break;
@@ -1262,6 +1285,7 @@ bool starLook() { return s_star; }
 void toggleStarLook() { s_star = !s_star; s_prefs.putBool("star3d", s_star); }
 
 bool detXp() { return s_detXp; }
+bool pillWords() { return s_pillWords; }
 
 uint8_t fontStep(FontKind k) { return (uint8_t)k < (uint8_t)FontKind::COUNT ? s_fontStep[(int)k] : 1; }
 uint8_t fontFace(FontKind k) { return (uint8_t)k < (uint8_t)FontKind::COUNT ? s_fontFace[(int)k] : 0; }
@@ -1276,9 +1300,10 @@ void setFontStep(FontKind k, uint8_t step) {
     s_prefs.putUChar(FONT_KEYS[(int)k], step);
 }
 
-void toggleDetXp() {
-    s_detXp = !s_detXp;
-    s_prefs.putBool("detxp", s_detXp);
+void cycleDetStyle() {
+    const bool was = s_pillWords;
+    s_pillWords = s_detXp && !was; s_detXp = s_pillWords || !s_detXp;
+    s_prefs.putBool("detxp", s_detXp); s_prefs.putBool("detwords", s_pillWords);
 }
 
 uint8_t alertSkin() { return s_alertSkin; }
@@ -1374,6 +1399,10 @@ void toggleLightAlerts()   { s_lightAlerts = !s_lightAlerts; s_prefs.putBool("lt
 void toggleLightMessages() { s_lightMsgs = !s_lightMsgs;     s_prefs.putBool("ltMsg", s_lightMsgs); }
 void cycleLightIdle()      { s_lightIdle = (uint8_t)((s_lightIdle + 1) % 3);            s_prefs.putUChar("ltIdle", s_lightIdle); }
 uint8_t     banter()       { return s_banter; }
+uint8_t     textSpeed()     { return s_textSpeed; }
+const char* textSpeedName() { return TEXT_SPEED_NAMES[s_textSpeed]; }
+void        cycleTextSpeed(){ s_textSpeed = (uint8_t)((s_textSpeed + 1) % 3); s_prefs.putUChar("txtspd", s_textSpeed); }
+uint32_t    readingMs(uint32_t ms) { return ms + ms * s_textSpeed / 2; }
 const char* banterName()   { return BANTER_NAMES[s_banter > 3 ? 2 : s_banter]; }
 float       banterScale()  { return BANTER_SCALE[s_banter > 3 ? 2 : s_banter]; }
 // Quiet to loud: IMPORTANT, LESS, NORMAL, MORE, round again.
@@ -1418,6 +1447,8 @@ bool showSdIcon()           { return s_showSdIcon; }
 void toggleSdIcon()         { s_showSdIcon = !s_showSdIcon; s_prefs.putBool("sdIco", s_showSdIcon); }
 uint8_t keyLight()          { return s_keyLight; }
 void cycleKeyLight()        { s_keyLight = (uint8_t)((s_keyLight + 1) % 3); s_prefs.putUChar("kbdLight", s_keyLight); }
+bool sdSave()               { return s_sdSave; }
+void toggleSdSave()         { s_sdSave = !s_sdSave; s_prefs.putBool("sdsave", s_sdSave); }
 #if defined(SQW_BENCH_NEWS)
 bool newsFeed()             { return true; }   // bench: the feed test, whatever the setting says
 #else
@@ -1780,9 +1811,9 @@ void restoreDefaults() {
     // Forget the saved values and read them again: load() already knows what
     // each one starts as on this board, so there is no second list to drift.
     static const char* const KEYS[] = {
-        "pal", "bg", "bglock", "bri", "rotlock", "aura", "detxp", "lavalamp", "seasonal", "askin", "amotion", "asunset", "sqsize", "banter",
+        "pal", "bigbtn", "btnlook", "bg", "bglock", "bri", "rotlock", "aura", "detxp", "detwords", "lavalamp", "seasonal", "askin", "amotion", "asunset", "sqsize", "banter", "txtspd",
         "deskBg", "clkfont", "clksize", "clkbg", "clk24", "dskabig", "dskafull", "crwdesk", "dskcrwd", "dskvisit",
-        "autoquiet", "conf", "boring", "serlook", "serlog", "privacy", "extscr", "qTrack", "wifi5", "updChk", "news",
+        "autoquiet", "conf", "boring", "serlook", "serlog", "privacy", "extscr", "qTrack", "wifi5", "updChk", "news", "sdsave",
         "typemask", "typecount", "recorders",
         "pwrOn", "pwrScrnT", "pwrDim", "pwrFps", "pwrIdleT", "pwrCpu", "pwrWake", "pwrRadio", "bleWin", "idleCpu",
         "buzzMode", "buzz", "buzzer", "sndMode", "sndLvl", "sndShow", "sndBump", "sndOften", "sndPick", "huntTick",

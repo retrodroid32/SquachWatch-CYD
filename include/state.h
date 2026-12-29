@@ -285,8 +285,9 @@ inline void detectionRevisit(Detection& d, uint32_t now) {
 
 // Detection::told. ALONG: this tag's "it came along with you" card has been
 // asked for. SURER: a weak match has just become a strong one, and its next
-// card says so.
-enum : uint8_t { TOLD_ALONG = 1, TOLD_SURER = 2 };
+// card says so. CARD: it has had a card. CARD_ALONG: one that said it came
+// along with you.
+enum : uint8_t { TOLD_ALONG = 1, TOLD_SURER = 2, TOLD_CARD = 4, TOLD_CARD_ALONG = 8 };
 enum : uint8_t { OWNER_UNKNOWN = 0, OWNER_WITH = 1, OWNER_AWAY = 2 };
 
 // A detection's vendor, safe to print. A record is zeroed before it is
@@ -380,7 +381,9 @@ enum class AppState : uint8_t {
     FORK_EXTRAS      = 55, // Settings > FORK EXTRAS (TRIAL-43). See ui_fork_pages.h.
     RECAP            = 56, // DAILY RECAP: the last 24 hours by kind
     SQUAD_MAP        = 57, // the squad's pins around this board
-    SNAKE            = 58  // the ARCADE's own game
+    SNAKE            = 58, // the ARCADE's own game
+    SAVE_ASK         = 59, // after boot, on an empty board: a save was found on the SD card (upstream's 50). See sd_save.h
+    SAY_HI           = 60  // a short message for a Pwnagotchi's own screen (upstream's 51). See say_hi.h
 };
 
 enum class ButtonId : uint8_t {

@@ -1,2 +1,2 @@
-V151-TRIAL-48
-SPECTRUM on the Freenove 3.5: the radio starts before the picture, which takes the memory left
+V151-TRIAL-49
+Upstream Dec 20-28 merged: Settings as buttons, new LOG, SCAN and alert cards, Human Sensing engine, CARD BACKUP, rebuilt backgrounds and NEWSROOM, with the fork features on top

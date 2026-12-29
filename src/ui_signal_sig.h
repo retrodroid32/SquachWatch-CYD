@@ -10,6 +10,7 @@
 #pragma once
 
 // A line for the speaker, the first half of the scene or the second.
+void sigSay(TFT_eSPI& t, uint8_t ai, const char* s, const Spk& k, int avoid);
 inline const char* half(float k, const char* a, const char* b) { return k < 0.5f ? a : b; }
 // The scene's caption strip along the bottom.
 inline void sigFoot(TFT_eSPI& t, const char* s, uint16_t c = C_YEL) {
@@ -44,7 +45,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         sigBars(t, SX(250), SY(150), 4 - (int)(k * 4.99f), C_GRN);
         plainC(t, F_NEWS, SX(250), SY(156), "5G", SX(80), 12, C_GRN);
         if (k > 0.5f) { starburst(t, SX(250), SY(186), SY(18), 10, C_RED, (float)now / 600.0f); plainC(t, F_BLOCK, SX(250), SY(181), "BLOCKED", SX(60), 8, C_WHITE); }
-        bubble(t, half(k, "CAN YOU READ|MY MIND NOW?", "HACK THE PLANET.|NOT MY HEAD."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "CAN YOU READ|MY MIND NOW?", "HACK THE PLANET.|NOT MY HEAD."), { cx, feet, big }, 0);
         sigFoot(t, "FIELD TEST: 0 BARS. 0 THOUGHTS.");
         return true; }
     case 1: {   // YZZERD: the demonstration. Nothing happens.
@@ -54,7 +55,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         if (k > 0.15f) bigC(t, F_SCRIPT, SX(230), SY(126), "Xyzzy!", SX(160), 30, C_PURPLE, C_INK, C_BLACK, 2);
         if (k > 0.35f) plainC(t, F_ARCADE, SX(230), SY(176), "NOTHING HAPPENS.", SX(170), 8, C_WHITE);
         if (k > 0.75f) glint(t, SX(300), SY(140), 3 + (int)((now / 90) % 3), C_YEL);
-        bubble(t, half(k, "WATCH CLOSELY.", "THE ADVANCED|COURSE HAS A|HOLLOW VOICE."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "WATCH CLOSELY.", "THE ADVANCED|COURSE HAS A|HOLLOW VOICE."), { cx, feet, big }, 0);
         sigFoot(t, "RESULTS MAY TAKE 300 POINTS.", C_PURPLE);
         return true; }
     case 2: {   // SHAMBLER: the floss. Something comes loose.
@@ -62,7 +63,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         const int tx = SX(210), ty = SY(40), tw = SX(110), th = SY(110);
         t.fillRect(tx - tw / 2 - SX(10), ty + th - SY(6), tw + SX(20), SY(22), rgb(230, 110, 140));   // the gum
         t.fillRoundRect(tx - tw / 2, ty, tw, th, SY(20), rgb(245, 245, 230));
-        bar(t, tx - tw / 2 + SX(10), ty + SY(10), SX(8), SY(30), C_WHITE);   // the shine
+        bar4(t, tx - tw / 2, ty, at4(10, 10, 8, 30), C_WHITE);   // the shine
         t.fillRoundRect(tx - tw / 2 + SX(6), ty + th - SY(20), tw / 2 - SX(10), SY(48), SY(10), rgb(245, 245, 230));
         t.fillRoundRect(tx + SX(4), ty + th - SY(20), tw / 2 - SX(10), SY(48), SY(10), rgb(245, 245, 230));
         t.drawRoundRect(tx - tw / 2, ty, tw, th, SY(20), C_INK);
@@ -72,7 +73,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         if (k > 0.55f) { const float f = prog((uint32_t)(k * 1000), 550, 1000); t.fillCircle(tx + (int)(f * SX(120)), ty + SY(25) - (int)(sinf(f * 3.1f) * SY(50)), SY(9), rgb(255, 140, 170)); }
         const int cx = SX(60), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, AD_SC * 0.7f, true, VP::LOOK_AROUND);
-        bubble(t, half(k, "SAY|BRAAAINS.", "NOW SAY AAAH.|GOOD."), { cx, feet, AD_SC * 0.7f }, 0);
+        sigSay(t, ai, half(k, "SAY|BRAAAINS.", "NOW SAY AAAH.|GOOD."), { cx, feet, AD_SC * 0.7f }, 0);
         sigFoot(t, "4 OUT OF 5 SHAMBLERS AGREE.", C_GRN);
         return true; }
     case 3: {   // MOONBASE: the tour, floating.
@@ -83,19 +84,19 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::CHEER);
         plainC(t, F_ARCADE, SX(260), SY(30), "G: 0.16", SX(110), 8, C_CYAN);
         plainC(t, F_ARCADE, SX(260), SY(46), "AIR: TBD", SX(110), 8, C_RED);
-        bubble(t, half(k, "THE VIEW?|INCREDIBLE.", "THE AIR? LET'S|CIRCLE BACK|ON THE AIR."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "THE VIEW?|INCREDIBLE.", "THE AIR? LET'S|CIRCLE BACK|ON THE AIR."), { cx, feet, big }, 0);
         sigFoot(t, "NO NETS. NO GRAVITY. NO REFUNDS.", C_CYAN);
         return true; }
     case 4: {   // TALL BRO: the ladder keeps going.
         drawBg(t, Settings::Background::SPECTRUM, eng, now, 0, H);
         const int lx = SX(220), top = (int)(SY(200) - k * SY(320));
         for (int s = 0; s < 2; s++) bar(t, lx - SX(26) + s * SX(46), top, SX(6), H - top, rgb(200, 150, 70));
-        for (int y = H - SY(16); y > top; y -= SY(22)) bar(t, lx - SX(26), y, SX(52), SY(5), rgb(170, 120, 50));
+        for (int y = H - SY(16); y > top; y -= SY(22)) bar4(t, lx, y, at4(-26, 0, 52, 5), rgb(170, 120, 50));
         const int cy = SY(200) - (int)(k * SY(260));
         squachy(t, wear(ad.outfit), lx, cy, now, AD_SC * 0.6f, true, VP::HANDS_UP);
         const int hx = SX(70), feet = H - SY(24);
         squachy(t, wear(O_PLAIN), hx, feet, now, AD_SC * 0.7f, true, VP::POINT);
-        bubble(t, half(k, "I'VE GOT|THE LADDER.", "HOW'S THE|WIFI UP THERE?"), { hx, feet, AD_SC * 0.7f }, 0);
+        sigSay(t, ai, half(k, "I'VE GOT|THE LADDER.", "HOW'S THE|WIFI UP THERE?"), { hx, feet, AD_SC * 0.7f }, 0);
         sigStamp(t, "NOT FINE.", C_RED, k, 0.8f);
         sigFoot(t, "THE TOP SHELF IS A LIFESTYLE.");
         return true; }
@@ -111,7 +112,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         }
         const int cx = SX(70);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::CHEER);
-        bubble(t, half(k, "FREEZE,|INTRUDER.", "YOU'LL BE SHINY|TIL DEFCON."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "FREEZE,|INTRUDER.", "YOU'LL BE SHINY|TIL DEFCON."), { cx, feet, big }, 0);
         sigFoot(t, "INTRUDER STATUS: SPARKLED.", C_PINK);
         return true; }
     case 6: {   // HOWLING: on key, eventually.
@@ -125,7 +126,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         const int nx = mx + (int)((0.1f + k * 0.4f + sinf(now / 80.0f) * 0.04f) * mw);
         bar(t, nx - 2, my - SY(5), 4, SY(18), C_RED);
         plainC(t, F_NEWS, mx + mw / 2, my - SY(20), k < 0.8f ? "FLAT" : "ON KEY", mw, 10, k < 0.8f ? C_RED : C_GRN);
-        bubble(t, half(k, "AWOO?", "AWOOOOO!|NAILED IT."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "AWOO?", "AWOOOOO!|NAILED IT."), { cx, feet, big }, 0);
         return true; }
     case 7: {   // MOTH HOOD: leave the light on. He comes.
         drawBg(t, Settings::Background::FIREFLIES, eng, now, 0, H);
@@ -139,7 +140,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         }
         const int cx = SX(80), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::LOOK_AROUND);
-        bubble(t, half(k, "LEAVE THE|LIGHT ON.", "HE ALWAYS|SHOWS UP."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "LEAVE THE|LIGHT ON.", "HE ALWAYS|SHOWS UP."), { cx, feet, big }, 0);
         return true; }
     case 8: {   // BLUE BLUR: the radar gun.
         drawBg(t, Settings::Background::SYNTHWAVE, eng, now, 0, H);
@@ -158,7 +159,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         const int cx = SX(80), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::SAD);
         if (k > 0.55f) { const int off = (int)(prog((uint32_t)(k * 1000), 550, 800) * SX(40)); for (int x = -SX(40) + off; x < W; x += SX(40)) for (int y = 0; y < H - SY(20); y += 2) t.drawFastHLine(x, y, SX(8), C_BLACK); }
-        bubble(t, half(k, "NOTES OF|CONCRETE.", "SMELLS LIKE|LAUNDRY DAY."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "NOTES OF|CONCRETE.", "SMELLS LIKE|LAUNDRY DAY."), { cx, feet, big }, 0);
         sigFoot(t, "WEAR IT ON PICTURE DAY.");
         return true; }
     case 10: {  // VOID: the blink.
@@ -172,17 +173,17 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         t.drawEllipse(ex, ey, rx, ry, C_INK);
         const int cx = SX(60), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, AD_SC * 0.7f, true, VP::NONE);
-        bubble(t, half(k, "DON'T|BLINK.", "...I BLINKED."), { cx, feet, AD_SC * 0.7f }, 0);
+        sigSay(t, ai, half(k, "DON'T|BLINK.", "...I BLINKED."), { cx, feet, AD_SC * 0.7f }, 0);
         return true; }
     case 11: {  // NO SPOON: the choice.
         if (k > 0.5f) drawBg(t, Settings::Background::DIGITAL, eng, now, 0, H); else ribs(t, 0, H, PAL_RED, now);
         const int px = SX(220), py = SY(120);
-        t.fillRoundRect(px - SX(70), py, SX(140), SY(16), 4, rgb(190, 190, 205));
-        t.fillEllipse(px - SX(30), py - SY(8), SX(16), SY(9), C_RED); t.fillEllipse(px + SX(30), py - SY(8), SX(16), SY(9), rgb(40, 110, 255));
+        soft4(t, px, py, at4(-70, 0, 140, 16), 4, rgb(190, 190, 205));
+        oval4(t, px, py, at4(-30, -8, 16, 9), C_RED); oval4(t, px, py, at4(30, -8, 16, 9), rgb(40, 110, 255));
         if (k > 0.5f) { t.drawEllipse(px - SX(30), py - SY(8), SX(20), SY(13), C_YEL); }
         const int cx = SX(70), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::POINT);
-        bubble(t, half(k, "RED OR BLUE?|NO PRESSURE.", "BOTH ARE GUMMY.|IT'S A SCAM.|A TASTY SCAM."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "RED OR BLUE?|NO PRESSURE.", "BOTH ARE GUMMY.|IT'S A SCAM.|A TASTY SCAM."), { cx, feet, big }, 0);
         sigFoot(t, "THE SPOON IS SOLD SEPARATELY.", C_GRN);
         return true; }
     case 12: {  // RED WINGS: the test flight. Three inches.
@@ -190,12 +191,12 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         const float hop = k < 0.6f ? sinf(fminf(1.0f, k / 0.6f) * 3.14159f) : 0;
         const int by = SY(180) - (int)(hop * SY(14));
         adProp(t, ai, SX(220), by, SY(80), now);
-        for (int s = -1; s <= 1; s += 2) t.fillTriangle(SX(220) + s * SX(22), by - SY(50), SX(220) + s * SX(46), by - SY(64) - (int)(sinf(now / 40.0f) * SY(6)), SX(220) + s * SX(30), by - SY(40), C_WHITE);
+        for (int s = -1; s <= 1; s += 2) fillTri(t, SX(220) + s * SX(22), by - SY(50), SX(220) + s * SX(46), by - SY(64) - (int)(sinf(now / 40.0f) * SY(6)), SX(220) + s * SX(30), by - SY(40), C_WHITE);
         if (k > 0.6f && k < 0.75f) { starburst(t, SX(220), SY(184), SY(24), 10, C_YEL, 0); plainC(t, F_BLOCK, SX(220), SY(178), "BONK", SX(50), 10, C_RED); }
         char alt[20]; snprintf(alt, sizeof alt, "ALT: %.1f IN", hop * 3.0f); plainC(t, F_ARCADE, SX(220), SY(24), alt, SX(160), 8, C_YEL);
         const int cx = SX(70), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::CHEER);
-        bubble(t, half(k, "TEST FLIGHT|NUMBER ONE.", "WE CALL THAT|A SUCCESS."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "TEST FLIGHT|NUMBER ONE.", "WE CALL THAT|A SUCCESS."), { cx, feet, big }, 0);
         return true; }
     case 13: {  // CHROMEWING: the burnout. No brakes, on purpose.
         drawBg(t, Settings::Background::SYNTHWAVE, eng, now, 0, H);
@@ -204,7 +205,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         for (int d = 0; d < 3; d++) t.drawFastHLine(SX(10), ry + SY(10) + d * 3, SX(200), C_BLACK);
         const int cx = SX(240), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::CHEER);
-        bubble(t, half(k, "THE ROAD|IS OPTIONAL.", "SO ARE THE|BRAKES."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "THE ROAD|IS OPTIONAL.", "SO ARE THE|BRAKES."), { cx, feet, big }, 0);
         sigStamp(t, "NO BRAKES.", C_ORANGE, k, 0.75f);
         return true; }
     case 14: {  // SCOUTER: over nine thousand, and then some.
@@ -216,7 +217,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         if (k > 0.75f) { starburst(t, SX(230), SY(55), SY(60) + (int)(sinf(now / 60.0f) * SY(6)), 14, C_YEL, (float)now / 300.0f); bigC(t, F_SHOUT, SX(230), SY(42), "KA-BOOM", SX(120), 20, C_RED, C_INK, C_BLACK, 2); }
         const int cx = SX(80), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, k > 0.7f ? VP::GRR : VP::NONE);
-        bubble(t, half(k, "READING|THE ROOM...", "IT'S OVER-"), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "READING|THE ROOM...", "IT'S OVER-"), { cx, feet, big }, 0);
         return true; }
     // ---- the local ads: the owner again, and the lot's own stunt ----
     case 15: {  // SHARK: the fin test.
@@ -224,44 +225,44 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         const int wy = SY(150);
         for (int x = 0; x < W; x += 4) t.drawFastVLine(x, wy + (int)(sinf(x * 0.05f + now / 200.0f) * 3), 2, C_WHITE);
         const int fx = W + SX(30) - (int)(k * (W + SX(80)));
-        t.fillTriangle(fx, wy, fx + SX(30), wy, fx + SX(22), wy - SY(34), rgb(90, 100, 120));
-        if (fabsf((float)(fx - SX(220))) < SX(50)) { starburst(t, SX(250), SY(70), SY(24), 10, C_GRN, 0); plainC(t, F_BLOCK, SX(250), SY(64), "COVERED", SX(70), 8, C_INK); }
+        fillTri(t, fx, wy, fx + SX(30), wy, fx + SX(22), wy - SY(34), rgb(90, 100, 120));
+        if (fabsf((float)(fx - SX(220))) < SX(50)) { starburst(t, SX(250), SY(70), SY(40), 10, C_GRN, 0); plainC(t, F_BLOCK, SX(250), SY(64), "COVERED", SX(52), 8, C_INK); }
         const int cx = SX(70), feet = H - SY(24);
         squachy(t, wear(owner), cx, feet, now, big, true, VP::POINT);
-        bubble(t, half(k, "SEE THAT FIN?", "COVERED.|THE OTHER FIN?|ALSO COVERED."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "SEE THAT FIN?", "COVERED.|THE OTHER FIN?|ALSO COVERED."), { cx, feet, big }, 0);
         return true; }
     case 16: {  // BRO BROS: the leak, and what is in it.
         drawBg(t, Settings::Background::SPECTRUM, eng, now, 0, H);
         const int px = SX(250), py = SY(150);
-        bar(t, px - SX(20), py, SX(40), H - py, rgb(30, 160, 60)); bar(t, px - SX(26), py, SX(52), SY(14), rgb(40, 190, 80));
+        bar(t, px - SX(20), py, SX(40), H - py, rgb(30, 160, 60)); bar4(t, px, py, at4(-26, 0, 52, 14), rgb(40, 190, 80));
         for (int i = 0; i < 16; i++) { const float a = (now / 15 + i * 37) % 100 / 100.0f; t.fillCircle(px - (int)(a * SX(90)), py - (int)(sinf(a * 3.1f) * SY(70)), 2 + TS, C_CYAN); }
-        if (k > 0.5f) { const float f = prog((uint32_t)(k * 1000), 500, 900); const int sx = px - (int)(f * SX(160)); t.fillCircle(sx, py - SY(30), SY(12), rgb(30, 160, 60)); t.drawCircle(sx, py - SY(30), SY(12), C_WHITE); }
+        if (k > 0.5f) { const float f = prog((uint32_t)(k * 1000), 500, 900); const int sx = px - (int)(f * SX(160)); dot3(t, sx, py, at4(0, -30, 12, 0), rgb(30, 160, 60)); t.drawCircle(sx, py - SY(30), SY(12), C_WHITE); }
         const int cx = SX(70), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::POINT);
-        bubble(t, half(k, "IT'S A LEAK.", "IT'S A|TURTLE LEAK.|WORST KIND."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "IT'S A LEAK.", "IT'S A|TURTLE LEAK.|WORST KIND."), { cx, feet, big }, 0);
         return true; }
     case 17: {  // CAPTAIN'S CRUISES: the clock on the tour.
         drawBg(t, Settings::Background::AQUARIUM, eng, now, 0, H);
         const int wy = SY(140), bx = SX(220), by = wy + (int)(sinf(now / 300.0f) * SY(5));
         t.fillRect(0, wy, W, H - wy, rgb(20, 60, 140));
-        t.fillTriangle(bx - SX(40), by, bx + SX(40), by, bx + SX(30), by + SY(16), C_WHITE);
-        t.fillRect(bx - 1, by - SY(40), 3, SY(40), rgb(120, 80, 40)); t.fillTriangle(bx + 2, by - SY(40), bx + 2, by - SY(6), bx + SX(30), by - SY(10), C_WHITE);
+        fillTri(t, bx - SX(40), by, bx + SX(40), by, bx + SX(30), by + SY(16), C_WHITE);
+        t.fillRect(bx - 1, by - SY(40), 3, SY(40), rgb(120, 80, 40)); fillTri(t, bx + 2, by - SY(40), bx + 2, by - SY(6), bx + SX(30), by - SY(10), C_WHITE);
         t.fillEllipse(SX(230), SY(24), SX(60), SY(18), rgb(70, 70, 90));
         if ((now / 400) % 5 == 0) t.drawLine(SX(230), SY(40), SX(220), SY(80), C_YEL);
         const char* clk = k < 0.33f ? "HOUR 3" : k < 0.66f ? "DAY 300" : "YEAR 3";
         bar(t, SX(140), SY(52), SX(80), SY(22), C_INK); plainC(t, F_ARCADE, SX(180), SY(58), clk, SX(76), 8, C_RED);
         const int cx = SX(60), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, AD_SC * 0.7f, true, VP::POINT);
-        bubble(t, half(k, "THREE HOURS.|TOPS.", "BRING A RADIO.|AND A LAWYER."), { cx, feet, AD_SC * 0.7f }, 0);
+        sigSay(t, ai, half(k, "THREE HOURS.|TOPS.", "BRING A RADIO.|AND A LAWYER."), { cx, feet, AD_SC * 0.7f }, 0);
         return true; }
     case 18: {  // TANOOKI: the delivery, set in stone.
         drawBg(t, Settings::Background::SNOWFALL, eng, now, 0, H);
         const int px = SX(230), py = SY(190);
-        bar(t, px - SX(50), py, SX(100), SY(8), rgb(120, 100, 80));
+        bar4(t, px, py, at4(-50, 0, 100, 8), rgb(120, 100, 80));
         adProp(t, ai, px, py, SY(70), now, nullptr, k > 0.5f ? rgb(130, 130, 135) : 0, k > 0.5f ? rgb(170, 170, 175) : 0);
         const int cx = SX(70), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, k > 0.5f ? VP::SAD : VP::CHEER);
-        bubble(t, half(k, "IT'S HERE!", "IT'S...|GRANITE."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "IT'S HERE!", "IT'S...|GRANITE."), { cx, feet, big }, 0);
         sigFoot(t, "DELIVERED. (AS A STATUE.)");
         return true; }
     case 19: {  // PARKA: forty percent off the temperature.
@@ -273,7 +274,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         char deg[12]; snprintf(deg, sizeof deg, "%d DEG", 40 - (int)(k * 80)); plainC(t, F_ARCADE, tx, SY(200), deg, SX(110), 8, C_CYAN);
         const int cx = SX(80), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::POINT);
-        bubble(t, half(k, "40% OFF|THE PRICE.", "AND THE|TEMPERATURE."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "40% OFF|THE PRICE.", "AND THE|TEMPERATURE."), { cx, feet, big }, 0);
         return true; }
     case 20: {  // FREELANCE POLICE: the evidence, eaten.
         drawBg(t, Settings::Background::SPECTRUM, eng, now, 0, H);
@@ -281,21 +282,21 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         t.fillRect(bx - bw / 2, by, bw, bh, rgb(230, 230, 210)); t.drawRect(bx - bw / 2, by, bw, bh, C_INK);
         bar(t, bx - bw / 2, by, bw, SY(18), C_RED); plainC(t, F_NEWS, bx, by + SY(3), "EVIDENCE", bw - 4, 11, C_WHITE);
         const int bites = (int)(k * 6);
-        for (int i = 0; i < bites; i++) t.fillCircle(bx + bw / 2 - SX(4), by + SY(30) + i * SY(12), SY(10), rgb(30, 30, 60));
+        for (int i = 0; i < bites; i++) dot3(t, bx + bw / 2, by + SY(30) + i * SY(12), at4(-4, 0, 10, 0), rgb(30, 30, 60));
         const int cx = SX(80), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, big, true, VP::LAUGH);
-        bubble(t, half(k, "WHERE'S THE|EVIDENCE?", "WE ATE IT.|CASE CLOSED."), { cx, feet, big }, 0);
+        sigSay(t, ai, half(k, "WHERE'S THE|EVIDENCE?", "WE ATE IT.|CASE CLOSED."), { cx, feet, big }, 0);
         return true; }
     case 21: {  // TENTACLE: the porch, then the world.
         drawBg(t, Settings::Background::AQUARIUM, eng, now, 0, H);
         bar(t, SX(140), SY(60), SX(50), SY(120), rgb(90, 60, 40)); t.fillCircle(SX(180), SY(124), SY(3), C_YEL);
         const int gx = SX(282), gy = SY(160);
-        t.fillCircle(gx, gy, SY(26), rgb(40, 110, 220)); t.fillCircle(gx - SX(8), gy - SY(6), SY(10), rgb(60, 180, 80));
+        t.fillCircle(gx, gy, SY(26), rgb(40, 110, 220)); dot3(t, gx, gy, at4(-8, -6, 10, 0), rgb(60, 180, 80));
         const int n = 3 + (int)(k * 12);
         for (int i = 0; i < n; i++) { const float f = i / 15.0f; t.fillCircle(SX(165) + (int)(f * (gx - SX(165))), SY(196) - (int)(sinf(f * 3.1f) * SY(40)) + (int)(sinf(now / 200.0f + i) * 2), SY(8) - i / 3, rgb(150, 70, 200)); }
         const int cx = SX(60), feet = H - SY(24);
         squachy(t, wear(ad.outfit), cx, feet, now, AD_SC * 0.7f, true, VP::HANDS_UP);
-        bubble(t, half(k, "PORCH:|SAFE.", "WORLD:|NOT SO MUCH."), { cx, feet, AD_SC * 0.7f }, 0);
+        sigSay(t, ai, half(k, "PORCH:|SAFE.", "WORLD:|NOT SO MUCH."), { cx, feet, AD_SC * 0.7f }, 0);
         return true; }
     case 22: {  // ROCK BOTTOM DIAMONDS: pull back. It's on a TV, and someone at home is watching.
         // The room: pink wallpaper, a dresser, the TV on it.
@@ -303,7 +304,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         for (int y = 0; y < H; y += SY(30)) for (int x = (y / SY(30)) % 2 ? SX(15) : 0; x < W; x += SX(30)) {
             const int hx = x + SX(8), hy = y + SY(10), r = SX(4);
             t.fillCircle(hx - r, hy, r, rgb(150, 34, 78)); t.fillCircle(hx + r, hy, r, rgb(150, 34, 78));
-            t.fillTriangle(hx - 2 * r, hy + 1, hx + 2 * r, hy + 1, hx, hy + 3 * r, rgb(150, 34, 78));
+            fillTri(t, hx - 2 * r, hy + 1, hx + 2 * r, hy + 1, hx, hy + 3 * r, rgb(150, 34, 78));
         }
         const int dx = SX(30), dw = SX(170), dy = SY(170);
         t.fillRect(dx, dy, dw, H - dy, rgb(110, 60, 30)); t.fillRect(dx - SX(4), dy, dw + SX(8), SY(6), rgb(150, 90, 45));
@@ -318,7 +319,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
             t.fillRect(sx, sy, sw / 2, sh, rgb(240, 130, 30)); t.fillRect(sx + sw / 2, sy, sw - sw / 2, sh, rgb(16, 16, 20));
             const int hx = sx + sw / 2, hy = sy + SY(30), r = SX(18);
             t.fillCircle(hx - r * 7 / 10, hy, r, rgb(255, 90, 150)); t.fillCircle(hx + r * 7 / 10, hy, r, rgb(255, 90, 150));
-            t.fillTriangle(hx - r * 17 / 10, hy + SY(4), hx + r * 17 / 10, hy + SY(4), hx, hy + r * 2, rgb(255, 90, 150));
+            fillTri(t, hx - r * 17 / 10, hy + SY(4), hx + r * 17 / 10, hy + SY(4), hx, hy + r * 2, rgb(255, 90, 150));
             squachy(t, wear(ad.outfit), sx + sw / 2, sy + sh + SY(10), now, AD_SC * 0.55f, true, VP::POINT);
             adProp(t, ai, sx + SX(18), sy + SY(62), SY(30), now); adProp(t, ai, sx + sw - SX(18), sy + SY(62), SY(30), now + 333);
             bar(t, sx, sy + sh - SY(16), sw, SY(16), rgb(40, 80, 200)); bar(t, sx, sy + sh - SY(16), sw, 1, C_WHITE);
@@ -333,7 +334,7 @@ bool adSignature(TFT_eSPI& t, const DetectionEngine& eng, const Ad& ad, uint8_t 
         t.fillRoundRect(SX(214), SY(190), SX(110), SY(60), SY(8), rgb(90, 140, 220)); t.fillRect(SX(214), SY(190), SX(110), SY(8), rgb(230, 230, 250));
         const int vx = SX(262), feet = H - SY(24);
         squachy(t, wear(O_PLAIN), vx, feet, now, AD_SC * 0.62f, true, k < 0.5f ? VP::LOOK_AROUND : VP::SAD);
-        if (k > 0.25f) bubble(t, half(k, "I NEED|THAT.", "I HAVE|ELEVEN DOLLARS."), { vx, feet, AD_SC * 0.62f }, 0);
+        if (k > 0.25f) sigSay(t, ai, half(k, "I NEED|THAT.", "I HAVE|ELEVEN DOLLARS."), { vx, feet, AD_SC * 0.62f }, 0);
         return true; }
     default: return false;
     }

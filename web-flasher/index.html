@@ -737,6 +737,9 @@
   .finish.done .finish-title{color:var(--green)}
   .finish.failed .finish-title{color:var(--vapor-pink)}
   .finish-sub{font-size:.9rem;margin:0;line-height:1.4}
+  /* The tip jar, once a flash has worked and not before. */
+  .finish .donate{display:none;margin:12px 0 4px;min-height:44px;box-sizing:border-box;max-width:100%}
+  .finish.done .donate{display:inline-flex}
   .tools-for{margin:-4px 0 10px;font-family:'VT323', monospace;font-size:1rem;color:var(--vapor-blue);letter-spacing:.03em}
   .identify-row[hidden],.pack-btns a[hidden]{display:none}
   .help-box li{margin:0 0 8px;font-size:0.9rem;line-height:1.4}
@@ -841,9 +844,9 @@
            With ?lab=1 the script below swaps each for the test build that a
            LAB publish (tools/lab_site.py) left in the labMap block. -->
       <optgroup label="CHEAP YELLOW DISPLAYS (CYD)">
-      <option value="./manifest-cyd.json" data-keys="cyd 2432S028R 2.8 st7789 cheap yellow display sunton esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board." selected>2.8&quot; CYD &middot; ST7789 &mdash; ESP32-2432S028R, the usual screen</option>
-      <option value="./manifest-cyd-ili9341.json" data-keys="cyd 2432S028R 2.8 ili9341 cheap yellow display older esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board.">2.8&quot; CYD &middot; ILI9341 &mdash; ESP32-2432S028R, older screen</option>
-      <option value="./manifest-cyd32-st7798.json" data-keys="cyd 3.2 st7798 E32R32P resistive gps esp32" data-ocnote="This flasher has one build for this board.">3.2&quot; CYD &middot; resistive &mdash; ST7798 screen</option>
+      <option value="./manifest-cyd-std-next.json" data-keys="cyd 2432S028R 2.8 st7789 cheap yellow display sunton esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board." selected>2.8&quot; CYD &middot; ST7789 &mdash; ESP32-2432S028R, the usual screen</option>
+      <option value="./manifest-cyd-ili9341-next.json" data-keys="cyd 2432S028R 2.8 ili9341 cheap yellow display older esp32" data-cyd28="1" data-ocnote="This flasher has one build for this board.">2.8&quot; CYD &middot; ILI9341 &mdash; ESP32-2432S028R, older screen</option>
+      <option value="./manifest-cyd32-st7798-next.json" data-keys="cyd 3.2 st7798 E32R32P resistive gps esp32" data-ocnote="This flasher has one build for this board.">3.2&quot; CYD &middot; resistive &mdash; ST7798 screen</option>
       </optgroup>
       <optgroup label="ESP32-S3 BOARDS">
       <option value="./manifest-freenove-s3-40mhz.json" data-keys="freenove FNK0104 2.8 esp32-s3 s3 40mhz" data-ocnote="40MHz only: at 80MHz this board's screen tears.">Freenove ESP32-S3 2.8&quot; &mdash; FNK0104</option>
@@ -857,7 +860,7 @@
     <section class="step" aria-labelledby="step2">
       <h3 class="step-title" id="step2"><span class="step-num">2</span> INSTALL</h3>
       <p class="picked" id="pickedLine"></p>
-    <esp-web-install-button id="installBtn" manifest="./manifest-cyd.json">
+    <esp-web-install-button id="installBtn" manifest="./manifest-cyd-std-next.json">
       <button slot="activate" class="install-btn">[ CONNECT &amp; INSTALL ]</button>
       <span slot="unsupported" class="unsupported">
         Your browser can't do this. Flashing needs Web Serial &mdash; Chrome,
@@ -906,6 +909,7 @@
       <div class="finish-bar"><span></span></div>
       <p class="finish-title" id="finishTitle"></p>
       <p class="finish-sub" id="finishSub"></p>
+      <a class="donate" href="https://ko-fi.com/squach" target="_blank" rel="noopener"><span class="heart" aria-hidden="true">&#9829;</span> IT'S FREE. BUY SQUACHY A COFFEE?</a>
     </div>
 
     <section class="step" id="step3Sec" aria-labelledby="step3">
@@ -927,6 +931,9 @@
         <a class="identify-btn identify-link" id="moviePackHd" href="#" target="_blank" rel="noopener">[ MOVIE PACK HD ]</a>
       </div>
       <p class="tool-desc" id="moviePackDesc">Films and games for NEWSROOM's movie night, the size this board plays. Unzip onto a microSD card with a card reader. Needs v1.25.0 or newer (or a TRIAL-36+ test build).</p>
+      <button id="movieCopyBtn" class="identify-btn">[ COPY MOVIE PACK TO CARD ]</button>
+      <p class="tool-desc">No card reader? Download the pack above, then pick the .zip here: it goes onto the board's card over this cable, card in. Big films take a while (the cable is slower than a card reader); files already on the card are skipped. The board's movie night is off while it copies.</p>
+      <div class="identify-result" id="movieCopyResult"></div>
     </div>
     <script>
     // The pack lives on a release, not on this site (too big for Pages, and release files cannot be fetched from a page).
@@ -1618,6 +1625,7 @@ var SQW_LAB = {};
     if (!API) return;
     var NAMES = {
       'cyd': '2.8" CYD', 'cyd-ili9341': '2.8" CYD', 'cyd32-st7798': '3.2" CYD',
+      'cyd-std-next': '2.8" CYD', 'cyd-ili9341-next': '2.8" CYD', 'cyd32-st7798-next': '3.2" CYD',
       'freenove-s3-40mhz': 'Freenove S3 2.8"', 'freenove-s3': 'Freenove S3 2.8"',
       'freenove-s3-35': 'Freenove S3 3.5"', 'freenove-s3-35-40': 'Freenove S3 3.5"', 'freenove35-st77922': 'Freenove S3 3.5"',
       'tdeck-plus': 'T-Deck'
@@ -1824,7 +1832,10 @@ var SQW_LAB = {};
           var want = (window.location.search.match(/[?&]board=([a-z0-9-]+)/) || [])[1];
           if (want) {
             for (var i = 0; i < select.options.length; i++) {
-              if (select.options[i].value === './manifest-lab-' + want + '.json') {
+              // An old-layout name (cyd) means its current build (cyd-next):
+              // the old one is frozen and has no test build of its own.
+              if (select.options[i].value === './manifest-lab-' + want + '.json' ||
+                  select.options[i].value === './manifest-lab-' + want + '-next.json') {
                 select.selectedIndex = i;
                 applySelection('board');
                 break;
@@ -1975,8 +1986,8 @@ var SQW_LAB = {};
     var codeIn = document.getElementById('boardCode');
     var codeOut = document.getElementById('boardCodeAnswer');
     var CODES = [
-      { re: /2432S028/,             v: './manifest-cyd.json',         say: 'That’s the 2.8" CYD. If the screen goes white, pick the ILI9341 one.' },
-      { re: /2432S032/,             v: './manifest-cyd32-st7798.json', say: 'That’s a 3.2" CYD. This flasher has the resistive ST7798 one, selected below.' },
+      { re: /2432S028/,             v: './manifest-cyd-std-next.json',         say: 'That’s the 2.8" CYD. If the screen goes white, pick the ILI9341 one.' },
+      { re: /2432S032/,             v: './manifest-cyd32-st7798-next.json', say: 'That’s a 3.2" CYD. This flasher has the resistive ST7798 one, selected below.' },
       { re: /FNK0?104N/,            v: './manifest-freenove-s3-35-40.json', say: 'That’s the Freenove ESP32-S3 3.5". Selected below.' },
       { re: /FNK0?104/,             v: './manifest-freenove-s3-40mhz.json', say: 'That’s the Freenove ESP32-S3 2.8". Selected below.' },
       { re: /T-?DECK/,              v: './manifest-tdeck-plus.json',  say: 'That’s the LilyGo T-Deck Plus. Selected below.' }
@@ -2176,7 +2187,9 @@ var SQW_LAB = {};
       }
       // Both lines low: the board runs. Opening the port may have reset it,
       // so give it the whole boot, update check and all, before talking.
-      try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+      // One at a time, RTS first: both at once restarts the boards with their own USB.
+      try { await port.setSignals({ requestToSend: false }); } catch (e) {}
+      try { await port.setSignals({ dataTerminalReady: false }); } catch (e) {}
       if (auto) {
         var seen = '', r0 = port.readable.getReader(), d0 = new TextDecoder(), w0 = Date.now(), up = false;
         while (Date.now() - w0 < 240000) {
@@ -2304,7 +2317,9 @@ var SQW_LAB = {};
       packResult.textContent = 'Pick the board’s port...';
       port = await navigator.serial.requestPort();
       await port.open({ baudRate: isNativeUsb(port) ? 115200 : 2000000, bufferSize: 65536 });
-      try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+      // One at a time, RTS first: both at once restarts the boards with their own USB.
+      try { await port.setSignals({ requestToSend: false }); } catch (e) {}
+      try { await port.setSignals({ dataTerminalReady: false }); } catch (e) {}
       reader = port.readable.getReader();
       writer = port.writable.getWriter();
       var dec = new TextDecoder(), enc = new TextEncoder(), seen = '', pending = null;
@@ -2421,6 +2436,216 @@ var SQW_LAB = {};
       try { if (reader) { await reader.cancel(); reader.releaseLock(); } } catch (e3) {}
       try { if (port) await port.close(); } catch (e4) {}
       packBtn.disabled = false;
+    }
+  }
+
+  // Fork: COPY MOVIE PACK TO CARD. The pack is a zip the person downloaded
+  // (release files can't be fetched from a page); it is read here a file at
+  // a time, unzipped in the browser, and each film goes over the cable with
+  // the board's THEATER PUT, as tools/theater/put_reel.py does: FAST, the
+  // blocks the board allows sent ahead, acked "[pk]" or "[pa N]". The zip's
+  // own CRC-32 of each file is the one the board checks.
+  async function zipEntries(file) {
+    var tailLen = Math.min(file.size, 65557 + 20 + 56);
+    var tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+    var eocd = -1;
+    for (var i = tail.byteLength - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error('that file is not a zip');
+    var count = tail.getUint16(eocd + 10, true), cdSize = tail.getUint32(eocd + 12, true), cdOff = tail.getUint32(eocd + 16, true);
+    if (cdOff === 0xFFFFFFFF || count === 0xFFFF) {   // zip64
+      var loc = eocd - 20;
+      if (loc < 0 || tail.getUint32(loc, true) !== 0x07064b50) throw new Error('that zip is too big to read here');
+      var z64 = Number(tail.getBigUint64(loc + 8, true));
+      var rec = new DataView(await file.slice(z64, z64 + 56).arrayBuffer());
+      count = Number(rec.getBigUint64(32, true)); cdSize = Number(rec.getBigUint64(40, true)); cdOff = Number(rec.getBigUint64(48, true));
+    }
+    var cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+    var out = [], p = 0, dec = new TextDecoder();
+    for (var n = 0; n < count && p + 46 <= cd.byteLength; n++) {
+      if (cd.getUint32(p, true) !== 0x02014b50) break;
+      var method = cd.getUint16(p + 10, true), crc = cd.getUint32(p + 16, true);
+      var csize = cd.getUint32(p + 20, true), usize = cd.getUint32(p + 24, true);
+      var nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+      var lho = cd.getUint32(p + 42, true);
+      var name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
+      for (var x = p + 46 + nl; x + 4 <= p + 46 + nl + xl; ) {   // zip64 sizes and offset
+        var id = cd.getUint16(x, true), len = cd.getUint16(x + 2, true), q = x + 4;
+        if (id === 1) {
+          if (usize === 0xFFFFFFFF) { usize = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (csize === 0xFFFFFFFF) { csize = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (lho === 0xFFFFFFFF) { lho = Number(cd.getBigUint64(q, true)); q += 8; }
+        }
+        x += 4 + len;
+      }
+      out.push({ name: name, method: method, crc: crc >>> 0, csize: csize, usize: usize, lho: lho });
+      p += 46 + nl + xl + cl;
+    }
+    return out;
+  }
+  async function zipRead(file, e) {
+    var lh = new DataView(await file.slice(e.lho, e.lho + 30).arrayBuffer());
+    if (lh.getUint32(0, true) !== 0x04034b50) throw new Error(e.name + ': the zip is damaged');
+    var start = e.lho + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+    var blob = file.slice(start, start + e.csize);
+    if (e.method === 0) return new Uint8Array(await blob.arrayBuffer());
+    if (e.method !== 8) throw new Error(e.name + ': packed a way this page can\'t unpack');
+    return new Uint8Array(await new Response(blob.stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  }
+  function pickZip() {
+    return new Promise(function (res, rej) {
+      var inp = document.createElement('input');
+      inp.type = 'file'; inp.accept = '.zip,application/zip';
+      inp.addEventListener('change', function () { inp.files && inp.files[0] ? res(inp.files[0]) : rej(new Error('no file picked')); });
+      inp.addEventListener('cancel', function () { rej(new Error('no file picked')); });
+      inp.click();
+    });
+  }
+  var movieCopyBtn = document.getElementById('movieCopyBtn');
+  var movieCopyResult = document.getElementById('movieCopyResult');
+  async function copyMoviePack() {
+    movieCopyBtn.disabled = true;
+    movieCopyResult.className = 'identify-result';
+    var port = null, reader = null, writer = null;
+    try {
+      movieCopyResult.textContent = 'Pick the movie pack .zip you downloaded...';
+      var zip = await pickZip();
+      var films = [], left = [];
+      (await zipEntries(zip)).forEach(function (e) {
+        if (/\/$/.test(e.name)) return;
+        var m = /(?:^|\/)theater\/((?:bumpers\/)?)([^\/]+)$/i.exec(e.name);
+        if (!m) return;
+        var base = m[2].toLowerCase();
+        if (!/^[a-z0-9_-]+\.(sqr|txt|cap|sqg|sqa)$/.test(base)) { left.push(m[2]); return; }
+        e.put = (m[1] ? 'bumpers/' : '') + base; e.show = base;
+        films.push(e);
+      });
+      if (!films.length) throw new Error('that zip has no theater folder of films in it. Pick a MOVIE PACK zip');
+
+      movieCopyResult.textContent = 'Pick the board’s port...';
+      port = await navigator.serial.requestPort();
+      var native = isNativeUsb(port);
+      await port.open({ baudRate: native ? 115200 : 2000000, bufferSize: 65536 });
+      try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+      reader = port.readable.getReader();
+      writer = port.writable.getWriter();
+      var dec = new TextDecoder(), enc = new TextEncoder(), seen = '', pending = null, TIMEOUT = {};
+      async function waitFor(marks, ms) {
+        var t0 = Date.now();
+        for (;;) {
+          for (var i = 0; i < marks.length; i++) {
+            var at = seen.indexOf(marks[i]);
+            if (at >= 0) { var before = seen.slice(0, at); seen = seen.slice(at + marks[i].length); return { mark: marks[i], before: before }; }
+          }
+          var left = ms - (Date.now() - t0);
+          if (left <= 0) return { mark: null, before: seen };
+          if (!pending) pending = reader.read();
+          var c = await Promise.race([pending, new Promise(function (r) { setTimeout(function () { r(TIMEOUT); }, Math.min(left, 250)); })]);
+          if (c === TIMEOUT) continue;
+          pending = null;
+          if (c.done) throw new Error('the board went away');
+          seen += dec.decode(c.value, { stream: true });
+          if (seen.length > 200000) seen = seen.slice(-4000);
+        }
+      }
+      async function send(text) { await writer.write(enc.encode(text)); }
+      async function restOfLine() { return (await waitFor(['\n'], 1000)).before.replace(/^[:\s]+/, '').trim(); }
+
+      var ls = null, t0 = Date.now();
+      while (!ls && Date.now() - t0 < 60000) {
+        movieCopyResult.textContent = 'Waiting for the board to answer... (' + Math.ceil((60000 - (Date.now() - t0)) / 1000) + ' s)';
+        await send('\nTHEATER LS\n');
+        var got = await waitFor(['[theater] ls end'], 2000);
+        if (got.mark) ls = got.before;
+        else if (seen.indexOf('[security] locked') >= 0) throw new Error('the board is locked. Unlock it on the screen, then try again');
+      }
+      if (!ls) throw new Error('the board never answered. Is it on, and running SquachWatch v1.25.0 or newer?');
+      await new Promise(function (r) { setTimeout(r, 800); });
+      seen = '';
+      var have = {};
+      ls.split(/\r?\n/).forEach(function (l) { var m = /\[theater\] has (\S+) (-?\d+)/.exec(l); if (m) have[m[1].toLowerCase()] = +m[2]; });
+
+      var done = [], skipped = [], total = 0, sent0 = Date.now();
+      films.forEach(function (f) { if (f.put.indexOf('bumpers/') !== 0 && have[f.show] === f.usize) f.skip = true; else total += f.usize; });
+      var moved = 0;
+      for (var k = 0; k < films.length; k++) {
+        var f = films[k];
+        if (f.skip) { skipped.push(f.show); continue; }
+        movieCopyResult.textContent = f.show + ': unpacking...';
+        var data = await zipRead(zip, f);
+        if (data.length !== f.usize) throw new Error(f.show + ' did not unpack whole');
+        var crcHex = ('00000000' + f.crc.toString(16)).slice(-8);
+        var why = null;
+        for (var attempt = 0; attempt < 3; attempt++) {
+          why = null;
+          seen = '';
+          await send('THEATER PUT ' + f.put + ' ' + data.length + ' ' + crcHex + ' FAST\n');
+          var ready = await waitFor(['[theater] put ready', '[theater] put failed'], 10000);
+          if (ready.mark !== '[theater] put ready') { why = ready.mark ? await restOfLine() : 'no answer'; if (/no films here|bad name|cannot write/.test(why)) break; await new Promise(function (r) { setTimeout(r, 6000); }); continue; }
+          var ahead = Math.max(1, parseInt(await restOfLine(), 10) || 2);
+          await new Promise(function (r) { setTimeout(r, 200); });
+          var blocks = Math.ceil(data.length / 256), sentB = 0, acked = 0, tShown = 0;
+          while (acked < blocks) {
+            if (sentB < blocks && sentB - acked < ahead) {
+              var n = Math.min(ahead - (sentB - acked), blocks - sentB);
+              if (n >= 16 || sentB + n === blocks || sentB === acked) {
+                await writer.write(data.subarray(sentB * 256, Math.min((sentB + n) * 256, data.length)));
+                sentB += n;
+              }
+            }
+            var a = await waitFor(['[pk]\n', '[pa ', '[theater] put failed'], 8000);
+            if (a.mark === '[theater] put failed') { why = await restOfLine(); break; }
+            if (!a.mark) { why = 'it stopped answering at ' + Math.round(acked * 100 / blocks) + '%'; break; }
+            if (a.mark === '[pk]\n') {
+              acked++;
+              while (seen.indexOf('[pk]\n') === 0) { seen = seen.slice(5); acked++; }
+            } else {
+              var tot = parseInt((await waitFor([']'], 1000)).before, 10);
+              if (!isNaN(tot)) acked = Math.max(acked, tot);
+            }
+            if (Date.now() - tShown > 1000) {
+              tShown = Date.now();
+              var all = moved + Math.min(acked * 256, data.length), rate = all / Math.max((Date.now() - sent0) / 1000, 0.001);
+              movieCopyResult.textContent = f.show + ': ' + Math.round(acked * 100 / blocks) + '%  (' + (k + 1) + ' of ' + films.length + ', ' +
+                Math.round(rate / 1024) + ' KB/s, about ' + Math.max(1, Math.round((total - all) / rate / 60)) + ' min left in all)';
+            }
+          }
+          if (!why) {
+            var fin = await waitFor(['[theater] put done', '[theater] put failed'], 30000);
+            if (fin.mark !== '[theater] put done') why = fin.mark ? await restOfLine() : 'no answer at the end';
+          }
+          if (!why) break;
+          await new Promise(function (r) { setTimeout(r, 6000); });   // past the board's own 4-second give-up
+        }
+        if (why) throw new Error(f.show + ': the board said ' + why);
+        moved += data.length;
+        done.push(f.show);
+      }
+      seen = '';
+      await send('THEATER END\n');
+      await waitFor(['[theater] end'], 5000);
+      movieCopyResult.textContent = (done.length ? 'COPIED: ' + done.length + ' file' + (done.length === 1 ? '' : 's') + '.' : 'Nothing new.') +
+        (skipped.length ? ' Already on the card: ' + skipped.length + '.' : '') +
+        (left.length ? ' Left out (the board can\'t take them over the cable): ' + left.join(', ') + '.' : '') +
+        (done.length ? ' MOVIES and GAMES on the NEWSROOM remote list them.' : '');
+      if (done.length) say('Movie night is ON. I\'ll get the popcorn.', 7600);
+    } catch (err) {
+      movieCopyResult.className = 'identify-result err';
+      var msg = err && err.message ? err.message : 'unknown error';
+      if (err && err.name === 'NotFoundError') msg = 'no port picked';
+      movieCopyResult.textContent = 'Couldn’t copy it: ' + msg;
+    } finally {
+      try { if (writer) writer.releaseLock(); } catch (e2) {}
+      try { if (reader) { await reader.cancel(); reader.releaseLock(); } } catch (e3) {}
+      try { if (port) await port.close(); } catch (e4) {}
+      movieCopyBtn.disabled = false;
+    }
+  }
+  if (movieCopyBtn) {
+    if (!('serial' in navigator) || typeof DecompressionStream === 'undefined') {
+      movieCopyBtn.disabled = true;
+      movieCopyBtn.textContent = '[ COPY MOVIE PACK TO CARD ] (needs desktop Chrome or Edge)';
+    } else {
+      movieCopyBtn.addEventListener('click', copyMoviePack);
     }
   }
 
@@ -3057,7 +3282,159 @@ var SQW_LAB = {};
   // Lab builds arrive later, from a fetch; the code box changes the select
   // without an event. One cheap look a third of a second covers both.
   new MutationObserver(render).observe(select, { childList: true, subtree: true });
-  setInterval(function () { if (select.selectedIndex !== last) sync(); }, 300);
+  setInterval(function () {
+    if (select.selectedIndex === last) return;
+    var visible = Array.prototype.some.call(host.querySelectorAll('.tile'), function (b) {
+      return b.dataset.members.split(',').map(Number).indexOf(select.selectedIndex) >= 0;
+    });
+    if (visible) sync(); else render();
+  }, 300);
+})();
+
+// ---- FIND MY BOARD -----------------------------------------------------
+// Two ways to know a plugged-in board. One already running SquachWatch
+// (v1.54 on) answers WHO on its console with its build name: that picks the
+// exact board and screen. Anything else -- a new board, or an older
+// SquachWatch -- is read through its bootloader: the chip and the flash
+// size, and the list narrows to the released boards built for that pair
+// (web-flasher/board-chips.json, from tools/boards.json).
+(function () {
+  var btn = document.getElementById('findBtn');
+  var out = document.getElementById('findAnswer');
+  if (!btn || !out) return;
+  // A phone (no Web Serial) still follows a board link; it cannot install.
+  var noSerial = !('serial' in navigator);
+  if (noSerial) {
+    btn.disabled = true;
+    btn.textContent = '[ FIND MY BOARD ] (needs Chrome or Edge on a computer)';
+  }
+  var CHIP = { 'ESP32': 'esp32', 'ESP32-S3': 'esp32s3', 'ESP32-C5': 'esp32c5', 'ESP32-P4': 'esp32p4' };
+  function tell(t, warn) { out.className = 'board-code-answer' + (warn ? ' warn' : ''); out.textContent = t; }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  // The console, for WHO. Null when nothing answered in time.
+  async function askWho(port) {
+    var native = false;
+    try { native = (port.getInfo() || {}).usbVendorId === 0x303A; } catch (e) {}
+    await port.open({ baudRate: native ? 115200 : 2000000, bufferSize: 65536 });
+    // One at a time, RTS first: both at once restarts the boards with their own USB.
+    try { await port.setSignals({ requestToSend: false }); } catch (e) {}
+    try { await port.setSignals({ dataTerminalReady: false }); } catch (e) {}
+    var reader = port.readable.getReader(), dec = new TextDecoder(), enc = new TextEncoder();
+    var text = '', t0 = Date.now(), asked = 0, next = 300, ours = false, m = null;
+    try {
+      while (Date.now() - t0 < 16000) {
+        if (Date.now() - t0 >= next && asked < 7) {
+          var w = port.writable.getWriter();
+          await w.write(enc.encode('\nWHO\n'));
+          w.releaseLock();
+          asked++; next += 2500;
+        }
+        var c = await Promise.race([reader.read(), wait(300).then(function () { return { done: false, value: null }; })]);
+        if (c.done) break;
+        if (c.value) text += dec.decode(c.value, { stream: true });
+        m = /\[who\] board=([A-Za-z0-9_-]+) version=(\S+)/.exec(text);
+        if (m) break;
+        if (/\[frame\]|SQWVER/.test(text)) ours = true;
+        if (/\[security\] locked/.test(text)) ours = true;
+        if (text.length > 40000) text = text.slice(-4000);
+      }
+    } finally {
+      try { await reader.cancel(); } catch (e) {}
+      try { reader.releaseLock(); } catch (e) {}
+      try { await port.close(); } catch (e) {}
+    }
+    return { who: m ? { env: m[1], version: m[2] } : null, ours: ours };
+  }
+
+  // The bootloader, for the chip and its flash.
+  async function readChip(port) {
+    var mod = await import('https://unpkg.com/esptool-js@0.6.1/bundle.js');
+    var transport = new mod.Transport(port);
+    var loader = new mod.ESPLoader({ transport: transport, baudrate: 115200, enableTracing: false });
+    try {
+      var desc = await loader.main();
+      var name = loader.chip.CHIP_NAME;
+      var flash = await loader.detectFlashSize();
+      return { desc: desc, chip: CHIP[name] || '', name: name, flash: flash };
+    } finally {
+      try {
+        await transport.setRTS(true);
+        await wait(100);
+        await loader.after();
+      } catch (e) {}
+      try { await transport.disconnect(); } catch (e) {}
+    }
+  }
+
+  // A link to one board: ?board=<env> opens the page with it picked. Each
+  // board shows its own as a QR code (UPDATE FIRMWARE > USB LINK), and
+  // "copy a link to this board" makes one to send someone. ?lab=1 keeps its
+  // own meaning for board= (that board's test build); see the lab block.
+  var want = '';
+  try { want = (window.location.search.match(/[?&]board=([a-z0-9-]+)/) || [])[1] || ''; } catch (e) {}
+  if (want && !/(?:^|[?&])lab=1(?:&|$)/.test(window.location.search)) {
+    var nm = window.squachPickEnv && window.squachPickEnv(want);
+    if (nm) tell('From your link: ' + nm + (noSerial ? '. Open this page in Chrome or Edge on a computer, with the board plugged in, to install.'
+                                                     : '. Check it and press Install.'));
+    else tell('That link names the ' + want + ' build, which is not on this list: it may be a test build. Open squachwatch.com/?lab=1&board=' + want + ' for those.', true);
+  }
+  var linkBtn = document.getElementById('boardLinkBtn'), linkOut = document.getElementById('boardLinkOut');
+  if (linkBtn) linkBtn.addEventListener('click', function () {
+    var m = (document.getElementById('installBtn').getAttribute('manifest') || '').match(/manifest-(?:lab-)?([a-z0-9-]+)\.json$/);
+    if (!m) return;
+    var url = 'https://squachwatch.com/?board=' + m[1];
+    linkOut.textContent = url;
+    var done = function () { linkOut.textContent = url + '  (copied)'; };
+    try {
+      navigator.clipboard.writeText(url).then(done, function () {
+        var r = document.createRange(); r.selectNodeContents(linkOut);
+        var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      });
+    } catch (e) {}
+  });
+
+  if (!noSerial) btn.addEventListener('click', async function () {
+    btn.disabled = true;
+    var port;
+    try {
+      tell('Pick the board\u2019s port...');
+      port = await navigator.serial.requestPort();
+      tell('Asking the board what it is... (up to 15 s)');
+      var r = await askWho(port);
+      if (r.who) {
+        var name = window.squachPickEnv && window.squachPickEnv(r.who.env);
+        if (name) tell('FOUND: ' + name + ', running SquachWatch ' + r.who.version + '. Picked below: check it and press Install.');
+        else tell('It runs the ' + r.who.env + ' build (' + r.who.version + '), which is not on this list: it may be a test build. Open squachwatch.com/?lab=1 for those.', true);
+        return;
+      }
+      tell((r.ours ? 'It runs an older SquachWatch that cannot say its model, so ' : 'No SquachWatch answered, so ') +
+           'reading its chip instead. If nothing happens, hold BOOT while you press RESET...');
+      await wait(400);
+      var c = await readChip(port);
+      var chips = await (await fetch('./board-chips.json', { cache: 'no-store' })).json();
+      var envs = Object.keys(chips).filter(function (e) { return chips[e].chip === c.chip && chips[e].flash === c.flash; });
+      var label = 'An ' + c.name + ' with ' + c.flash + ' of flash';
+      if (!envs.length) {
+        envs = Object.keys(chips).filter(function (e) { return chips[e].chip === c.chip; });
+        label = 'An ' + c.name;
+      }
+      if (!envs.length) { tell('It is an ' + c.desc + ', and SquachWatch has no build for that chip yet.', true); return; }
+      var n = window.squachOnly ? window.squachOnly(label, envs) : 0;
+      if (n === 1) {
+        var only1 = envs.filter(function (e) { return window.squachPickEnv && window.squachPickEnv(e); })[0];
+        tell(label + ': that is the ' + (only1 ? 'board picked below' : 'one board below') + '. Check it and press Install.');
+      } else {
+        tell(label + ' (' + c.desc + '). ' + n + ' boards use it: tap yours below.');
+      }
+    } catch (err) {
+      var msg = err && err.message ? err.message : 'unknown error';
+      if (err && err.name === 'NotFoundError') tell('No port picked. Plug the board in with a data cable and try again.', true);
+      else tell('Couldn\u2019t read it: ' + msg + '. Close any other page or program using the board and try again.', true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
 })();
 </script>
 </body>

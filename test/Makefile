@@ -23,7 +23,7 @@ CXX      ?= g++
 CXXFLAGS := -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter \
             -I$(SIM) -I$(INC)
 
-TESTS := adventure_test outfit_pack_test notices_test hunt_meter_test sound_kit_test spectrum_test remote_id_test ibeacon_test signatures_test emitter_roundtrip_test ignore_list_test hacker_test pwnagotchi_test shim_fidelity_test squachmesh_test qwerty_test meshmsg_test device_info_test todo_test security_test emote_script_test blackbox_test bingo_test hunt_test bgretire_test autoquiet_test framepush_test touchfit_test logindex_test dex_test regulars_test show_memory_test spam_test gnss_test sd_row_test wigle_test wardrive_test wardrive_seen_test privacy_test lora_survey_test lora_msgs_test lora_json_test lora_feed_test lora_airtime_test lora_custom_test lora_ident_test lora_enrich_test lora_channels_test lora_nodes_test lora_crypto_test lora_meshtastic_test lora_dm_test lora_mcdm_test lora_meshcore_test lora_lorawan_test lora_opalert_test lora_ham_test lora_names_test lora_myname_test mesh_airtime_test mesh_tx_policy_test mesh_appearance_test mesh_primary_transport_test mesh_visit_appearance_test rawkind_test huntswap_test adfields_test myalerts_test places_test alert_skin_test goblin_test encounters_test wio_keyboard_test news_feed_test musthear_test watchlist_test battlog_test scansmall_test serial_hello_test alert_rules_test uifit_test fork_layout_test ignore_migrate_dev_test ignore_migrate_macs_test ignore_migrate_fail_test evidence_test rid_tracker_test channel_yield_test sd_io_policy_test sd_pending_test first_seen_test target_roster_test fork_squad_test
+TESTS := adventure_test outfit_pack_test notices_test hunt_meter_test sound_kit_test sound_fast_test spectrum_test remote_id_test ibeacon_test signatures_test emitter_roundtrip_test ignore_list_test hacker_test pwnagotchi_test shim_fidelity_test squachmesh_test qwerty_test meshmsg_test device_info_test todo_test security_test emote_script_test blackbox_test bingo_test hunt_test bgretire_test autoquiet_test framepush_test push_panel_test touchfit_test logindex_test dex_test regulars_test show_memory_test spam_test gnss_test sd_row_test wigle_test wardrive_test wardrive_seen_test privacy_test lora_survey_test lora_msgs_test lora_json_test lora_feed_test lora_airtime_test lora_custom_test lora_ident_test lora_enrich_test lora_channels_test lora_nodes_test lora_crypto_test lora_meshtastic_test lora_dm_test lora_mcdm_test lora_meshcore_test lora_lorawan_test lora_opalert_test lora_ham_test lora_names_test lora_myname_test mesh_airtime_test mesh_tx_policy_test mesh_appearance_test mesh_primary_transport_test mesh_visit_appearance_test rawkind_test huntswap_test adfields_test myalerts_test places_test alert_skin_test goblin_test encounters_test wio_keyboard_test news_feed_test musthear_test watchlist_test battlog_test cable_guess_test scansmall_test serial_hello_test save_file_test list_scroll_test say_hi_test fastmem_test alert_rules_test uifit_test fork_layout_test ignore_migrate_dev_test ignore_migrate_macs_test ignore_migrate_fail_test evidence_test rid_tracker_test channel_yield_test sd_io_policy_test sd_pending_test first_seen_test target_roster_test fork_squad_test
 
 # Only the units under test get linked in. Pulling the whole firmware
 # would drag in TFT_eSPI, NimBLE and the UI, and a test that needs a
@@ -38,7 +38,8 @@ emitter_roundtrip_test_SRCS  := $(SRC)/remote_id.cpp
 ignore_list_test_SRCS        := $(SRC)/ignore_list.cpp
 myalerts_test_SRCS           := $(SRC)/my_alerts.cpp
 hacker_test_SRCS             := $(SRC)/signatures.cpp
-pwnagotchi_test_SRCS         := $(SRC)/signatures.cpp
+pwnagotchi_test_SRCS         := $(SRC)/signatures.cpp $(SRC)/say_hi.cpp
+say_hi_test_SRCS             := $(SRC)/say_hi.cpp $(SRC)/signatures.cpp
 goblin_test_SRCS             := $(SRC)/goblin.cpp
 news_feed_test_SRCS          := $(SRC)/news_feed.cpp
 encounters_test_SRCS         := $(SRC)/encounters.cpp
@@ -66,6 +67,8 @@ security_test_SRCS           := $(SRC)/security.cpp $(SRC)/ignore_list.cpp
 # stubbed in the test.
 blackbox_test_SRCS           := $(SRC)/blackbox.cpp $(SRC)/gnss.cpp $(SRC)/ubx.cpp $(SRC)/fork_layout.cpp
 blackbox_test_FLAGS          := -DBLACKBOX_TEST
+# The list under LOG and SCAN: a header, nothing to link.
+list_scroll_test_SRCS        :=
 # One LOG row per device, over the same RAM flash.
 logindex_test_SRCS           := $(SRC)/blackbox.cpp $(SRC)/gnss.cpp $(SRC)/ubx.cpp $(SRC)/log_index.cpp $(SRC)/fork_layout.cpp
 # The DEX's cards and the record, through the Preferences shim; the clock is stubbed.
@@ -76,6 +79,7 @@ regulars_test_SRCS           := $(SRC)/regulars.cpp $(SRC)/watch_list.cpp
 watchlist_test_SRCS          := $(SRC)/watch_list.cpp
 fork_squad_test_SRCS         := $(SRC)/fork_squad.cpp $(SRC)/watch_list.cpp
 battlog_test_SRCS            :=
+cable_guess_test_SRCS        :=
 scansmall_test_SRCS          := $(SRC)/scan_small.cpp
 # What SIGNAL MODE remembers, through the Preferences shim.
 show_memory_test_SRCS        := $(SRC)/show_memory.cpp
@@ -99,6 +103,8 @@ huntswap_test_SRCS           := $(SIM)/detection_sim.cpp $(SRC)/watch_list.cpp $
 # builds its table from is inline in frame_push.h, and the shim under
 # test IS sim/TFT_eSPI.h.
 framepush_test_SRCS          :=
+# The classic boards' push itself, against a pretend panel.
+push_panel_test_SRCS         :=
 shim_fidelity_test_SRCS      :=
 # The touch mapping is plain arithmetic in touch_fit.h.
 touchfit_test_SRCS           :=
@@ -116,12 +122,15 @@ channel_yield_test_SRCS      :=
 sd_io_policy_test_SRCS       :=
 alert_rules_test_SRCS        :=
 sound_kit_test_SRCS          := $(SRC)/sound_kit.cpp
+sound_fast_test_SRCS         := $(SRC)/sound_kit.cpp
 spectrum_test_SRCS           := $(SRC)/spectrum_model.cpp $(SRC)/spectrum_sigs.cpp
 spam_test_SRCS               :=
 # The GPS sentences, and the WiGLE file with the WiFi security it writes.
 gnss_test_SRCS               := $(SRC)/gnss.cpp $(SRC)/ubx.cpp
 # The SD log's row: the time, and the position columns a GPS build adds.
 sd_row_test_SRCS             := $(SRC)/sd_row.cpp
+# The save on the SD card: what may go in it, and its format.
+save_file_test_SRCS          := $(SRC)/save_file.cpp
 wigle_test_SRCS              := $(SRC)/wardrive_fmt.cpp $(SRC)/wifi_auth.cpp
 # Wardrive capture and storage, on the emulator's RAM flash.
 wardrive_test_SRCS           := $(SRC)/wardrive.cpp $(SRC)/gnss.cpp $(SRC)/ubx.cpp
@@ -203,6 +212,16 @@ TESTS += csi_motion_test
 csi_motion_test_SRCS  := $(SRC)/sense_cyd/csi_motion_model.cpp
 csi_motion_test_FLAGS := -DSENSE_CYD_APP=1
 
+TESTS += room_sense_test
+room_sense_test_SRCS  := $(SRC)/sense_cyd/room_sense.cpp
+room_sense_test_FLAGS := -DSENSE_CYD_APP=1
+TESTS += room_sense_c5_test
+room_sense_c5_test_SRCS  := $(SRC)/sense_cyd/room_sense.cpp
+room_sense_c5_test_FLAGS := -DSENSE_CYD_APP=1 -DROOM_SENSE_C5
+
+# The angle step under every sinf() and cosf() on the boards (slim_link.cpp).
+TESTS += quick_angle_test
+
 .PHONY: all clean
 all: $(addprefix run-,$(TESTS))
 
@@ -276,3 +295,6 @@ mesh_primary_transport_test_SRCS  := $(SRC)/meshmsg.cpp $(SRC)/meshwords.cpp $(S
 mesh_primary_transport_test_FLAGS := -DSQUACH_MESH=1
 mesh_visit_appearance_test_SRCS :=
 mesh_visit_appearance_test_FLAGS := -DSQUACH_MESH=1
+
+# It compiles the push into itself. Down here, or it would be the default target.
+$(OUT)/push_panel_test: $(SRC)/frame_push.cpp ../include/frame_push.h

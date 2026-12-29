@@ -1,13 +1,13 @@
 {
- "cyd": {
+ "cyd-ili9341-next": {
   "chip": "esp32",
   "flash": "4MB"
  },
- "cyd-ili9341": {
+ "cyd-std-next": {
   "chip": "esp32",
   "flash": "4MB"
  },
- "cyd32-st7798": {
+ "cyd32-st7798-next": {
   "chip": "esp32",
   "flash": "4MB"
  },

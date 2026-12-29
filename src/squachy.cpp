@@ -24,14 +24,16 @@ static inline uint32_t tempo(uint32_t ms) { return ms * s_tempoPct / 100; }
 #include "clock.h"
 #include "dex.h"
 #include "void_eye.h"
+#include "fast_sprite.h"
+#include "row_pen.h"
 #if SQUACH_MESH
 #include "emote_script.h"   // spokenName, for the banter
 #include "draw_band.h"
-#include "fast_sprite.h"
 #include "squachmesh.h"     // OUTFIT_N, checked against OutfitId::COUNT below
 #endif
 #include <Arduino.h>
-#include <Preferences.h>
+#include "dry_prefs.h"
+#include "ui_cards.h"
 #include "december.h"
 #include "alley_bg.h"        // the deja vu cat needs her pack on the card
 // -DSQW_SQUACHY_LAPS splits his draw time onto the [frame] line's x slots:
@@ -95,9 +97,9 @@ static void wideLine(TFT_eSPI& t, float ax, float ay, float bx, float by, float 
     const int   r   = (int)(wd / 2);
     if (len < 0.01f) { t.fillCircle((int)ax, (int)ay, r, color); return; }
     const float nx = -dy / len * (wd / 2), ny = dx / len * (wd / 2);
-    t.fillTriangle((int)(ax + nx), (int)(ay + ny), (int)(ax - nx), (int)(ay - ny),
+    fillTri(t, (int)(ax + nx), (int)(ay + ny), (int)(ax - nx), (int)(ay - ny),
                    (int)(bx + nx), (int)(by + ny), color);
-    t.fillTriangle((int)(bx + nx), (int)(by + ny), (int)(bx - nx), (int)(by - ny),
+    fillTri(t, (int)(bx + nx), (int)(by + ny), (int)(bx - nx), (int)(by - ny),
                    (int)(ax - nx), (int)(ay - ny), color);
     t.fillCircle((int)ax, (int)ay, r, color);
     t.fillCircle((int)bx, (int)by, r, color);
@@ -125,14 +127,11 @@ static void capGlyph(TFT_eSPI& t, int x, int y, int p, uint16_t col) {
             if (S_[r] & (4 >> c)) t.fillRect(x + c * p, y + r * p, p, p, col);
 }
 
-enum class Mood : uint8_t { IDLE, WAVE, SHOCKED, BOUNCE, SLEEPY, WALK, DANCE, WINK,
+enum class Mood : uint8_t { IDLE, WAVE, SHOCKED, BOUNCE, SLEEPY, WALK, DANCE,
                             STRETCH,   // waking out of a nap -- see the nap-exit branch
-                            GUM,       // blowing a bubble, rare idle flourish
-                            JUGGLE,    // showing off recent catches, needs activity heat
                             HIGHFIVE,  // one arm across -- see s_reachDir and s_reachLevel
                             PUMP,      // a fist pumping, for rock-paper-scissors
                             ACT,       // an emote's pose -- see s_actPose
-                            LEAN,      // leaning toward an edge, listening -- see s_leanStart
                             TRIP };    // a stumble over nothing, then a look around
 
 // Which way a HIGHFIVE reaches: +1 right, -1 left. Set by whoever draws the
@@ -213,6 +212,42 @@ static const char* const IDLE_LINES[] = {
     "I'm told there's an outside. Sounds under-documented.",
     "My lawyer says I'm a mascot. My lawyer is a raccoon.",
     "For educational purposes, I would like a sandwich.",
+    "I labeled every cable. They all say 'cable.'",
+    "I once waited an hour for a picture of a car. It was a blue car.",
+    "There's a right way to do this. I've met him. He's exhausting.",
+    "I put a capacitor on it. Don't ask what it does. It's helping.",
+    "I set the VCR clock once. I've never felt that tall again.",
+    "I have a go bag. It's mostly crackers.",
+    "My backup has a backup. Neither one works.",
+    "I read the datasheet. Page forty gets pretty intense.",
+    "Measure twice. That's all of it. I lost the saw.",
+    "I named the router Gary. Gary knows what he did.",
+    "Every drawer in this house is the cable drawer.",
+    "I filed a complaint about the pigeons. They filed one back.",
+    "It worked on the bench. The bench is a liar.",
+    "We had one computer. It lived in a room. We visited it.",
+    "My away message has been up since 2003. I'm still away.",
+    "I was told this would go on my permanent record. I'd like to see it.",
+    "Somebody's air fryer needs a firmware update. This is the future we got.",
+    "I have never once used the right screwdriver.",
+    "The manual was in nine languages. None of them helped.",
+    "I kept the box it came in. I kept all the boxes.",
+    "There's a screw left over. We don't talk about him.",
+    "I soldered it upside down. It's an art piece now.",
+    "I burned you a CD. Track four skips. Track four is the good one.",
+    "I have a second job. I can't tell you about it. It's lunches.",
+    "The encyclopedia stopped at volume M. I know nothing about owls.",
+    "The cloud is somebody's basement. I've been to the basement.",
+    "We bought the cheap one. We're going on a journey.",
+    "The radio store used to sell resistors. Now it's a gym.",
+    "I put googly eyes on the multimeter. Accuracy went up.",
+    "If it's stupid and it works, take a picture before it stops.",
+    "Somebody touched the thermostat. My dad can feel it from here.",
+    "I hid the good tweezers. From me. It's going great.",
+    "My browser has nine toolbars. I installed zero of them.",
+    "I'm not lost. The map is early.",
+    "There used to be a number you could call for the time. I miss that guy.",
+    "Everybody's uncle worked at the video game company. Every uncle.",
 };
 
 static const char* const ENCOURAGE_LINES[] = {
@@ -392,10 +427,17 @@ static const char* const ONBOARD_LINES[] = {
     "All zeroes down there means nothing's around. A match flips it to a big flashing ALERT.",
 #if defined(STICKS3)
     "Down there: SCAN looks around, LOG shows history, FOB is keychain mode.",
-    "Just want the data? Settings > TERMINAL MODE swaps me for a dashboard. No hard feelings.",
+    "Settings > NEWSROOM is my TV show! The news about what's near you. TERMINAL MODE is just the data.",
 #else
     "Down there: SCAN looks around, LOG shows history, and MODE changes the channel.",
-#if !defined(SQW_STEPPING_STONE)
+#if SQW_GRID
+    "One of them is NEWSROOM. It's my TV show! The news about what's near you. Also movies.",
+#if defined(SENSE_CYD_APP)
+    "Also in there: just the data, a desk clock, and RADIO TOOLS that feel people move.",
+#else
+    "Also in there: just the data, and a desk clock. Pick SQUACHY to get me back.",
+#endif
+#elif !defined(SQW_STEPPING_STONE)
     "First channel: NEWSROOM. It's my TV show! The news about what's near you. Also movies.",
     "Keep pressing MODE for just the data, then a desk clock, then me again.",
 #else
@@ -427,7 +469,13 @@ static const uint8_t  ONBOARD_N        = sizeof(ONBOARD_LINES) / sizeof(ONBOARD_
 // walkthrough's bubble. See armNewsTip().
 static const char* const NEWSTIP_LINES[] = {
     "Hey! Did anybody tell you I have a TV show? It's the news, about whatever is near you.",
+#if defined(STICKS3)
+    "There's ads. There's movies. Settings > NEWSROOM to watch. Side button gets you back to me.",
+#elif SQW_GRID
+    "There's ads. There's movies. It's under MODE. So am I, when you want me back.",
+#else
     "There's ads. There's movies. Press MODE to watch, and keep pressing it to get back to me.",
+#endif
 };
 static const uint8_t  NEWSTIP_N        = sizeof(NEWSTIP_LINES) / sizeof(NEWSTIP_LINES[0]);
 static const uint32_t NEWSTIP_AFTER_MS = 20000;  // let the board settle first
@@ -759,7 +807,7 @@ static uint32_t s_legendaryUntil = 0;
 // dedicated init() — there wasn't one before and every event already
 // funnels through trigger()), plus a little floating-heart flourish
 // while the "petted" reaction is showing.
-static Preferences s_petPrefs;
+static DryPrefs s_petPrefs;
 static bool        s_petPrefsLoaded = false;
 static uint32_t    s_petCount       = 0;
 // How he has been treated: the days, so it outlasts a restart. Fourteen
@@ -925,15 +973,6 @@ static uint8_t s_shadeDrop = 0;
 // When the current double-take started, or 0. See the DT_ constants
 // and the offset computed in tick().
 static uint32_t s_dtStart = 0;
-// Gum bubble: when the current one started inflating. GROW then POP;
-// the mood outlasts both slightly so he gets a beat afterward.
-static const uint32_t GUM_GROW_MS_BASE = 1200;
-static uint32_t       GUM_GROW_MS = 1200;
-static const uint32_t GUM_HOLD_MS_BASE = 600;
-static uint32_t       GUM_HOLD_MS = 600;    // full size, wobbling, before it goes
-static const uint32_t GUM_POP_MS_BASE = 400;
-static uint32_t       GUM_POP_MS = 400;
-static uint32_t s_gumStart = 0;
 // Waking stretch: anchored to its own start rather than to now %
 // STRETCH_MS, so the yawn peaks in the middle of the pose instead of
 // wherever the clock happened to be when he woke up.
@@ -966,7 +1005,7 @@ static uint8_t s_walkBeat = 0;
 // which sweep he is on and cannot be asked for directly.
 static const uint32_t SHOW_STEP_MS_BASE = 2200;
 static uint32_t       SHOW_STEP_MS = 2200;
-static const uint8_t  SHOW_N       = 22;
+static const uint8_t  SHOW_N       = 30;
 static bool     s_showOff   = false;
 static uint32_t s_showStart = 0;
 static uint8_t  s_showIdx   = 0xFF;
@@ -1016,6 +1055,7 @@ enum class Throw : uint8_t { NONE, AIR, SIT, WALK };
 static Throw    s_thPhase = Throw::NONE;
 static float    s_thX = 0, s_thY = 0, s_thVX = 0, s_thVY = 0;  // body cx, head top
 static uint32_t s_thLast = 0, s_thAt = 0, s_thPhaseAt = 0;
+static float    s_thTop = 0.0f;           // how far up the throw he is, 0..1
 static uint32_t s_thSqAt = 0;            // the last floor bounce, for the squash
 static float    s_thSqK = 0, s_thHard = 0;
 static uint8_t  s_thBounces = 0;
@@ -1035,10 +1075,8 @@ static uint32_t s_duckUntil    = 0;
 static uint32_t s_duckCooldown = 0;
 
 // ---- the idle-life pack ---------------------------------------------
-// Lean and peek: slides toward one edge to listen, holds, snaps back.
+// Leaning into a pat on the head.
 static uint32_t s_leanStart = 0;
-static int8_t   s_leanDir   = 1;
-static const uint32_t LEAN_MS = 2600;
 // Shake it off: a quick shudder after a deauth, an evil twin or a hacker
 // tool, once the double-take has finished with him.
 static uint32_t s_shakeStart = 0;
@@ -1133,6 +1171,31 @@ static const char* pick(const char* const* arr, int n) {
     return PickLine::from(s_said, arr, n, (uint32_t)random(0, 32767));
 }
 template <size_t N> static const char* pick(const char* const (&arr)[N]) { return pick(arr, (int)N); }
+// Everything he can say about nothing in particular, as one deck: any line not
+// said lately is as likely as any other, and once they have all gone round it is
+// the one from longest ago. quiet: nothing in range, so he may say so. bored:
+// and nobody has touched him for a while either.
+static const char* chatter(bool quiet, bool bored) {
+    struct Pool { const char* const* line; uint8_t n; uint8_t when; };        // when: 0 any time, 1 quiet, 2 bored
+#define DECK(a, w) { a, (uint8_t)(sizeof(a) / sizeof(a[0])), w }
+    static const Pool POOLS[] = {
+        DECK(IDLE_LINES, 0), DECK(ENCOURAGE_LINES, 0), { NOIR_LINES, (uint8_t)(NOIR_LINES_N - NOIR_QUIET), 0 },
+        { NOIR_LINES + NOIR_LINES_N - NOIR_QUIET, NOIR_QUIET, 1 }, DECK(WATCHING_LINES, 1), DECK(RELAXED_MOOD_LINES, 2), DECK(BORED_LINES, 2),
+    };
+#undef DECK
+    const char* best = "";
+    int bestAge = -1, ties = 0;
+    for (const Pool& p : POOLS) {
+        if (p.when > (bored ? 2 : quiet ? 1 : 0)) continue;
+        for (uint8_t k = 0; k < p.n; k++) {
+            const int a = s_said.age(p.line[k]);
+            if (a > bestAge) { bestAge = a; best = p.line[k]; ties = 1; }
+            else if (a == bestAge && random(0, ++ties) == 0) best = p.line[k];
+        }
+    }
+    s_said.note(best);
+    return best;
+}
 
 // True while the idle roll below is choosing a line. BANTER's IMPORTANT
 // setting drops what it says and keeps what it does: the moods, the walks
@@ -1145,13 +1208,26 @@ static uint8_t s_nextTone = 0, s_bubbleTone = 0;
 static Squachy::IdleProvider s_idleProvider = nullptr;
 static const char* s_noticeLine = nullptr;
 
+static bool s_gagLine = false;     // the line being said belongs to the gag that is running
+static bool gagging();
+static bool lifeOn();
+static void stopGag();
+// Nearer or further for a moment, outside the gags: see zoomK().
+enum class Zoom : uint8_t { NONE, CATCH, PAT, BIG, HELLO };
+static Zoom     s_zoom = Zoom::NONE;
+static uint32_t s_zoomAt = 0;
+static void zoomTo(Zoom z, uint32_t now);
+static void zoomCatch(bool big, uint32_t now);
+static bool s_lineLow = false;     // up close: the words go under his chin, not on his hair
 static void say(const char* line, uint32_t ms) {
     if (!line || !*line || (s_idleRoll && Settings::banter() == 0)) return;
+    if (!s_gagLine) stopGag();     // anything else he has to say comes first
+    s_lineLow   = s_zoom != Zoom::NONE && s_zoom != Zoom::HELLO;     // coming up close: under his chin
     bubbleText  = line;
     bubbleStart = millis();
     ms = tempo(ms);
     if (ms < PickLine::readMs(line)) ms = PickLine::readMs(line);   // to the end, at any speed
-    bubbleUntil = bubbleStart + ms;
+    bubbleUntil = bubbleStart + Settings::readingMs(ms);
     s_bubbleTone = s_nextTone;
     s_nextTone   = 0;
 }
@@ -1198,6 +1274,7 @@ static bool someoneNear(uint32_t now, int8_t* rssi = nullptr, const char** name 
 // Every bubble stays up at least this long, no matter which line fires.
 // say() scales it with the rest; scaled here as well it came to half.
 static const uint32_t MIN_BUBBLE_MS = 5000;
+static void lifeFeel(uint8_t mood, uint32_t now);         // squachy_life.inc: something happened, and it shows
 
 // Curated, cycle-through options rather than free-text entry — there's
 // no keyboard UI on this device worth building just for a nickname.
@@ -1209,25 +1286,6 @@ static const char* const STRETCH_LINES[] = {
     "Something popped. It'll be fine. It was load-bearing.",
     "I'm three hundred pounds of rest and regret.",
     "Who changed the date while I was out?",
-};
-static const char* const GUM_LINES[] = {
-    "Watch this.",
-    "Bubblegum. Standard issue.",
-    "Been saving this one.",
-    "Perfectly good stakeout snack.",
-    "Found this gum. Don't ask where.",
-    "Doctor said no gum. Doctor's not here. Doctor's a podcast.",
-    "It's structural gum now.",
-};
-static const char* const LEAN_LINES[] = {
-    "Did you hear that?",
-    "Hold on. Something's out there.",
-    "Shh. Listening.",
-    "That was a noise. That was definitely a noise.",
-    "Is that a drone or a really committed bee?",
-    "Do NOT look now. Okay, look. No. Too obvious.",
-    "I heard a relay click. Or my knee.",
-    "Somewhere, a garage door knows something.",
 };
 static const char* const TRIP_LINES[] = {
     "Who put that there?",
@@ -1318,16 +1376,6 @@ static const char* const DUCK_LINES[] = {
     "Who keeps launching those things?",
     "Missed me, chrome-wing.",
 };
-static const char* const JUGGLE_LINES[] = {
-    "Look what I caught.",
-    "Three at once. Casual.",
-    "Busy out there, huh?",
-    "Juggling the evidence.",
-    "I went to clown college. For the parking.",
-    "Don't clap. If you clap I look.",
-    "Exhibits A, B and oh no.",
-};
-
 static const char* const NICKNAMES[] = {
     "SQUACHY", "BIGSY", "FOOTS", "STOMPER", "SHADOW",
     "TRACKER", "CHONK", "WOODS", "YETI", "SASSY",
@@ -2044,6 +2092,7 @@ void trigger(Event evt, DetectionType dt, uint32_t lifetimeTotal, uint32_t hitCo
                 }
             }
             s_lastDetectionAt   = now;
+            lifeFeel(4, now);                                    // jumpy
             s_haveLastDetection = true;
             s_sessionDetections++;
             if (s_sessionDetections > s_bestSessionCount) {
@@ -2141,6 +2190,8 @@ void trigger(Event evt, DetectionType dt, uint32_t lifetimeTotal, uint32_t hitCo
                     say(s_detBuf, 5500);
                 }
             }
+            // A milestone brings him right up to the glass.
+            zoomCatch(hit > 0, now);
             break;
         }
         case Event::LOG_OPENED: {
@@ -2192,6 +2243,7 @@ void trigger(Event evt, DetectionType dt, uint32_t lifetimeTotal, uint32_t hitCo
             }
             mood = Mood::BOUNCE;
             moodUntil = now + tempo(1200);
+            zoomTo(Zoom::PAT, now);
             s_petFxStart = now;
             s_petFxUntil = now + 1900;
             ensurePrefsLoaded();
@@ -2199,6 +2251,7 @@ void trigger(Event evt, DetectionType dt, uint32_t lifetimeTotal, uint32_t hitCo
             s_petsDirtyAt = now | 1u;   // saved by tick() once the petting stops
             noteTreat(false);
 
+            lifeFeel(1, now);                                    // great
             uint32_t hit = 0;
             for (uint8_t i = 0; i < PET_MILESTONES_N; i++) {
                 if (s_petCount == PET_MILESTONES[i]) hit = PET_MILESTONES[i];
@@ -2211,7 +2264,6 @@ void trigger(Event evt, DetectionType dt, uint32_t lifetimeTotal, uint32_t hitCo
                 // A head pat: he leans into it rather than hopping.
                 mood = Mood::IDLE;
                 s_leanStart = now;
-                s_leanDir   = 0;
                 say(pick(TICKLE_HEAD_LINES), MIN_BUBBLE_MS);
             } else if (s_tapZone == 2 && random(0, 2) == 0) {
                 // The belly: a giggle, which is a faster, smaller bounce.
@@ -2241,6 +2293,7 @@ void trigger(Event evt, DetectionType dt, uint32_t lifetimeTotal, uint32_t hitCo
             s_lastTouchAt = now; s_ignoredSaid = false;
             mood = Mood::BOUNCE;
             moodUntil = now + tempo(900);
+            zoomTo(Zoom::PAT, now);
             s_petFxStart = now;
             s_petFxUntil = now + 1400;
             static uint32_t lastLineAt = 0;
@@ -2327,6 +2380,7 @@ static void launch(float vx, float vy, uint32_t now) {
     mood = Mood::SHOCKED;
     moodUntil = now + 1600;
     noteTreat(true);
+    lifeFeel(3, now);                                            // grumpy
     say(s_treat.throwDay && s_treat.throwDay == today16() && s_treat.throwsThatDay == 3 ? "THAT'S THREE! I'M STARTING A LIST!" : pick(THROW_LINES), MIN_BUBBLE_MS);
     Sound::play(Sound::Id::THROW);
 }
@@ -2359,6 +2413,7 @@ void release() {
 }
 
 void toasterNear(int x, int y) {
+    if (lifeOn()) return;                    // busy: let it fly over
     if (s_lastCx <= -9999) return;              // never drawn yet
     const uint32_t now = millis();
     if (now < s_duckCooldown) return;
@@ -2390,9 +2445,6 @@ void setTempo(uint8_t pct) {
     WALK_CYCLE_MS    = tempo(WALK_CYCLE_MS_BASE);
     WALK_DURATION_MS = WALK_CYCLE_MS * WALK_CYCLES;
     WATCH_EVERY_MS   = tempo(WATCH_EVERY_MS_BASE);
-    GUM_GROW_MS      = tempo(GUM_GROW_MS_BASE);
-    GUM_HOLD_MS      = tempo(GUM_HOLD_MS_BASE);
-    GUM_POP_MS       = tempo(GUM_POP_MS_BASE);
     STRETCH_MS       = tempo(STRETCH_MS_BASE);
     SHOW_STEP_MS     = tempo(SHOW_STEP_MS_BASE);
     DROP_MS          = tempo(DROP_MS_BASE);
@@ -2400,6 +2452,7 @@ void setTempo(uint8_t pct) {
 }
 
 void startShowOff() {
+    stopGag();
     s_showOff   = true;
     s_showStart = millis();
     s_showIdx   = 0xFF;          // no step armed yet, so the first one arms
@@ -2417,6 +2470,7 @@ void wanderNow(int8_t dir) {
 
 void stopShowOff() {
     if (!s_showOff) return;
+    stopGag();
     s_showOff   = false;
     s_showWB    = -1;
     s_grabbed   = false;
@@ -2579,10 +2633,12 @@ static const int CORNER_W    = 30;   // icon box plus a pixel of air
 static const int CORNER_H    = 20;   // ICON_BOX_H over in theme.cpp
 
 static int s_riseTo = -1;
+static int s_lowTop = -1, s_botLimit = 10000;     // where a low bubble starts, and the last row it may use
 static int s_sinkTo = -1;
 void setBubbleRiseTo(int y) { s_riseTo = y; }
 void setBubbleSinkTo(int y) { s_sinkTo = y; }
 static int risenBubbleTop(int topY, int bx, int bw, int screenW, int bh) {
+    if (s_lowTop >= 0) return s_lowTop < s_botLimit - bh ? s_lowTop : s_botLimit - bh;
     if (s_sinkTo >= 0) {
         const int y = s_sinkTo - bh;
         return y < 1 ? 1 : y;
@@ -2630,6 +2686,16 @@ static void drawBubbleTail(TFT_eSPI& t, int bx, int bw, int ybot, int tailX) {
 // tailX: where the tail should point, or NO_TAIL for none.
 static const int NO_TAIL = -10000;
 
+// A bubble keeps off the glasses of whoever says it. On the big panels the
+// words are drawn at twice the size and start under the counters, so two lines
+// came down over them. The caller says which row they start on; a bubble that
+// would reach it tries the whole width of the screen, then its lines closer
+// together, then goes under his chin. One that was clear is left as it was.
+struct BubbleFit { bool wide, snug, low; uint8_t down; int16_t row; };   // down: sizes smaller; row -1: placed as it always was
+static const BubbleFit FIT_AS_WAS = { false, false, false, 0, -1 };
+static BubbleFit s_fit = FIT_AS_WAS, s_ownFit = FIT_AS_WAS;
+static int s_glassTop = -1, s_chinRow = -1;                       // -1: nothing to keep off
+
 // Font 2 for what he says: the 16-row proportional face, about one and a
 // half times the 6x8 font the rest of the UI is laid out in. The bubble is
 // the one piece of text on the main screen that is READ rather than
@@ -2657,8 +2723,10 @@ static bool        s_cameoBub = false;                     // drawWaving()'s las
 static int         s_cameoBX = 0, s_cameoBY = 0, s_cameoBW = 0, s_cameoBH = 0;
 static const char* s_ownLine = nullptr;                    // tick()'s bubble this frame, for redrawOwnBubble()
 static int         s_ownCx = 0, s_ownTopY = 0, s_ownTail = 0;
+static int         s_bubbleAt = -1;                         // redrawOwnBubble(): the row it was drawn on, not worked out again
+static int         s_bubbleRow = -1, s_ownRow = -1;         // ...the last bubble's, and his own this frame
 static const char* s_deferLine   = nullptr;
-static int         s_deferCx = 0, s_deferY = 0, s_deferTail = 0;
+static int         s_deferCx = 0, s_deferY = 0, s_deferTail = 0, s_deferGlass = -1, s_deferChin = 0;
 
 // The bubble's face for `text`. Above the size the board was built with
 // (FONTS > BUBBLES), a line that would run out of the bubble's lines steps
@@ -2680,6 +2748,7 @@ static void speechFace(TFT_eSPI& t, const char* text) {
     }
 }
 
+static BubbleFit fitBubble(TFT_eSPI& t, int cx, int topY, const char* text, bool mayRise, bool tail);
 static void drawBubble(TFT_eSPI& t, int cx, int topY, const char* text,
                        uint32_t now, bool mayRise = false, int tailX = NO_TAIL) {
     if (s_bubbleHeld) return;
@@ -2689,11 +2758,67 @@ static void drawBubble(TFT_eSPI& t, int cx, int topY, const char* text,
         const uint8_t n = Theme::wrapText(t, text, s_spanW - 12, lines, SPAN_MAX_LINES);
         if (s_spanH ? 6 + n * (Theme::speechTextH() * Theme::speechScale() + 1) > s_spanH : n > 2) Theme::speechFontSmaller(t);
     }
-    drawBubbleIn(t, cx, topY, text, now, mayRise, tailX);
+    if (s_bubbleAt >= 0) {
+        s_fit = s_ownFit;
+        for (uint8_t i = 0; i < s_fit.down; i++) Theme::speechFontSmaller(t);
+    }
+    else if (s_glassTop < 0 || s_spanW) s_fit = FIT_AS_WAS;
+    else s_fit = fitBubble(t, cx, topY, text, mayRise, tailX != NO_TAIL);
+    drawBubbleIn(t, cx, topY, text, now, mayRise, s_fit.low ? NO_TAIL : tailX);
     Theme::bubbleFontOff(t);
     t.setTextSize(1);
 }
 
+// The widest a wrapped bubble gets. On the large panels it keeps between the
+// corner icons, so it can rise over the tiles like a one-liner does
+// (risenBubbleTop) -- unless it starts below them anyway and needs the room.
+static int bubbleMaxW(int screenW, int k, bool wide) {
+    const int between = screenW - 2 * CORNER_W - 2, all = screenW - 16;
+    return k > 1 && !wide && all > between ? between : all;
+}
+// Lines closer together: the blank rows font 2 keeps over and under its letters.
+static int snugRows(int k, bool snug) { return snug && Theme::speechTextH() == 16 ? 2 * k : 0; }
+
+static BubbleFit fitBubble(TFT_eSPI& t, int cx, int topY, const char* text, bool mayRise, bool tail) {
+    const int screenW = t.width(), under = s_riseTo > 1 ? s_riseTo : 1;      // never onto the counters
+    BubbleFit last = FIT_AS_WAS;
+    for (uint8_t down = 0; ; down++) {
+        const int k = Theme::speechScale(), lineH = Theme::speechTextH() * k + 1;
+        t.setTextSize(k);
+        const int tw = t.textWidth(text);
+        BubbleFit low = FIT_AS_WAS;
+        int bws[2] = { 0, 0 }, ns[2] = { 0, 0 };                             // each width is measured once, if it is needed
+        for (uint8_t i = 0; i < 4; i++) {
+            BubbleFit f = { (i & 1) != 0, (i & 2) != 0, false, down, 0 };
+            const int maxW = bubbleMaxW(screenW, k, f.wide);
+            if (f.wide && (ns[0] == 1 || maxW == bws[0])) continue;          // no wider than it was
+            int& bw = bws[f.wide]; int& n = ns[f.wide];
+            if (!n) {
+                char lines[BUBBLE_MAX_LINES][48];
+                n  = tw <= maxW - 10 ? 1 : Theme::wrapText(t, text, maxW - 10, lines, k > 1 ? BUBBLE_MAX_LINES : 2);
+                bw = tw <= maxW - 10 ? tw + 10 : maxW;
+            }
+            const int bh = 6 + n * lineH - (n > 1 ? 0 : 1) - (n + 1) * snugRows(k, f.snug);
+            int bx = cx - bw / 2;
+            if (bx + bw > screenW - 2) bx = screenW - 2 - bw;
+            if (bx < 2) bx = 2;
+            const int clear = s_glassTop - bh - (tail ? 3 : 0);              // the lowest row it may start on
+            int by = topY;
+            if (mayRise) by = risenBubbleTop(topY, bx, bw, screenW, bh);
+            else { if (by > clear) by = clear; if (by < under) by = under; } // a visitor's sits on his own head
+            f.row = (int16_t)by;
+            if (by <= clear && !(f.wide && by < CORNER_H)) return f;         // that wide, only from under the corner buttons
+            f.low = true;
+            f.row = (int16_t)s_chinRow;
+            if (low.row < 0 && s_chinRow + bh <= s_botLimit) low = f;
+            f.row = (int16_t)(s_botLimit - bh);
+            last  = f;
+        }
+        if (low.row >= 0) return low;
+        if (!Theme::speechAboveNormal()) return last;
+        Theme::speechFontSmaller(t);                                         // FONTS > BUBBLES is up: back toward the usual size
+    }
+}
 
 static void drawBubbleIn(TFT_eSPI& t, int cx, int topY, const char* text,
                          uint32_t now, bool mayRise, int tailX) {
@@ -2705,30 +2830,27 @@ static void drawBubbleIn(TFT_eSPI& t, int cx, int topY, const char* text,
     t.setTextSize(k);
     t.setTextWrap(false);
     int screenW = t.width();
-    int maxW = screenW - 16;   // widest a wrapped bubble is allowed to get
-    // On the large panels a wrapped bubble keeps between the corner icons, so
-    // it can rise over the tiles like a one-liner does (risenBubbleTop) --
-    // full width, it stayed under them, and at double size that put it
-    // across the top of his head.
-    if (k > 1 && maxW > screenW - 2 * CORNER_W - 2) maxW = screenW - 2 * CORNER_W - 2;
+    const BubbleFit fit = s_fit;      // see fitBubble()
+    const int cut = snugRows(k, fit.snug);
+    int maxW = bubbleMaxW(screenW, k, fit.wide);
     if (s_spanW) maxW = s_spanW - 2;
     int tw = t.textWidth(text);
 
     if (tw <= maxW - 10) {
         // Fits on one line -- the original compact box.
         int bw = tw + 10;
-        int bh = Theme::speechTextH() * k + 6;
+        int bh = Theme::speechTextH() * k + 6 - 2 * cut;
         int bx = cx - bw / 2;
         if (bx + bw > screenW - 2) bx = screenW - 2 - bw;
         if (bx < 2) bx = 2;
         if (s_spanW) { if (bx + bw > s_spanX + s_spanW) bx = s_spanX + s_spanW - bw; if (bx < s_spanX) bx = s_spanX; }
-        const int by = s_spanW ? s_spanY : mayRise ? risenBubbleTop(topY, bx, bw, screenW, bh) : topY;
+        const int by = s_bubbleAt >= 0 ? s_bubbleAt : s_spanW ? s_spanY : fit.row >= 0 ? fit.row : mayRise ? risenBubbleTop(topY, bx, bw, screenW, bh) : topY; s_bubbleRow = by;
         if (bubblePop(t, bx, by, bw, bh, now)) return;
         t.fillRoundRect(bx, by, bw, bh, 3, Theme::BG);
         t.drawRoundRect(bx, by, bw, bh, 3, Theme::VAPOR_PINK);
         if (s_bubbleTone == 1) t.drawRoundRect(bx - 1, by - 1, bw + 2, bh + 2, 4, Theme::AMBER);
         t.setTextColor(s_bubbleTone == 2 ? Theme::W95_LIGHT : Theme::WHITE, Theme::BG);
-        t.setCursor(bx + 5, by + 3 + Theme::speechAscent());
+        t.setCursor(bx + 5, by + 3 - cut + Theme::speechAscent());
         t.print(text);
         lastBubbleX = bx;
         lastBubbleY = by;
@@ -2748,7 +2870,7 @@ static void drawBubbleIn(TFT_eSPI& t, int cx, int topY, const char* text,
     if (bx < 2) bx = 2;
     if (bx + bw > screenW - 2) bx = screenW - 2 - bw;
     if (s_spanW) bx = s_spanX + (s_spanW - bw) / 2;
-    else if (k > 1) {   // between the corner icons wherever he stands, so it still rises
+    else if (k > 1 && !fit.wide) {   // between the corner icons wherever he stands, so it still rises
         if (bx < CORNER_W + 1) bx = CORNER_W + 1;
         if (bx + bw > screenW - CORNER_W - 1) bx = screenW - CORNER_W - 1 - bw;
     }
@@ -2756,14 +2878,14 @@ static void drawBubbleIn(TFT_eSPI& t, int cx, int topY, const char* text,
     char lines[SPAN_MAX_LINES][48];
     uint8_t n = Theme::wrapText(t, text, bw - 10, lines, s_spanW ? SPAN_MAX_LINES : k > 1 ? BUBBLE_MAX_LINES : 2);
 
-    const int lineH = Theme::speechTextH() * k + 1;
-    int bh = 3 + (int)n * lineH + 3;
+    const int lineH = Theme::speechTextH() * k + 1 - cut;
+    int bh = 3 + (int)n * lineH + 3 - cut;
 
     // Asked the same question, and the width answers it: a wrapped box is
     // always too wide to clear the corners, so this always returns topY.
     // Written as the same call rather than a hardcoded topY so that if the
     // wrap width ever narrows, this starts rising on its own.
-    const int by = s_spanW ? s_spanY : mayRise ? risenBubbleTop(topY, bx, bw, screenW, bh) : topY;
+    const int by = s_bubbleAt >= 0 ? s_bubbleAt : s_spanW ? s_spanY : fit.row >= 0 ? fit.row : mayRise ? risenBubbleTop(topY, bx, bw, screenW, bh) : topY; s_bubbleRow = by;
     if (bubblePop(t, bx, by, bw, bh, now)) return;
     t.fillRoundRect(bx, by, bw, bh, 3, Theme::BG);
     t.drawRoundRect(bx, by, bw, bh, 3, Theme::VAPOR_PINK);
@@ -2771,7 +2893,7 @@ static void drawBubbleIn(TFT_eSPI& t, int cx, int topY, const char* text,
     t.setTextColor(s_bubbleTone == 2 ? Theme::W95_LIGHT : Theme::WHITE, Theme::BG);
     for (uint8_t i = 0; i < n; i++) {
         int lw = t.textWidth(lines[i]);
-        t.setCursor(bx + (bw - lw) / 2, by + 3 + i * lineH + Theme::speechAscent());
+        t.setCursor(bx + (bw - lw) / 2, by + 3 - cut + i * lineH + Theme::speechAscent());
         t.print(lines[i]);
     }
     lastBubbleX = bx;
@@ -2871,7 +2993,7 @@ static void advanceOnboarding(bool tapped) {
         return;
     }
     bubbleText  = obLine(s_onboardStep);
-    bubbleUntil = millis() + ONBOARD_STEP_MS;
+    bubbleUntil = millis() + Settings::readingMs(ONBOARD_STEP_MS);
 }
 
 static void startOnboardingInternal() {
@@ -2881,7 +3003,7 @@ static void startOnboardingInternal() {
     s_onboardStep   = 0;
     mood            = Mood::IDLE;
     bubbleText      = ONBOARD_LINES[0];
-    bubbleUntil     = millis() + ONBOARD_STEP_MS;
+    bubbleUntil     = millis() + Settings::readingMs(ONBOARD_STEP_MS);
 }
 
 void replayIntro() {
@@ -3442,6 +3564,14 @@ void chooseAlleyCat() {
     s_petPrefs.putUChar("petSel", s_petSel);
 }
 
+// The same stand-in petChoice() gives while her card is out.
+void putAlleyCatAway() {
+    ensurePrefsLoaded();
+    if ((PetId)s_petSel != PetId::ALLEY_CAT) return;
+    s_petSel = (uint8_t)(s_petUnlocked ? PetId::SHAGGY : PetId::OFF);
+    s_petPrefs.putUChar("petSel", s_petSel);
+}
+
 void relockMeaty() {
     ensurePrefsLoaded();
     s_meatyUnlocked = false;
@@ -3548,7 +3678,7 @@ void togglePet() {
     s_petPrefs.putUChar("petSel", s_petSel);
 }
 
-bool isHeld() { return s_grabbed || s_dangle; }
+bool isHeld() { return (s_grabbed || s_dangle) && !Settings::boringMode(); }   // caught mid-air by a switch to a mode without him, he never lands, and the menu icon waited for him
 
 // The owl on the FIRE background asked WHAT REEKS?! and got tapped for it.
 // Like the shark, not silent the second time: the owl is always right.
@@ -3792,11 +3922,10 @@ void unlockAllOutfits() {
 // Flavor pools for scanReaction() -- separate from the normal idle-
 // chatter rotation (DET_LINES etc.) since these are tied to a specific
 // screen's specific moments, not rolled at random during idle time.
-// STARTED isn't a pool at all, deliberately -- it's the one place a
-// new user learns the long-press-to-watch gesture exists, so it says
-// the same fixed instructional line every single time rather than
-// rolling flavor text that might never mention it.
-static const char* const SCAN_STARTED_LINE = "Tap & hold a result to set a target.";
+// STARTED isn't a pool at all, deliberately -- it says what to do with
+// what it finds, every single time, rather than rolling flavor text that
+// might never mention it.
+static const char* const SCAN_STARTED_LINE = "Listening. Tap a result to open it.";
 static const char* const SCAN_HIT_LINES[] = {
     "Ooh, found one!",
     "Got a hit.",
@@ -3855,18 +3984,6 @@ static const char* const HUNT_STALLED_LINES[] = {
     "Maybe try a lap around the block?",
 };
 
-// Flavor pool for the rare idle Mood::WINK flourish -- a brief
-// fourth-wall break, see its branch in the idle-mood roll below.
-static const char* const WINK_LINES[] = {
-    "Oh -- didn't see you there.",
-    "Yeah, I know you're watching.",
-    "*wink* Just between us.",
-    "Still here. Still watching.",
-    "You and me. And whoever's in the van.",
-    "That wasn't a wink. I've got a dead pixel in there.",
-    "We never spoke. You're holding me, but we never spoke.",
-};
-
 #if SQUACH_MESH
 // ---- SquachMesh: the conversation two Squachys have -------------------
 //
@@ -3886,10 +4003,12 @@ static bool s_company = false;
 void setCompany(bool on) { s_company = on; }
 static float s_sizeBoost = 1.0f;
 void setSizeBoost(float k) { s_sizeBoost = k > 0.0f ? k : 1.0f; }
+static int  s_neighbor = 0;
+void setNeighbor(int px) { s_neighbor = px; }
 static float s_companyShare = 0.5f;
 void setCompanyShare(float share) { s_companyShare = share > 0.0f ? share : 0.5f; }
 bool visiting() { return s_visiting; }
-bool dancing() { return mood == Mood::DANCE; }
+bool dancing() { return mood == Mood::DANCE || (gagging() && !lifeOn()); }
 void setListening(bool v) { s_listening = v; }
 
 static const char* const MEET_HOST_LINES[] = {
@@ -3987,6 +4106,7 @@ static const Exchange HANG_EXCHANGES[] = {
       "It does that."                        },
     { "Nothing on my end.",             "Nor mine. Good.",
       nullptr                                },
+#if !defined(SQW_FLASH_TIGHT)   // fork: the 3.2" stepping stone keeps three, at its flash limit
     { "You always this chatty?",        "You started it.",
       "I did, didn't I."                     },
     { "Nice night for it.",             "Every night's a night for it.",
@@ -4043,7 +4163,6 @@ static const Exchange HANG_EXCHANGES[] = {
       "Has to be."                           },
     { "You ever count them?",           "Every one.",
       "Same."                                },
-#if !defined(SQW_FLASH_TIGHT)   // fork: the 3.2" CYD keeps the first half, at its flash limit
     { "Whose sky is this?",             "Nobody's. That's the appeal.",
       nullptr                                },
     { "Ever want a day off?",           "And miss this?",
@@ -4127,6 +4246,7 @@ static const CtxExchange CTX_EXCHANGES[] = {
     { Ctx::BG, 7,  "Cold enough for you?",        "I'm mostly fur.",              "Show-off." },
     { Ctx::BG, 7,  "Snow's settling.",            "On you, mostly.",              nullptr },
     { Ctx::BG, 7,  "Ever eat it?",                "The snow? Constantly.",        "Respect." },
+#if !defined(SQW_FLASH_TIGHT)   // fork: likewise
     { Ctx::BG, 10, "That sun ever set?",          "Not once. I've watched.",      "Grim." },
     { Ctx::BG, 10, "Nice grid.",                  "Don't look down.",             nullptr },
     { Ctx::BG, 10, "Very eighties.",              "You were there?",              "I'm timeless." },
@@ -4176,6 +4296,7 @@ static const CtxExchange CTX_EXCHANGES[] = {
     { Ctx::BUSY,  0, "Counted %s already.",         "Somebody's popular.",          "Not us." },
     { Ctx::LONG_UP, 0, "Been up %s hours.",         "Sleep's for the weak.",        "I'm very weak." },
     { Ctx::LONG_UP, 0, "%s hours and counting.",    "You blink, I'll watch.",       nullptr },
+#endif
 };
 static const uint8_t CTX_EXCHANGES_N = sizeof(CTX_EXCHANGES) / sizeof(CTX_EXCHANGES[0]);
 
@@ -4311,6 +4432,7 @@ uint32_t lineMs(const char* line) {
 }
 
 uint32_t visitSay(const char* line) {
+    if (lifeOn()) return 0;                    // in the middle of something: the pet can wait
     const uint32_t ms = lineMs(line);
     say(line, ms);
     return ms;
@@ -4777,403 +4899,12 @@ static void voidLid(TFT_eSPI& t, int cx2, int cy, int r, uint8_t k, uint16_t col
     }
 }
 
-// ---- YZZERD: the wizard -----------------------------------------------------
-// A whole costume rather than a hat: robe to the ankles, bell sleeves, a forked
-// beard that hangs round his mouth, a tall collar, and magic -- an orb that
-// circles behind him and in front, over a ring of runes turning on the floor.
-// The magic follows his mood: cyan at rest, red and three times as fast while a
-// detection has him startled, dark and still while he naps.
-//
-// It is drawn in five places, in the order drawBody() reaches them:
-//   the fur block      his arms, legs and torso take the robe's colours
-//   yzBack()           behind him: the rune circle, the far half of the orbit
-//   yzRobe()           over the torso and legs, under the arms
-//   yzBehindHead()     after the arms, before the head: sleeves, collar
-//   yzFront()          from drawOutfit(), last: hands, beard, hat, near orbit
-//
-// Everything that moves is a pure function of the clock, never a stepped
-// position: drawBody() runs more than once a frame on a banded board.
-//
-// Colours are all on the 8-bit panel's ramp (R and G in steps of 36, B in
-// steps of 85), so the boards show what the emulator does.
-constexpr uint16_t yz565(uint8_t r, uint8_t g, uint8_t b) {
-    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-}
-static const uint16_t YZ_ROBE    = yz565(109,   0, 170);
-static const uint16_t YZ_SLEEVE  = yz565(146,  36, 255);
-static const uint16_t YZ_DARK    = yz565( 73,   0,  85);
-static const uint16_t YZ_GOLD    = yz565(255, 219,   0);
-static const uint16_t YZ_LINING  = yz565(182,   0,  85);
-static const uint16_t YZ_BEARD   = yz565(255, 255, 255);
-static const uint16_t YZ_BEARDSH = yz565(182, 182, 170);
-static const uint16_t YZ_MAGIC   = yz565(  0, 255, 255);
-static const uint16_t YZ_ALARM   = yz565(255,  36,  85);
-static const uint16_t YZ_ALARMHI = yz565(255, 219, 170);
-
-static int      s_yzHy = 0;        // the body anchor, for yzBehindHead()/yzFront()
-static int      s_yzGround = 0;    // the row his soles stand on
-static uint16_t s_yzFur = 0;       // his own fur, for the hands
-// Where the arms were when the sleeves went on, before his head was drawn.
-static int      s_yzArm[2][4] = { {0, 0, 0, 0}, {0, 0, 0, 0} };
-
-static uint32_t yzHash(uint32_t v) {
-    v *= 2654435761u; v ^= v >> 15; v *= 2246822519u; v ^= v >> 13;
-    return v;
-}
-
-// A four-pointed star.
-static void yzStar(TFT_eSPI& t, int x, int y, int r, uint16_t c) {
-    const int n = r / 3 > 0 ? r / 3 : 1;
-    t.fillTriangle(x - r, y, x + r, y, x, y - n, c);
-    t.fillTriangle(x - r, y, x + r, y, x, y + n, c);
-    t.fillTriangle(x, y - r, x, y + r, x - n, y, c);
-    t.fillTriangle(x, y - r, x, y + r, x + n, y, c);
-}
-
-static void yzOrb(TFT_eSPI& t, int x, int y, int r, uint16_t c, uint16_t hi) {
-    t.fillCircle(x, y, r + 1, TFT_BLACK);
-    t.fillCircle(x, y, r, c);
-    t.fillCircle(x - r / 3, y - r / 3, r / 3 > 0 ? r / 3 : 1, hi);
-}
-
-// A flat band across a limb, between two percentages of its length, with its
-// own half-width at each end. No round ends: wideLine's made cuffs that read
-// as doughnuts.
-static void yzAcross(TFT_eSPI& t, int x0, int y0, int x1, int y1, int u0, int u1,
-                     int h0, int h1, uint16_t c) {
-    const float dx = (float)(x1 - x0), dy = (float)(y1 - y0);
-    float len = sqrtf(dx * dx + dy * dy); if (len < 1.0f) len = 1.0f;
-    const float nx = -dy / len, ny = dx / len;
-    const float ax = x0 + dx * u0 / 100.0f, ay = y0 + dy * u0 / 100.0f;
-    const float bx = x0 + dx * u1 / 100.0f, by = y0 + dy * u1 / 100.0f;
-    const int a0x = (int)(ax + nx * h0), a0y = (int)(ay + ny * h0), a1x = (int)(ax - nx * h0), a1y = (int)(ay - ny * h0);
-    const int b0x = (int)(bx + nx * h1), b0y = (int)(by + ny * h1), b1x = (int)(bx - nx * h1), b1y = (int)(by - ny * h1);
-    t.fillTriangle(a0x, a0y, a1x, a1y, b0x, b0y, c);
-    t.fillTriangle(a1x, a1y, b0x, b0y, b1x, b1y, c);
-}
-
-// One bell sleeve and its gold cuff, along an arm.
-static void yzSleeve(TFT_eSPI& t, int x0, int y0, int x1, int y1, float scale) {
-    auto S = [scale](int v) { return (int)(v * scale); };
-    yzAcross(t, x0, y0, x1, y1, 48, 88, S(4) + 1, S(6) + 1, TFT_BLACK);
-    yzAcross(t, x0, y0, x1, y1, 50, 78, S(4), S(6) - 1, YZ_SLEEVE);
-    yzAcross(t, x0, y0, x1, y1, 78, 86, S(6) - 1, S(6), YZ_GOLD);
-}
-
-// The colour his magic is in.
-static void yzMagic(Mood m, uint16_t& c, uint16_t& hi) {
-    if (m == Mood::SHOCKED)     { c = YZ_ALARM; hi = YZ_ALARMHI; }
-    else if (m == Mood::SLEEPY) { c = YZ_DARK;  hi = YZ_SLEEVE; }
-    else                        { c = YZ_MAGIC; hi = TFT_WHITE; }
-}
-
-// The orb, the sparks that trail it and the gold one going the other way.
-// Called twice: yzBack() draws whatever is on the far half of its orbit and
-// yzFront() whatever is on the near half, which is what puts him in the middle.
-static void yzOrbit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float scale, bool front) {
-    auto S = [scale](int v) { return (int)(v * scale); };
-    uint16_t mc, mh;
-    yzMagic(m, mc, mh);
-    if (m == Mood::SLEEPY) {
-        // Asleep, the orb comes down and rests by his foot.
-        if (front) yzOrb(t, cx2 + S(22), s_yzGround - S(4), S(4), mc, mh);
-        return;
-    }
-    const uint32_t per = (m == Mood::SHOCKED) ? 1200u : 3600u;
-    const float a0 = (float)(now % per) / (float)per * 6.2831853f;
-    for (int8_t k = 4; k >= 0; k--) {
-        const float a = a0 - (float)k * 0.30f;
-        if ((sinf(a) >= 0.0f) != front) continue;
-        const int x = cx2 + (int)(cosf(a) * S(26)), y = hy + S(20) + (int)(sinf(a) * S(7));
-        if (k == 0) {
-            yzOrb(t, x, y, S(5), mc, mh);
-            // A glint going round inside it, and a halo that breathes.
-            const float g = (float)(now % 900) / 900.0f * 6.2831853f;
-            t.fillRect(x + (int)(cosf(g) * S(2)), y + (int)(sinf(g) * S(2)), 2, 2, mh);
-            if ((now / 300u) & 1u) t.drawCircle(x, y, S(5) + 3, mc);
-        } else {
-            const int r = k == 1 ? S(2) : (k == 2 ? S(1) + 1 : S(1));
-            t.fillCircle(x, y, r, (k & 1) ? mc : mh);
-        }
-    }
-    const float b = -(float)(now % 2300) / 2300.0f * 6.2831853f;
-    if ((sinf(b) >= 0.0f) == front) {
-        const int x = cx2 + (int)(cosf(b) * S(22)), y = hy + S(41) + (int)(sinf(b) * S(4));
-        yzStar(t, x, y, S(3) + 1, TFT_BLACK);
-        yzStar(t, x, y, S(3), YZ_GOLD);
-    }
-}
-
-// Behind him: the rune circle on the floor, and the far half of the orbit.
-static void yzBack(TFT_eSPI& t, int cx2, int hy, int ground, uint32_t now, Mood m, float scale) {
-    auto S = [scale](int v) { return (int)(v * scale); };
-    s_yzGround = ground;
-    uint16_t mc, mh;
-    yzMagic(m, mc, mh);
-    const bool asleep = (m == Mood::SLEEPY), alarm = (m == Mood::SHOCKED);
-    // Two rings of dashes going opposite ways, flattened so they lie on the
-    // ground. Asleep they stop; startled they turn three times as fast.
-    const uint32_t per = alarm ? 2000u : 6000u;
-    const float rot = asleep ? 0.0f : (float)(now % per) / (float)per * 6.2831853f;
-    const int gy = ground - S(1);
-    for (uint8_t ring = 0; ring < 2; ring++) {
-        const int rx = ring == 0 ? S(27) : S(20), ry = ring == 0 ? S(5) : S(3);
-        const uint8_t n = ring == 0 ? 12 : 8;
-        const uint16_t col = (ring == 0 || asleep || alarm) ? mc : YZ_GOLD;
-        for (uint8_t i = 0; i < n; i++) {
-            const float a = (ring == 0 ? rot : -rot * 1.5f) + (float)i * 6.2831853f / (float)n;
-            const float b = a + 6.2831853f / (float)n * 0.55f;
-            wideLine(t, cx2 + (int)(cosf(a) * rx), gy + (int)(sinf(a) * ry),
-                        cx2 + (int)(cosf(b) * rx), gy + (int)(sinf(b) * ry), 2, col);
-            // Every third gap on the outer ring holds a lit bead.
-            if (ring == 0 && !asleep && (i % 3) == 0) {
-                const float c = a - 6.2831853f / (float)n * 0.22f;
-                const int nx = cx2 + (int)(cosf(c) * rx), ny = gy + (int)(sinf(c) * ry);
-                t.fillCircle(nx, ny, S(1) + 1, mc);
-                t.fillRect(nx - 1, ny - 1, 2, 2, mh);
-            }
-        }
-    }
-    if (!asleep) {
-        // Motes lifting off the ring and fading as they climb. Alternate
-        // sides, and only the outer third: nearer the middle is behind him.
-        for (uint8_t i = 0; i < 6; i++) {
-            const uint32_t tt = now + (uint32_t)i * 430u;
-            const uint32_t ph = tt % 1700u;
-            const uint32_t h = yzHash(tt / 1700u * 11u + i);
-            const int side = (i & 1) ? 1 : -1;
-            const int mx = cx2 + side * (S(18) + (int)(h % (uint32_t)(S(9) + 1)));
-            const int my = gy - (int)((h >> 8) % (uint32_t)(S(3) + 1)) - (int)(ph * (uint32_t)S(22) / 1700u);
-            if (ph < 800u) {
-                t.drawFastHLine(mx - 2, my, 5, mc);
-                t.drawFastVLine(mx, my - 2, 5, mc);
-                t.fillRect(mx - 1, my - 1, 3, 3, mh);
-            } else if (ph < 1400u) {
-                t.fillRect(mx - 1, my - 1, 3, 3, mc);
-            } else {
-                t.fillRect(mx, my, 2, 2, mc);
-            }
-        }
-    }
-    if (alarm) {
-        // A ring of light bursting outward along the floor.
-        const uint32_t ph = now % 500u;
-        const int rx = S(27) + (int)(ph * (uint32_t)S(12) / 500u);
-        t.drawEllipse(cx2, gy, rx, (rx * 5) / 27, ph < 300u ? mh : mc);
-    }
-    yzOrbit(t, cx2, hy, now, m, scale, false);
-}
-
-// The robe: over the torso and legs, under the arms.
-static void yzRobe(TFT_eSPI& t, int cx2, int hy, float scale) {
-    auto S = [scale](int v) { return (int)(v * scale); };
-    s_yzHy = hy;
-    const int th  = torsoHalf();
-    const int top = hy + S(22);
-    int hem = hy + S(48);
-    // A crouch sinks the body onto feet that stay where they are; the hem
-    // stops at them rather than going on through the floor.
-    const int lowFoot = (s_footLy > s_footRy) ? s_footLy : s_footRy;
-    if (hem > lowFoot) hem = lowFoot;
-    const int hw = S(17);
-    // Outlined by one copy a pixel bigger all round, not by inked(): that
-    // draws a piece five times, and this is the biggest piece he wears.
-    auto body = [&](int g, uint16_t c) {
-        const int tw = S(th + 1) + g, bw = hw + g;
-        t.fillTriangle(cx2 - tw, top - g, cx2 + tw, top - g, cx2 + bw, hem + g, c);
-        t.fillTriangle(cx2 - tw, top - g, cx2 + bw, hem + g, cx2 - bw, hem + g, c);
-    };
-    body(1, TFT_BLACK);
-    body(0, YZ_ROBE);
-    // A gold hem with studs, and a gold front with three buttons.
-    if (hem > top) {
-        const int y0 = hem - S(3);
-        const int w0 = S(th + 1) + ((hw - S(th + 1)) * (y0 - top)) / (hem - top);
-        t.fillTriangle(cx2 - w0, y0, cx2 + w0, y0, cx2 + hw, hem, YZ_GOLD);
-        t.fillTriangle(cx2 - w0, y0, cx2 + hw, hem, cx2 - hw, hem, YZ_GOLD);
-        t.fillRect(cx2 - S(2), top + 1, S(4), hem - top - S(3), YZ_GOLD);
-        for (int k = 0; k < 3; k++)
-            t.fillRect(cx2 - S(1), hy + S(34) + k * S(4), S(2), S(2), YZ_DARK);
-        for (int k = 1; k <= 3; k++)
-            for (int8_t sg = -1; sg <= 1; sg += 2)
-                t.fillRect(cx2 + sg * k * S(4) - S(1) / 2, hem - S(2), S(1), S(1), YZ_DARK);
-    }
-    // Slippers on the feet as drawn, toes turned out.
-    // (A toe that curled up with a bobble on it came first. At this size it
-    // read as a goblet stood beside each foot.)
-    const int fx[2] = { s_footLx, s_footRx }, fy[2] = { s_footLy, s_footRy };
-    for (int k = 0; k < 2; k++) {
-        const int sg  = k == 0 ? -1 : 1;
-        const int out = (k == 0) ? fx[k] + S(1) : fx[k] + S(12) - S(1);
-        // One copy a pixel bigger for the outline, like the robe.
-        t.fillRoundRect(fx[k] - 1, fy[k] - 1, S(12) + 2, S(6) + 2, 3, TFT_BLACK);
-        t.fillTriangle(out, fy[k] + S(1) - 1, out, fy[k] + S(6), out + sg * (S(5) + 1), fy[k] + S(4), TFT_BLACK);
-        t.fillRect(out + sg * S(5), fy[k] + S(4) - 1, 1, 3, TFT_BLACK);
-        t.fillRoundRect(fx[k], fy[k], S(12), S(6), 2, YZ_DARK);
-        t.fillTriangle(out, fy[k] + S(1), out, fy[k] + S(6) - 1, out + sg * S(5), fy[k] + S(4), YZ_DARK);
-    }
-}
-
-// After the arms, before the head: the sleeves, the collar, the epaulettes.
-static void yzBehindHead(TFT_eSPI& t, int cx2, int hh, float scale) {
-    auto S = [scale](int v) { return (int)(v * scale); };
-    // The sleeves, on the arms as they stand now. His head is drawn after
-    // this and so covers an arm that goes up behind it, sleeve and all.
-    s_yzArm[0][0] = s_armL0x; s_yzArm[0][1] = s_armL0y; s_yzArm[0][2] = s_armL1x; s_yzArm[0][3] = s_armL1y;
-    s_yzArm[1][0] = s_armR0x; s_yzArm[1][1] = s_armR0y; s_yzArm[1][2] = s_armR1x; s_yzArm[1][3] = s_armR1y;
-    for (uint8_t k = 0; k < 2; k++)
-        yzSleeve(t, s_yzArm[k][0], s_yzArm[k][1], s_yzArm[k][2], s_yzArm[k][3], scale);
-    // A tall collar standing up either side of his head, lined in red.
-    for (int8_t sg = -1; sg <= 1; sg += 2) {
-        t.fillTriangle(cx2 + sg * (S(6) - 2), hh + S(26) + 1, cx2 + sg * (S(19) + 2), hh + S(27) + 1,
-                       cx2 + sg * (S(25) + 1), hh + S(3) - 3, TFT_BLACK);
-        t.fillTriangle(cx2 + sg * S(6), hh + S(26), cx2 + sg * S(19), hh + S(27),
-                       cx2 + sg * S(25), hh + S(3), YZ_DARK);
-        t.fillTriangle(cx2 + sg * S(9), hh + S(26), cx2 + sg * S(17), hh + S(26),
-                       cx2 + sg * S(23), hh + S(8), YZ_LINING);
-        wideLine(t, cx2 + sg * S(19), hh + S(27), cx2 + sg * S(25), hh + S(3), S(1) + 1, YZ_GOLD);
-    }
-    // Gold epaulettes, with a fringe.
-    for (int8_t sg = -1; sg <= 1; sg += 2) {
-        const int ex = cx2 + sg * S(14);
-        t.fillEllipse(ex, s_yzHy + S(23), S(6) + 1, S(2) + 1, TFT_BLACK);
-        t.fillEllipse(ex, s_yzHy + S(23), S(6), S(2), YZ_GOLD);
-        for (int k = -1; k <= 1; k++)
-            t.fillRect(ex + k * S(3) - 1, s_yzHy + S(24), 2, S(3), YZ_GOLD);
-    }
-}
-
-// The hat's cone: base to shoulder to tip. cut > 0 keeps only the right-hand
-// part of it, which is the shade.
-// g > 0 is the same cone g pixels bigger all round, for its outline.
-static void yzCone(TFT_eSPI& t, int cx, int hh, float scale, int ox, int oy, uint16_t c, int cut = 0, int g = 0) {
-    static const int8_t SP[3][2] = { {0, 11}, {-13, 5}, {-24, 0} };     // y, half-width
-    if (g) t.drawFastVLine(cx + ox, hh + (int)(SP[2][0] * scale) + oy - g, g, c);
-    for (uint8_t i = 0; i < 2; i++) {
-        const int ay = hh + (int)(SP[i][0] * scale) + oy, by = hh + (int)(SP[i + 1][0] * scale) + oy;
-        const int aw = (int)(SP[i][1] * scale) + g, bw = (int)(SP[i + 1][1] * scale) + g;
-        const int al = cx + ox - aw + (2 * aw * cut) / 100, bl = cx + ox - bw + (2 * bw * cut) / 100;
-        t.fillTriangle(al, ay, cx + ox + aw, ay, cx + ox + bw, by, c);
-        t.fillTriangle(al, ay, cx + ox + bw, by, bl, by, c);
-    }
-}
-
-// Last of all, from drawOutfit(): hands, beard, hat, and the near magic.
-static void yzFront(TFT_eSPI& t, int cx2, int hh, uint32_t now, Mood m, float scale) {
-    auto S = [scale](int v) { return (int)(v * scale); };
-    const uint16_t ink = TFT_BLACK;
-    uint16_t mc, mh;
-    yzMagic(m, mc, mh);
-
-    // Hands, wherever the arms are. An arm drawn after his head (over his
-    // face) has moved since yzBehindHead() dressed it, so it gets its sleeve
-    // here instead.
-    for (int8_t sg = -1; sg <= 1; sg += 2) {
-        const int x0 = sg < 0 ? s_armL0x : s_armR0x, y0 = sg < 0 ? s_armL0y : s_armR0y;
-        const int x1 = sg < 0 ? s_armL1x : s_armR1x, y1 = sg < 0 ? s_armL1y : s_armR1y;
-        const int* was = s_yzArm[sg < 0 ? 0 : 1];
-        if (was[0] != x0 || was[1] != y0 || was[2] != x1 || was[3] != y1)
-            yzSleeve(t, x0, y0, x1, y1, scale);
-        t.fillCircle(x1, y1, S(4) + 1, ink);
-        t.fillCircle(x1, y1, S(4), s_yzFur);
-    }
-
-    // The beard: forked, and hung round his mouth rather than over it, so he
-    // still talks. Outlined by one bigger copy underneath, like the robe.
-    auto fork = [&](int g, uint16_t c) {
-        t.fillRoundRect(cx2 - S(14) - g, hh + S(16) - g, S(5) + 2 * g, S(10) + 2 * g, S(2), c);
-        t.fillRoundRect(cx2 + S(9) - g,  hh + S(16) - g, S(5) + 2 * g, S(10) + 2 * g, S(2), c);
-        t.fillRect(cx2 - S(12) - g, hh + S(22), S(24) + 2 * g, S(5), c);
-        t.fillTriangle(cx2 - S(12) - g, hh + S(26), cx2 + S(1) + g, hh + S(26), cx2 - S(6), hh + S(41) + 2 * g, c);
-        t.fillTriangle(cx2 - S(1) - g, hh + S(26), cx2 + S(12) + g, hh + S(26), cx2 + S(6), hh + S(41) + 2 * g, c);
-    };
-    fork(1, ink);
-    fork(0, YZ_BEARD);
-    t.drawLine(cx2 - S(7), hh + S(27), cx2 - S(6), hh + S(35), YZ_BEARDSH);
-    t.drawLine(cx2 + S(7), hh + S(27), cx2 + S(6), hh + S(35), YZ_BEARDSH);
-    // The moustache, over the top of his mouth.
-    wideLine(t, cx2 - S(1), hh + S(15), cx2 - S(9), hh + S(17), S(3) + 2, ink);
-    wideLine(t, cx2 + S(1), hh + S(15), cx2 + S(9), hh + S(17), S(3) + 2, ink);
-    wideLine(t, cx2 - S(1), hh + S(15), cx2 - S(9), hh + S(17), S(3), YZ_BEARD);
-    wideLine(t, cx2 + S(1), hh + S(15), cx2 + S(9), hh + S(17), S(3), YZ_BEARD);
-
-    // The hat: brim, cone, a shade down the right, gold bands.
-    const int brimY = hh + S(1), brimRx = S(18), brimRy = S(3);
-    // Outlined by one copy a pixel bigger, like the robe and the beard: the
-    // hat is the biggest thing on his head, and four shifted copies of it
-    // under the real one was a tenth of everything he drew.
-    // December 1 to 26 (december.h): a Santa wizard hat -- red, trimmed in
-    // white, a bobble where the star was. The emblem and the gem stay.
-    const bool xmas = December::active(now);
-    const uint16_t hatC = xmas ? (uint16_t)0xD8A3 : YZ_ROBE, hatD = xmas ? (uint16_t)0x9000 : YZ_DARK;
-    const uint16_t trim = xmas ? (uint16_t)TFT_WHITE : YZ_GOLD;
-    t.fillEllipse(cx2, brimY, brimRx + 1, brimRy + 1, ink);
-    yzCone(t, cx2, hh, scale, 0, 0, ink, 0, 1);
-    t.fillEllipse(cx2, brimY, brimRx, brimRy, xmas ? (uint16_t)TFT_WHITE : YZ_ROBE);
-    yzCone(t, cx2, hh, scale, 0, 0, hatC);
-    yzCone(t, cx2, hh, scale, 0, 0, hatD, 62);
-    // Half-width of the cone at yu units above its base.
-    auto coneW = [&](float yu) {
-        return (int)((yu <= 13.0f ? 11.0f - 6.0f * yu / 13.0f : 5.0f - 5.0f * (yu - 13.0f) / 11.0f) * scale);
-    };
-    auto band = [&](float y0, float y1) {
-        const int wa = coneW(y0), wb = coneW(y1);
-        const int ya = hh - (int)(y0 * scale), yb = hh - (int)(y1 * scale);
-        t.fillTriangle(cx2 - wa, ya, cx2 + wa, ya, cx2 + wb, yb, trim);
-        t.fillTriangle(cx2 - wa, ya, cx2 + wb, yb, cx2 - wb, yb, trim);
-    };
-    band(0.5f, 3.5f);
-    band(15.0f, 16.5f);
-    // Gold along the front edge of the brim.
-    for (int dx = -brimRx + 2; dx <= brimRx - 2; dx++) {
-        const int dy = (int)((float)brimRy * sqrtf(1.0f - (float)(dx * dx) / (float)(brimRx * brimRx)));
-        t.drawFastVLine(cx2 + dx, brimY + dy - 2, 2, xmas ? (uint16_t)0xB5B6 : YZ_GOLD);
-    }
-    // A gem in the band and one emblem you can read from across a room, both
-    // lit in whatever colour the magic is.
-    yzOrb(t, cx2, hh - S(2), S(2), mc, mh);
-    yzStar(t, cx2, hh - S(9), S(4) + 1, ink);
-    yzStar(t, cx2, hh - S(9), S(4), YZ_GOLD);
-    t.fillRect(cx2 - 1, hh - S(9) - 1, 3, 3, mc);
-    // The star on the point: gold, flaring white; red and bigger when he is
-    // startled; out when he is asleep.
-    if (xmas) {
-        // The bobble, bouncing a little.
-        const int bob = (int)(fabsf(sinf((float)now / 380.0f)) * (float)S(1));
-        const int br = S(3) + 1;
-        t.fillCircle(cx2, hh - S(25) + bob, br + 1, ink);
-        t.fillCircle(cx2, hh - S(25) + bob, br, TFT_WHITE);
-    } else if (m != Mood::SLEEPY) {
-        const bool alarm = (m == Mood::SHOCKED);
-        const uint32_t pp = alarm ? 300u : 1400u;
-        const bool up = sinf((float)(now % pp) / (float)pp * 6.2831853f) > 0.3f;
-        const int sr = S(3) + (up ? 1 : 0) + (alarm ? S(1) : 0);
-        yzStar(t, cx2, hh - S(25), sr + 1, ink);
-        yzStar(t, cx2, hh - S(25), sr, alarm ? (up ? mh : mc) : (up ? TFT_WHITE : YZ_GOLD));
-    }
-
-    // The near half of the orbit, in front of everything.
-    yzOrbit(t, cx2, s_yzHy, now, m, scale, true);
-    if (m == Mood::WAVE) {
-        // Sparks thrown off his fingers as he waves.
-        for (uint8_t i = 0; i < 4; i++) {
-            const uint32_t tt = now + (uint32_t)i * 110u;
-            const uint32_t ph = tt % 440u;
-            const float a = (float)(yzHash(tt / 440u * 7u + i) % 628u) / 100.0f;
-            const int d = S(5) + (int)(ph * (uint32_t)S(8) / 440u);
-            const int sx = s_armR1x + (int)(cosf(a) * d), sy = s_armR1y + (int)(sinf(a) * d);
-            const int arm = ph < 220u ? 2 : 1;
-            const uint16_t c = ph < 220u ? TFT_WHITE : YZ_MAGIC;
-            t.drawFastHLine(sx - arm, sy, arm * 2 + 1, c);
-            t.drawFastVLine(sx, sy - arm, arm * 2 + 1, c);
-        }
-    }
-}
+#include "squachy_yzzerd.inc"      // YZZERD, and yz565, yzHash and yzAcross, which others borrow
 
 // ---- OVER 9000: the fighter ---------------------------------------------------
 // Gold hair standing up in tall spikes, one lock fallen over his shades, an
 // orange gi with the left sleeve torn off, a blue belt, wristbands and boots,
-// and static crawling all over him. An homage, so a name of its own.
+// and lightning that will not leave him alone. An homage, so a name of its own.
 //
 // Unlocked by a scouter: tap his shades while the Legend's aura is lit and
 // one reads his power level. See scouterTap() and drawScouter().
@@ -5182,7 +4913,7 @@ static void yzFront(TFT_eSPI& t, int cx2, int hh, uint32_t now, Mood m, float sc
 //   furMain        body and legs in the gi's orange; arms stay fur
 //   o9Gi()         over the torso and legs, under the arms
 //   o9BehindHead() after the arms, before the head: the sleeve, the hair
-//   o9Front()      last: wristbands, hands, the fringe, the static
+//   o9Front()      last: wristbands, hands, the fringe, the lightning
 //
 // Outlines are one copy a pixel bigger, never inked()'s five: hair, gi and
 // boots are the biggest pieces he wears, and five copies of them was a third
@@ -5195,12 +4926,14 @@ static const uint16_t O9_GOLD    = yz565(255, 219,   0);
 static const uint16_t O9_GOLDDK  = yz565(219, 146,   0);
 static const uint16_t O9_GOLDHI  = yz565(255, 255, 170);
 static const uint16_t O9_BOLT    = yz565(  0, 219, 255);
+static const uint16_t O9_BOLTDK  = yz565(  0,  73, 255);
 static const uint16_t O9_SCOUTER = yz565(  0, 255,   0);
 static const uint16_t O9_SCOUTDK = yz565(  0, 146,   0);
 
 static int      s_o9Hy = 0, s_o9Ground = 0;
 static uint16_t s_o9Fur = 0;
 static uint32_t s_o9Now = 0;
+static bool     s_o9Flash = false;              // the instant it strikes, his hair goes white-gold
 static int      s_o9Arm[4] = { 0, 0, 0, 0 };    // the right arm, as dressed behind his head
 
 // The hair: spikes drawn behind his head, so his head covers their roots.
@@ -5236,7 +4969,7 @@ static void o9Gi(TFT_eSPI& t, int cx2, int hy, int ground, uint32_t now, float s
     t.fillRoundRect(cx2 - S(th + 2) - 1, top - S(1) - 1, S(2 * th + 4) + 2, by - top + S(3) + 2, S(4), TFT_BLACK);
     t.fillRoundRect(cx2 - S(th + 2), top - S(1), S(2 * th + 4), by - top + S(3), S(4), O9_GI);
     // The undershirt in its V, the lapels, the belt and its knot.
-    t.fillTriangle(cx2 - S(7), top, cx2 + S(7), top, cx2, top + S(11), O9_BLUE);
+    fillTri(t, cx2 - S(7), top, cx2 + S(7), top, cx2, top + S(11), O9_BLUE);
     wideLine(t, cx2 - S(7), top, cx2 + S(1), top + S(12), S(1) + 1, O9_GIDK);
     wideLine(t, cx2 + S(7), top, cx2 - S(1), top + S(12), S(1) + 1, O9_GIDK);
     t.fillRect(cx2 - S(th + 1), by, S(2 * th + 2), S(4), O9_BLUE);
@@ -5244,8 +4977,8 @@ static void o9Gi(TFT_eSPI& t, int cx2, int hy, int ground, uint32_t now, float s
     t.drawFastHLine(cx2 - S(th + 1), by + S(4), S(2 * th + 2), TFT_BLACK);
     inked(TFT_BLACK, O9_BLUE, [&](int ox, int oy, uint16_t c) {
         t.fillRect(cx2 - S(4) + ox, by - S(1) + oy, S(5), S(6), c);
-        t.fillTriangle(cx2 - S(4) + ox, by + S(4) + oy, cx2 - S(1) + ox, by + S(4) + oy, cx2 - S(6) + ox, by + S(12) + oy, c);
-        t.fillTriangle(cx2 - S(2) + ox, by + S(4) + oy, cx2 + S(1) + ox, by + S(4) + oy, cx2 + S(1) + ox, by + S(11) + oy, c);
+        fillTri(t, cx2 - S(4) + ox, by + S(4) + oy, cx2 - S(1) + ox, by + S(4) + oy, cx2 - S(6) + ox, by + S(12) + oy, c);
+        fillTri(t, cx2 - S(2) + ox, by + S(4) + oy, cx2 + S(1) + ox, by + S(4) + oy, cx2 + S(1) + ox, by + S(11) + oy, c);
     });
     // A white disc on his chest, with a mark of his own on it.
     const int ex = cx2 + S(6), ey = top + S(5);
@@ -5285,7 +5018,7 @@ static void o9BehindHead(TFT_eSPI& t, int cx2, int hh, float scale) {
             vx[k] += (vx[k] > mx) - (vx[k] < mx);
             vy[k] += (vy[k] > my) - (vy[k] < my);
         }
-        t.fillTriangle(vx[0], vy[0], vx[1], vy[1], vx[2], vy[2] - 1, TFT_BLACK);
+        fillTri(t, vx[0], vy[0], vx[1], vy[1], vx[2], vy[2] - 1, TFT_BLACK);
     }
     // Each spike is gold down its left and a darker gold down its right, so
     // it reads as a sheaf. The two halves are filled once each -- the left,
@@ -5297,14 +5030,14 @@ static void o9BehindHead(TFT_eSPI& t, int cx2, int hh, float scale) {
         const int ax = cx2 + S(O9_HAIR[i][0]), ay = hh + S(O9_HAIR[i][1]);
         const int bx = cx2 + S(O9_HAIR[i][2]), by = hh + S(O9_HAIR[i][3]);
         const int mx = cx2 + S((O9_HAIR[i][0] + O9_HAIR[i][2]) / 2), my = hh + S((O9_HAIR[i][1] + O9_HAIR[i][3]) / 2);
-        t.fillTriangle(ax, ay, mx, my, tx[i], ty[i], O9_GOLD);
-        t.fillTriangle(ax, ay, bx, by, mx, my, O9_GOLD);
+        fillTri(t, ax, ay, mx, my, tx[i], ty[i], s_o9Flash ? O9_GOLDHI : O9_GOLD);
+        fillTri(t, ax, ay, bx, by, mx, my, s_o9Flash ? O9_GOLDHI : O9_GOLD);
     }
     // The right halves, a light line up the middle, and a glint running up
     // one spike at a time.
     for (uint8_t i = 0; i < 8; i++) {
         const int mx = cx2 + S((O9_HAIR[i][0] + O9_HAIR[i][2]) / 2), my = hh + S((O9_HAIR[i][1] + O9_HAIR[i][3]) / 2);
-        t.fillTriangle(mx, my, cx2 + S(O9_HAIR[i][2]), hh + S(O9_HAIR[i][3]), tx[i], ty[i], O9_GOLDDK);
+        fillTri(t, mx, my, cx2 + S(O9_HAIR[i][2]), hh + S(O9_HAIR[i][3]), tx[i], ty[i], s_o9Flash ? O9_GOLD : O9_GOLDDK);
         t.drawLine(mx, my, tx[i], ty[i], O9_GOLDHI);
     }
     const uint8_t g = (uint8_t)((s_o9Now / 600u) % 8u);
@@ -5313,7 +5046,98 @@ static void o9BehindHead(TFT_eSPI& t, int cx2, int hh, float scale) {
     t.fillRect(mx + (tx[g] - mx) * gp / 600 - 1, my + (ty[g] - my) * gp / 600 - 1, 3, 3, TFT_WHITE);
 }
 
-// Last of all, from drawOutfit(): wristbands, hands, the fringe, the static.
+// One arc of it: a jagged line from a to b that bows out to one side by `bow` and
+// kinks by `jag`. Only its links from `from` to `to`, of eight, are there, which is
+// how it reaches out and how it lets go. fat 2 is a bolt, 1 an arc with forks off
+// it, 0 what is left of one.
+static void o9Zap(TFT_eSPI& t, int ax, int ay, int bx, int by, int bow, int jag, uint32_t seed, int from, int to, int fat, bool big) {
+    static const int N = 8;
+    int x[N + 1], y[N + 1];
+    const int dx = bx - ax, dy = by - ay;
+    int len = (int)sqrtf((float)(dx * dx + dy * dy));
+    if (len < 1) len = 1;
+    if (jag < 2) jag = 2;
+    for (int i = 0; i <= N; i++) {
+        const uint32_t h = yzHash(seed * 31u + (uint32_t)i);
+        const int kink = i == 0 || i == N ? 0 : (((i & 1) != 0) != ((h & 7u) == 0) ? 1 : -1) * (jag / 2 + (int)(h >> 4) % (jag / 2 + 1));
+        const int out = bow * i * (N - i) * 4 / (N * N) + kink;
+        x[i] = ax + dx * i / N - dy * out / len; y[i] = ay + dy * i / N + dx * out / len;
+    }
+    for (int layer = fat == 2 ? 0 : 1; layer < 3; layer++)       // the deep blue round it, the blue, the white
+        for (int i = from; i < to; i++) {
+            if (fat == 2 && layer < 2) { wideLine(t, x[i], y[i], x[i + 1], y[i + 1], layer ? (big ? 5 : 3) : (big ? 8 : 5), layer ? O9_BOLT : O9_BOLTDK); continue; }
+            if (fat && layer == 2 && big) t.drawLine(x[i] + 1, y[i], x[i + 1] + 1, y[i + 1], TFT_WHITE);
+            if (fat && layer == 1 && big) { wideLine(t, x[i], y[i], x[i + 1], y[i + 1], 4, O9_BOLT); continue; }
+            if (layer == 1) {
+                t.drawLine(x[i] + 1, y[i], x[i + 1] + 1, y[i + 1], O9_BOLT);
+                if (fat) t.drawLine(x[i], y[i] + 1, x[i + 1], y[i + 1] + 1, O9_BOLTDK);
+            } else t.drawLine(x[i], y[i], x[i + 1], y[i + 1], TFT_WHITE);
+        }
+    if (fat) for (int i = 2; i < N; i += 3) {
+        if (i < from || i >= to) continue;
+        const uint32_t h = yzHash(seed * 17u + (uint32_t)i);
+        const int s = (bow < 0) != ((h & 3u) == 0) ? -1 : 1, l = jag + (int)(h >> 3) % (jag + 1);
+        const int fx = x[i] - dy * s * l / len + dx * l / len / 2, fy = y[i] + dx * s * l / len + dy * l / len / 2;
+        t.drawLine(x[i], y[i], fx, fy, TFT_WHITE);
+        if (big) t.drawLine(x[i] + 1, y[i], fx + 1, fy, O9_BOLT);
+        t.drawLine(fx, fy, fx + dx * l / len, fy + dy * l / len, O9_BOLT);
+    }
+}
+
+// His lightning. Three arcs, each with a life of its own: it reaches out, holds,
+// blinks, holds again somewhere a little else, and lets go. One leaps between the
+// spikes of his hair, one goes across him, one down his side. Every few seconds it
+// builds: they stop resting, the stones lift off the floor, and then it comes down
+// both sides of him at once and rings out along the ground. Startled, sooner.
+// hh is the top of his head; u is pixels to a unit. The 3D one uses it too.
+static void o9Storm(TFT_eSPI& t, int cx, int hh, int ground, uint32_t now, Mood m, float u) {
+    if (m == Mood::SLEEPY) { s_o9Flash = false; return; }
+    auto U = [u](int v) { return (int)(v * u); };
+    const bool big = u > 1.6f;
+    const uint32_t per = m == Mood::SHOCKED ? 2200u : 6400u, build = m == Mood::SHOCKED ? 900u : 1700u;
+    const uint32_t c = now % per, cyc = (now + build) / per;
+    const int w = c >= per - build ? (int)((c - (per - build)) * 256u / build) : 0;
+    s_o9Flash = c < 130u;
+    if (w || c < 340u) for (uint32_t i = 0; i < 7; i++) {         // the stones
+        const uint32_t h = yzHash(cyc * 13u + i);
+        int up = w ? w - (int)i * 18 : 256 - (int)(c * c / 452u);  // up slowly, down like stones
+        if (up <= 0) continue;
+        if (w) up += (int)(yzHash(now / 60u + i) % 9u);
+        const int x = cx + ((i & 1u) ? 1 : -1) * U(13 + (int)(h % 24u)), y = ground - up * U(5 + (int)(h >> 6) % 20) / 256, z = 2 + (int)(h >> 12 & 1u) + (big ? 2 : 0);
+        t.fillRect(x - 1, y - z - 1, z + 3, z + 2, TFT_BLACK);
+        t.fillRect(x, y - z, z + 1, z, (uint16_t)0x7BCF);
+        t.fillRect(x, y - z, z + 1, 1, (uint16_t)0xD6BA);
+    }
+    if (c < 340u) {                                               // down it comes
+        const int rx = U(12) + (int)c * U(34) / 340, ry = rx / 6 + 1;
+        t.drawEllipse(cx, ground, rx, ry, O9_BOLT);
+        if (c < 230u) { t.drawEllipse(cx, ground, rx - 1, ry, TFT_WHITE); t.drawEllipse(cx, ground, rx * 2 / 3, ry * 2 / 3, O9_BOLT); }
+        if (c < 250u && (c < 90u || c >= 120u))
+            for (int sg = -1; sg <= 1; sg += 2) {
+                const uint32_t h = yzHash(cyc * 7u + (uint32_t)(sg + 1) + (c < 90u ? 0u : 40u));
+                o9Zap(t, cx + sg * U(18), hh + U(20), cx + sg * (U(21) + (int)(h % (uint32_t)(U(9) + 1))), ground, -sg * U(6), U(4), h, 0, 8, c < 190u ? 2 : 1, big);
+            }
+        return;
+    }
+    for (uint32_t i = 0; i < 3; i++) {
+        const uint32_t every = (w ? 420u : 760u) + i * 110u, at = now + i * 313u, p = at % every, r = yzHash(at / every * 5u + i);
+        if (p >= 400u || (!w && (r & 7u) == 0)) continue;
+        if (p >= 230u && p < 265u) continue;                       // the blink
+        const int from = p > 320u ? (int)(p - 320u) / 11 : 0, to = p < 70u ? 2 + (int)p / 12 : 8, fat = p < 320u ? 1 : 0;
+        const uint32_t seed = r + (p > 230u ? 9u : 0u) + (p > 130u ? 5u : 0u);
+        const int sg = (r >> 3 & 1u) ? 1 : -1, j = (int)(r >> 5);
+        if (i == 0) {
+            const int a = (int)((r >> 9) % 6u), b = a + 1 + (int)(r >> 14 & 1u);
+            o9Zap(t, cx + U(O9_HAIR[a][4]), hh + U(O9_HAIR[a][5]), cx + U(O9_HAIR[b][4]), hh + U(O9_HAIR[b][5]), -U(5), U(3), seed, from, to, fat, big);
+        } else if (i == 1) {
+            o9Zap(t, cx - sg * U(17), hh + U(27 + j % 8), cx + sg * U(18), hh + U(33 + j % 13), (j & 16) ? U(6) : -U(4), U(4), seed, from, to, fat, big);
+        } else {
+            o9Zap(t, cx + sg * U(17), hh + U(20 + j % 9), cx + sg * U(15), ground - U(2 + j % 7), -sg * U(8), U(4), seed, from, to, fat, big);
+        }
+    }
+}
+
+// Last of all, from drawOutfit(): wristbands, hands, the fringe, the lightning.
 static void o9Front(TFT_eSPI& t, int cx2, int hh, uint32_t now, Mood m, float scale) {
     auto S = [scale](int v) { return (int)(v * scale); };
     for (int8_t sg = -1; sg <= 1; sg += 2) {
@@ -5341,49 +5165,19 @@ static void o9Front(TFT_eSPI& t, int cx2, int hh, uint32_t now, Mood m, float sc
     for (const auto& b : B) {
         const int ax = cx2 + S(b[0]), ay = hh + S(b[1]), bx = cx2 + S(b[2]), by = hh + S(b[3]);
         const int cx = cx2 + S(b[4]), cy = hh + S(b[5]);
-        t.fillTriangle(ax - 1, ay, bx - 1, by, cx - 1, cy, TFT_BLACK);
-        t.fillTriangle(ax + 1, ay, bx + 1, by, cx + 1, cy, TFT_BLACK);
-        t.fillTriangle(ax, ay, bx, by, cx, cy + 1, TFT_BLACK);
+        fillTri(t, ax - 1, ay, bx - 1, by, cx - 1, cy, TFT_BLACK);
+        fillTri(t, ax + 1, ay, bx + 1, by, cx + 1, cy, TFT_BLACK);
+        fillTri(t, ax, ay, bx, by, cx, cy + 1, TFT_BLACK);
     }
     for (const auto& b : B) {
-        t.fillTriangle(cx2 + S(b[0]), hh + S(b[1]), cx2 + S(b[2]), hh + S(b[3]), cx2 + S(b[4]), hh + S(b[5]), O9_GOLD);
+        fillTri(t, cx2 + S(b[0]), hh + S(b[1]), cx2 + S(b[2]), hh + S(b[3]), cx2 + S(b[4]), hh + S(b[5]), O9_GOLD);
         t.drawLine(cx2 + S((b[0] + b[2]) / 2), hh + S(b[1]) + 1, cx2 + S(b[4]), hh + S(b[5]) - 1, O9_GOLDHI);
     }
     inked(TFT_BLACK, O9_GOLD, [&](int ox, int oy, uint16_t c) {
-        t.fillTriangle(cx2 - S(3) + ox, hh + S(1) + oy, cx2 + S(1) + ox, hh + S(1) + oy, cx2 - S(4) + ox, hh + S(12) + oy, c);
+        fillTri(t, cx2 - S(3) + ox, hh + S(1) + oy, cx2 + S(1) + ox, hh + S(1) + oy, cx2 - S(4) + ox, hh + S(12) + oy, c);
     });
 
-    if (m == Mood::SLEEPY) return;
-    // Static crawling over him: up to seven zigzags, somewhere new each time.
-    const uint32_t slot = now / 90u;
-    for (uint8_t i = 0; i < 7; i++) {
-        const uint32_t h = yzHash(slot * 5u + i);
-        if ((h & 3u) == 0) continue;
-        const float a = (float)(h % 628u) / 100.0f;
-        int x = cx2 + (int)(cosf(a) * S(24)), y = s_o9Hy + S(20) + (int)(sinf(a) * S(30));
-        for (uint8_t k = 0; k < 4; k++) {
-            const int nx = x + (int)((h >> (8 + k * 3)) % 9u) - 4 + (int)(cosf(a) * S(4));
-            const int ny = y + (int)((h >> (16 + k * 3)) % 9u) - 4 + (int)(sinf(a) * S(4));
-            t.drawLine(x, y, nx, ny, TFT_WHITE);
-            t.drawLine(x + 1, y, nx + 1, ny, O9_BOLT);
-            x = nx; y = ny;
-        }
-    }
-    // Now and then a bolt goes down his side to the floor. Startled, often.
-    const uint32_t per = (m == Mood::SHOCKED) ? 900u : 2800u;
-    if ((now % per) < 180u) {
-        const uint32_t h = yzHash(now / per);
-        const int sg = (h & 1u) ? 1 : -1;
-        int x = cx2 + sg * S(18), y = s_o9Hy + S(24);
-        for (int k = 1; k <= 5; k++) {
-            const int nx = cx2 + sg * (S(18) + (int)((h >> (k * 3)) % (uint32_t)(S(6) + 1)));
-            const int ny = s_o9Hy + S(24) + (s_o9Ground - s_o9Hy - S(24)) * k / 5;
-            wideLine(t, x, y, nx, ny, 3, O9_BOLT);
-            t.drawLine(x, y, nx, ny, TFT_WHITE);
-            x = nx; y = ny;
-        }
-        t.drawEllipse(x, s_o9Ground, S(6), S(1) + 1, TFT_WHITE);
-    }
+    o9Storm(t, cx2, hh, s_o9Ground, now, m, scale);
 }
 
 // ---- The scouter -----------------------------------------------------------
@@ -5471,6 +5265,13 @@ static void scouterTick(uint32_t now) {
 
 #include "shambler.inc"
 #include "th3_0n3.inc"
+#include "suits.inc"
+// suits_parka.inc, further down: it needs his light.
+static void parkaHood(TFT_eSPI& t, int cx, int oy, uint32_t now, float s);
+static void parkaCords(TFT_eSPI& t, int cx, int oy, uint32_t now, float s);
+static void parkaSleeve(TFT_eSPI& t, int x0, int y0, int x1, int y1, float s);
+static void parkaMitt(TFT_eSPI& t, int x, int y, int sg, float ux, float uy, float s);
+static void uniHorn(TFT_eSPI& t, int cx, int by, uint32_t now, float s);
 
 // ---- fork: the S3 outfits' colours (GHILLIE..DISGUISE) -------------------
 static const uint16_t GH_DARK   = 0x21C2;   // ghillie: (38, 56, 22)
@@ -5564,20 +5365,8 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
     using namespace Theme;
 
     switch (outfit) {
-        case OutfitId::MOTH_HOOD:
-        case OutfitId::RED_WINGS: {
-            const uint16_t hood = outfit == OutfitId::RED_WINGS ? 0x600B : 0x31AA;
-            const int hoodTop = hy - S(9);
-            const int top = hoodTop < s_topLimit ? s_topLimit : hoodTop;
-            const int antennaTop = top - S(4) < s_topLimit ? s_topLimit : top - S(4);
-            t.fillTriangle(cx2 - S(12), hy, cx2, top, cx2 + S(12), hy, hood);
-            for (int side : {-1, 1}) {
-                const int x = cx2 + side * S(5);
-                t.drawLine(x, hy - S(2), x + side * S(5), antennaTop, hood);
-                t.fillCircle(x, hy - S(2), S(2) < 1 ? 1 : S(2), 0xFA08);
-            }
-            break;
-        }
+        case OutfitId::MOTH_HOOD: suitMothHood(t, cx2, hy, now, scale, false); break;
+        case OutfitId::RED_WINGS: suitMothHood(t, cx2, hy, now, scale, true); break;
         case OutfitId::STRIPES: {
             // The striped pillbox cap, sat on his crown with his crest poking
             // out of the top, and a short brim under it.
@@ -5612,84 +5401,9 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
             break;
         }
         case OutfitId::PARKA: {
-            const uint16_t ink   = (uint16_t)0x1040;
-            const uint16_t org   = (uint16_t)0xFC43;
-            const uint16_t seam  = (uint16_t)0x8A21;
-            const uint16_t fur   = (uint16_t)0x6A05;
-
-            // The hood is drawn up over his mouth: the opening is a low
-            // window for his shades and nose, high in the shell.
-            const int oy = hy + S(8);
-            const int ow = (S(17) * 102) / 100, oh = (int)(11.8f * scale), up = (int)(4.4f * scale), trim = S(2) > 1 ? S(2) : 2;
-            const int R  = S(23);
-
-            // ---- the hood, repainted as a solid ring OVER his head --------
-            // A sprite has no clipping, so a hood that is genuinely in front
-            // of him cannot be had by drawing order alone: his head is drawn
-            // at full size underneath, and his ears and the corners of his
-            // jaw both reach past the opening. This walks the shell row by
-            // row and refills everything outside the opening, which paints
-            // those out and leaves nothing of his face outside the ring.
-            //
-            // The black ring is FILLED by this same loop rather than stroked
-            // with drawEllipse afterwards. Stroking it was what put orange
-            // flecks in the brown around his face: the fill stepped its edge
-            // by truncating a square root once per row, drawEllipse stepped
-            // its own by Bresenham, and wherever the curve runs flat the two
-            // disagreed by a pixel and left hood orange showing through the
-            // gap between them. One number per row makes that impossible.
-            const int rw = ow - 2, rh = oh - 2;    // the ring's inner edge
-            for (int dy2 = -(R + 1); dy2 <= R + 1; dy2++) {
-                const int yy = oy + dy2;
-                const int a2 = (R + 1) * (R + 1) - dy2 * dy2;
-                if (a2 < 0) continue;
-                const int xo = (int)sqrtf((float)a2);
-                const int b2 = R * R - dy2 * dy2;
-                const int xr = (b2 > 0) ? (int)sqrtf((float)b2) : -1;
-                // Half-widths of the ring's inner and outer edges on this
-                // row. Both fall to zero once the row clears the opening,
-                // which is what fills the rows above and below it solid.
-                int xj = 0, xk = 0;
-                const int dyo = dy2 + up;                 // from the window's middle
-                if (dyo > -rh && dyo < rh) {
-                    const float k = 1.0f - ((float)dyo * (float)dyo) / ((float)rh * (float)rh);
-                    xj = (int)((float)rw * sqrtf(k));
-                }
-                if (dyo > -oh && dyo < oh) {
-                    const float k = 1.0f - ((float)dyo * (float)dyo) / ((float)oh * (float)oh);
-                    xk = (int)((float)ow * sqrtf(k));
-                }
-                // Black from the ring's inner edge all the way out, then the
-                // hood's orange back over everything beyond its outer edge.
-                // What survives in between is the ring itself.
-                if (xo > xj) {
-                    t.drawFastHLine(cx2 - xo, yy, xo - xj + 1, ink);
-                    t.drawFastHLine(cx2 + xj, yy, xo - xj + 1, ink);
-                }
-                // Round the window a band of fur, then the hood's orange.
-                int xt = xk;
-                if (dyo > -oh - trim && dyo < oh + trim) {
-                    const float k = 1.0f - ((float)dyo * (float)dyo) / ((float)(oh + trim) * (float)(oh + trim));
-                    xt = (int)((float)(ow + trim) * sqrtf(k));
-                }
-                if (xr > xk) {
-                    t.drawFastHLine(cx2 - xr, yy, xr - xk + 1, org);
-                    t.drawFastHLine(cx2 + xk, yy, xr - xk + 1, org);
-                }
-                if (xt > xk) {
-                    t.drawFastHLine(cx2 - xt, yy, xt - xk + 1, fur);
-                    t.drawFastHLine(cx2 + xk, yy, xt - xk + 1, fur);
-                }
-            }
-            t.drawCircle(cx2, oy, R + 1, ink);
-
-            // No stitching. Everything outside the black ring is the flat
-            // orange of the hood, the way the reference has it -- a second
-            // ellipse out here only ever read as a line drawn across the hood
-            // rather than as a seam in it, whatever size it was set to.
-            // The hood's own outer edge, below, and the drawstring, at the
-            // bottom, are the only marks that belong out here.
-
+            const int oy = hy + S(8), R = S(23);
+            parkaHood(t, cx2, oy, now, scale);
+            parkaCords(t, cx2, oy, now, scale);
             // ---- arms and mittens, after the hood -------------------------
             // The hood shell is painted after the arms in drawBody() -- it has
             // to be, or every sleeve outline cuts across it -- so an arm that
@@ -5719,25 +5433,11 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
                 const float qx = (float)sx + u * vx - (float)cx2;
                 const float qy = (float)sy + u * vy - (float)oy;
                 if (qx * qx + qy * qy < (float)(hdr * hdr)) {
-                    wideLine(t, sx, sy, ax, ay, S(7) + 2, seam);
-                    wideLine(t, sx, sy, ax, ay, S(7), org);
+                    parkaSleeve(t, sx, sy, ax, ay, scale);
                 }
-                // Mittens, thumbs inboard. The thumb is filled and then
-                // outlined so its own edge crosses the palm and reads as a
-                // second shape.
-                t.fillCircle(ax, ay, mr + 1, ink);
-                t.fillCircle(ax, ay, mr, fur);
-                const int tr = (mr * 52) / 100;
-                const int tx = ax - sg * ((mr * 62) / 100);
-                t.fillCircle(tx, ay - S(2), tr, fur);
-                t.drawCircle(tx, ay - S(2), tr, ink);
+                const float L = sqrtf(vv) + 0.01f;
+                parkaMitt(t, ax, ay, sg, vx / L, vy / L, scale);
             }
-
-            // The drawstring is only the V, off the chin of the opening.
-            const int d  = (int)(sinf((float)(now % 9000) / 9000.0f * 6.2831853f) * (float)S(1));
-            const int vy = oy - up + oh + trim;
-            wideLine(t, cx2 + d, vy, cx2 - S(5) + d, vy + S(8), 2, seam);
-            wideLine(t, cx2 + d, vy, cx2 + S(5) + d, vy + S(8), 2, seam);
             break;
         }
         case OutfitId::VOIDEYE: {
@@ -5940,17 +5640,17 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
                 for (uint8_t q = 0; q < 4; q++) {
                     const int ox = O[q][0], oy = O[q][1];
                     t.fillRoundRect(cx2 - S(14) + ox, hy - S(8) + oy, S(28), S(7), S(3), BLACK);
-                    t.fillTriangle(cx2 - Sf(13.5f) + ox, mhy - Sf(6.5f) + oy, cx2 + Sf(13.5f) + ox, mhy - Sf(8.0f) + oy,
+                    fillTri(t, cx2 - Sf(13.5f) + ox, mhy - Sf(6.5f) + oy, cx2 + Sf(13.5f) + ox, mhy - Sf(8.0f) + oy,
                                    cx2 + Sf(13.5f) + ox, mhy - Sf(2.0f) + oy, BLACK);
-                    t.fillTriangle(cx2 - Sf(13.5f) + ox, mhy - Sf(6.5f) + oy, cx2 + Sf(13.5f) + ox, mhy - Sf(2.0f) + oy,
+                    fillTri(t, cx2 - Sf(13.5f) + ox, mhy - Sf(6.5f) + oy, cx2 + Sf(13.5f) + ox, mhy - Sf(2.0f) + oy,
                                    cx2 - Sf(13.5f) + ox, mhy - Sf(0.5f) + oy, BLACK);
-                    t.fillTriangle(cx2 - Sf(13.0f) + ox, mhy - Sf(5.5f) + oy, cx2 - Sf(4.0f) + ox, mhy - Sf(8.5f) + oy,
+                    fillTri(t, cx2 - Sf(13.0f) + ox, mhy - Sf(5.5f) + oy, cx2 - Sf(4.0f) + ox, mhy - Sf(8.5f) + oy,
                                    cx2 - Sf(11.0f) + ox, earTip + oy, BLACK);
-                    t.fillTriangle(cx2 + Sf(13.0f) + ox, mhy - Sf(5.5f) + oy, cx2 + Sf(4.0f) + ox, mhy - Sf(8.5f) + oy,
+                    fillTri(t, cx2 + Sf(13.0f) + ox, mhy - Sf(5.5f) + oy, cx2 + Sf(4.0f) + ox, mhy - Sf(8.5f) + oy,
                                    cx2 + Sf(11.0f) + ox, earTip + oy, BLACK);
-                    t.fillTriangle(cx2 - Sf(14.0f) + ox, mhy - Sf(1.0f) + oy, cx2 + Sf(14.0f) + ox, mhy - Sf(2.5f) + oy,
+                    fillTri(t, cx2 - Sf(14.0f) + ox, mhy - Sf(1.0f) + oy, cx2 + Sf(14.0f) + ox, mhy - Sf(2.5f) + oy,
                                    cx2 + Sf(14.0f) + ox, mhy + Sf(1.0f) + oy, BLACK);
-                    t.fillTriangle(cx2 - Sf(14.0f) + ox, mhy - Sf(1.0f) + oy, cx2 - Sf(14.0f) + ox, mhy + Sf(2.5f) + oy,
+                    fillTri(t, cx2 - Sf(14.0f) + ox, mhy - Sf(1.0f) + oy, cx2 - Sf(14.0f) + ox, mhy + Sf(2.5f) + oy,
                                    cx2 + Sf(14.0f) + ox, mhy + Sf(1.0f) + oy, BLACK);
                 }
             }
@@ -5976,15 +5676,15 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
             // that says wolf.
             const int ctl = mhy - Sf(6.5f), ctr = mhy - Sf(8.0f);   // top corners
             const int cbl = mhy - Sf(0.5f), cbr = mhy - Sf(2.0f);   // bottom corners
-            t.fillTriangle(cx2 - Sf(13.5f), ctl, cx2 + Sf(13.5f), ctr,
+            fillTri(t, cx2 - Sf(13.5f), ctl, cx2 + Sf(13.5f), ctr,
                            cx2 + Sf(13.5f), cbr, peltMid);
-            t.fillTriangle(cx2 - Sf(13.5f), ctl, cx2 + Sf(13.5f), cbr,
+            fillTri(t, cx2 - Sf(13.5f), ctl, cx2 + Sf(13.5f), cbr,
                            cx2 - Sf(13.5f), cbl, peltMid);
             // Brow, a shade lighter along the top edge, following the same
             // slant so the tilt reads even where the skull meets the ears.
-            t.fillTriangle(cx2 - Sf(13.5f), ctl, cx2 + Sf(13.5f), ctr,
+            fillTri(t, cx2 - Sf(13.5f), ctl, cx2 + Sf(13.5f), ctr,
                            cx2 + Sf(13.5f), ctr + Sf(2.2f), peltLit);
-            t.fillTriangle(cx2 - Sf(13.5f), ctl, cx2 + Sf(13.5f), ctr + Sf(2.2f),
+            fillTri(t, cx2 - Sf(13.5f), ctl, cx2 + Sf(13.5f), ctr + Sf(2.2f),
                            cx2 - Sf(13.5f), ctl + Sf(2.2f), peltLit);
 
             // Ears go on AFTER the skull, not under it. This was the whole
@@ -5997,16 +5697,16 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
             // ears growing out of the top of a skull, not out of its
             // temples. The tips are set by earTip, so this raises where
             // each ear starts without shortening it.
-            t.fillTriangle(cx2 - Sf(13.0f), mhy - Sf(5.5f), cx2 - Sf(4.0f), mhy - Sf(8.5f),
+            fillTri(t, cx2 - Sf(13.0f), mhy - Sf(5.5f), cx2 - Sf(4.0f), mhy - Sf(8.5f),
                            cx2 - Sf(11.0f), earTip, peltDark);
-            t.fillTriangle(cx2 + Sf(13.0f), mhy - Sf(5.5f), cx2 + Sf(4.0f), mhy - Sf(8.5f),
+            fillTri(t, cx2 + Sf(13.0f), mhy - Sf(5.5f), cx2 + Sf(4.0f), mhy - Sf(8.5f),
                            cx2 + Sf(11.0f), earTip, peltDark);
             // Inner ear, shorter, and pink: grey inside grey was one more
             // shade of the same mask.
             const uint16_t earPink = (uint16_t)0xDB72;
-            t.fillTriangle(cx2 - Sf(11.0f), mhy - Sf(6.5f), cx2 - Sf(6.0f), mhy - Sf(8.5f),
+            fillTri(t, cx2 - Sf(11.0f), mhy - Sf(6.5f), cx2 - Sf(6.0f), mhy - Sf(8.5f),
                            cx2 - Sf(10.0f), earTip + Sf(4.0f), earPink);
-            t.fillTriangle(cx2 + Sf(11.0f), mhy - Sf(6.5f), cx2 + Sf(6.0f), mhy - Sf(8.5f),
+            fillTri(t, cx2 + Sf(11.0f), mhy - Sf(6.5f), cx2 + Sf(6.0f), mhy - Sf(8.5f),
                            cx2 + Sf(10.0f), earTip + Sf(4.0f), earPink);
 
             // Sockets, lit. These used to be deliberately dead on the
@@ -6034,9 +5734,9 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
             // Jaw line, running at an angle across him rather than square.
             // Two triangles making one slanted band: thicker on the left,
             // riding up toward the right.
-            t.fillTriangle(cx2 - Sf(14.0f), mhy - Sf(1.0f), cx2 + Sf(14.0f), mhy - Sf(2.5f),
+            fillTri(t, cx2 - Sf(14.0f), mhy - Sf(1.0f), cx2 + Sf(14.0f), mhy - Sf(2.5f),
                            cx2 + Sf(14.0f), mhy + Sf(1.0f), peltLit);
-            t.fillTriangle(cx2 - Sf(14.0f), mhy - Sf(1.0f), cx2 - Sf(14.0f), mhy + Sf(2.5f),
+            fillTri(t, cx2 - Sf(14.0f), mhy - Sf(1.0f), cx2 - Sf(14.0f), mhy + Sf(2.5f),
                            cx2 + Sf(14.0f), mhy + Sf(1.0f), peltLit);
 
             // Four teeth, shortening as they climb the slanted jaw. The
@@ -6053,7 +5753,7 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
                 // touching the top edge of the lens, never over it.
                 const int ty = mhy + (int)(scale * (1.3f - 0.5f * (float)i));
                 const int tl = (int)(scale * (2.2f - 0.3f * (float)i));
-                t.fillTriangle(fx, ty, fx + Sf(3.4f), ty, fx + Sf(1.7f), ty + tl, WHITE);
+                fillTri(t, fx, ty, fx + Sf(3.4f), ty, fx + Sf(1.7f), ty + tl, WHITE);
             }
 
             // Pelt over both shoulders, hung on the arms THEMSELVES.
@@ -6086,7 +5786,7 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
                 t.fillCircle(px, py, Sf(3.5f), peltMid);
                 for (int c = -1; c <= 1; c++) {
                     const int cxw = px + c * Sf(2.0f);
-                    t.fillTriangle(cxw - Sf(0.8f), py + Sf(2.0f), cxw + Sf(0.8f), py + Sf(2.0f),
+                    fillTri(t, cxw - Sf(0.8f), py + Sf(2.0f), cxw + Sf(0.8f), py + Sf(2.0f),
                                    cxw, py + Sf(4.5f), WHITE);
                 }
             };
@@ -6124,17 +5824,17 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
             // rather than sitting on it as a separate triangle.
             const int o = S(1) > 1 ? S(1) : 1;
             const int jawW = S(5), jawBot = hy + S(13);     // past the shades, above the ears
-            t.fillTriangle(cx2 - S(8) - o, hy - S(6), cx2 + S(8) + o, hy - S(6),
+            fillTri(t, cx2 - S(8) - o, hy - S(6), cx2 + S(8) + o, hy - S(6),
                            cx2 + S(4), hy - S(18) - o, eyeBk);
-            t.fillTriangle(cx2 - S(10) - o, hy - S(9), cx2 - S(6), hy - S(9), cx2 - S(6), hy - S(12) - o, eyeBk);
-            t.fillTriangle(cx2 + S(11) + o, hy - S(9), cx2 + S(6), hy - S(9), cx2 + S(6), hy - S(13) - o, eyeBk);
+            fillTri(t, cx2 - S(10) - o, hy - S(9), cx2 - S(6), hy - S(9), cx2 - S(6), hy - S(12) - o, eyeBk);
+            fillTri(t, cx2 + S(11) + o, hy - S(9), cx2 + S(6), hy - S(9), cx2 + S(6), hy - S(13) - o, eyeBk);
             t.fillRoundRect(cx2 - halfW - o, hy - S(10) - o, halfW * 2 + 2 * o, S(11) + 2 * o, S(5), eyeBk);
             t.fillRoundRect(cx2 - halfW - o, hy - S(2), jawW + 2 * o, jawBot - (hy - S(2)) + o, S(2), eyeBk);
             t.fillRoundRect(cx2 + halfW - jawW - o, hy - S(2), jawW + 2 * o, jawBot - (hy - S(2)) + o, S(2), eyeBk);
-            t.fillTriangle(cx2 - S(7), hy - S(7), cx2 + S(7), hy - S(7),
+            fillTri(t, cx2 - S(7), hy - S(7), cx2 + S(7), hy - S(7),
                            cx2 + S(4), hy - S(18), silvDk);
-            t.fillTriangle(cx2 - S(10), hy - S(9), cx2 - S(6), hy - S(9), cx2 - S(6), hy - S(12), silvDk);
-            t.fillTriangle(cx2 + S(11), hy - S(9), cx2 + S(6), hy - S(9), cx2 + S(6), hy - S(13), silvDk);
+            fillTri(t, cx2 - S(10), hy - S(9), cx2 - S(6), hy - S(9), cx2 - S(6), hy - S(12), silvDk);
+            fillTri(t, cx2 + S(11), hy - S(9), cx2 + S(6), hy - S(9), cx2 + S(6), hy - S(13), silvDk);
             t.fillRoundRect(cx2 - halfW, hy - S(10), halfW * 2, S(11), S(5), silvDk);
             // The jaw corners: the hood's sides carried down past the eyes.
             t.fillRoundRect(cx2 - halfW, hy - S(2), jawW, jawBot - (hy - S(2)), S(2), silvDk);
@@ -6154,7 +5854,7 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
                 const int tw = (x1 - x0) / 7;
                 for (int i = 0; i < 7 && tw > 0; i++) {
                     const int a = x0 + i * tw;
-                    t.fillTriangle(a, hy + S(4), a + tw, hy + S(4),
+                    fillTri(t, a, hy + S(4), a + tw, hy + S(4),
                                    a + tw / 2, hy + S(8), WHITE);
                 }
             }
@@ -6192,7 +5892,7 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
                     const int tx = bx[k] + (int)(ux * (float)S(1) * over +
                                                  out * (float)S(1) * over * 0.9f);
                     const int ty = by[k] + (int)(uy * (float)S(1) * over * 0.55f);
-                    t.fillTriangle(ax[k] + (int)(px * hw), ay[k] + (int)(py * hw),
+                    fillTri(t, ax[k] + (int)(px * hw), ay[k] + (int)(py * hw),
                                    ax[k] - (int)(px * hw), ay[k] - (int)(py * hw),
                                    tx, ty, silv);
                     // A keyline down BOTH edges. With the tip thrown outward
@@ -6227,39 +5927,16 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
                 // Gill slashes up on the chest, above where the fins reach.
                 for (int i = 0; i < 3; i++) {
                     const int gx = cx2 + hw - S(4) - i * S(3);
-                    t.fillTriangle(gx, hy + S(24), gx + S(1), hy + S(24),
+                    fillTri(t, gx, hy + S(24), gx + S(1), hy + S(24),
                                    gx - S(1), hy + S(28), silvHi);
                     const int gl = cx2 - hw + S(4) + i * S(3);
-                    t.fillTriangle(gl, hy + S(24), gl - S(1), hy + S(24),
+                    fillTri(t, gl, hy + S(24), gl - S(1), hy + S(24),
                                    gl + S(1), hy + S(28), silvHi);
                 }
             }
             break;
         }
-        case OutfitId::UNICORN: {
-            // Base sits right at hy -- the top edge of the head shape
-            // itself (see drawBody's head fillRoundRect a few lines
-            // below this switch) -- not up at the crest peak (hy -
-            // S(14)), which put the whole horn floating well above his
-            // actual face. Pastel fur is handled separately, up in
-            // drawBody()'s furMain/furLight block.
-            int baseY = hy;
-            int tipY  = baseY - S(24);
-            int baseW = S(9);
-            t.fillTriangle(cx2 - baseW / 2, baseY, cx2 + baseW / 2, baseY, cx2, tipY, WHITE);
-            // Candy-cane twist: diagonal rainbow stripes crossing the
-            // cone (rather than flat horizontal bands) so it reads as
-            // a spiral, narrowing to match the cone's taper as they
-            // climb toward the tip.
-            static const uint16_t bands[6] = { RED, AMBER, VAPOR_YELLOW, GREEN, VAPOR_BLUE, VAPOR_PURPLE };
-            for (int i = 0; i < 6; i++) {
-                float frac = (float)i / 6.0f;
-                int y0 = baseY + (int)((tipY - baseY) * frac);
-                int w0 = (int)(baseW * (1.0f - frac));
-                wideLine(t, cx2 - w0 / 2 - S(1), y0, cx2 + w0 / 2 + S(1), y0 - S(3), S(2), bands[i]);
-            }
-            break;
-        }
+        case OutfitId::UNICORN: uniHorn(t, cx2, hy, now, scale); break;      // his pastel fur is up in drawBody()
         case OutfitId::TINFOIL: {
             // Crumpled by hand, not stamped: the cone is four facets in
             // alternating tones round an apex pushed off centre, on a rolled
@@ -6281,7 +5958,7 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
             const int bx[5] = { cx2 - S(14), cx2 - S(6), cx2 + S(1), cx2 + S(8), cx2 + S(14) };
             const int tx = ax + S(1), ty = ay - S(4);          // propeller hub
             inked(ink, fMd, [&](int ox, int oy, uint16_t c) {
-                t.fillTriangle(bx[0] + ox, by + oy, bx[4] + ox, by + oy, ax + ox, ay + oy, c);
+                fillTri(t, bx[0] + ox, by + oy, bx[4] + ox, by + oy, ax + ox, ay + oy, c);
                 t.fillRoundRect(cx2 - S(16) + ox, hy - S(1) + oy, S(32), S(5), S(2), c);
                 t.drawLine(ax + ox, ay + oy, tx + ox, ty + oy, c);
             });
@@ -6289,7 +5966,7 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
             // catching the light the wrong way, which is what reads as foil.
             const uint16_t fc[4] = { fLt, fMd, fLt, fDk };
             for (uint8_t i = 0; i < 4; i++)
-                t.fillTriangle(bx[i], by, bx[i + 1], by, ax, ay, fc[i]);
+                fillTri(t, bx[i], by, bx[i + 1], by, ax, ay, fc[i]);
             t.drawLine(cx2 - S(9), hy - S(2), cx2 - S(4), hy - S(5), fDk);
             t.drawLine(cx2 + S(4), hy - S(1), cx2 + S(6), hy - S(6), fMd);
             t.drawLine(bx[0] + S(3), by - S(2), ax - S(1), ay + S(2), WHITE);
@@ -6372,16 +6049,10 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
             const int th = torsoHalf();
             inked(ink, red, [&](int ox, int oy, uint16_t c) {
                 t.fillRect(cx2 - S(th) + ox, hy + S(32) + oy, S(2 * th), S(4), c);
-                t.fillTriangle(cx2 + S(5) + ox, hy + S(35) + oy, cx2 + S(9) + ox, hy + S(35) + oy,
+                fillTri(t, cx2 + S(5) + ox, hy + S(35) + oy, cx2 + S(9) + ox, hy + S(35) + oy,
                                cx2 + S(8) + ox, hy + S(41) + oy, c);
             });
             t.drawFastHLine(cx2 - S(th) + 1, hy + S(32), S(2 * th) - 2, redHi);
-            // The throwing star, tucked in on the other side.
-            const uint16_t steel = (uint16_t)0xB5B5;
-            const int sx = cx2 - S(6), sy = hy + S(34), sr = S(2) + 1;
-            t.fillTriangle(sx - sr, sy, sx + sr, sy, sx, sy - sr - 1, steel);
-            t.fillTriangle(sx - sr, sy, sx + sr, sy, sx, sy + sr + 1, steel);
-            t.fillCircle(sx, sy, 1, ink);
             break;
         }
         case OutfitId::PLUMBER:
@@ -6539,8 +6210,9 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
             // make them those shoes rather than two red ovals.
             {
                 const uint16_t shoe = (uint16_t)0xD800, shoeHi = (uint16_t)0xFB6A;
-                const int fx[2] = { s_footLx, s_footRx }, fy[2] = { s_footLy, s_footRy };
+                const int fx[2] = { s_footLx, s_footRx }; int fy[2] = { s_footLy, s_footRy };
                 for (int k = 0; k < 2; k++) {
+                    if (k && m == Mood::IDLE && now % 6200 < 2600 && (now / 170) & 1) fy[1] -= S(2) > 1 ? S(2) : 2;     // waiting
                     inked(BLACK, shoe, [&](int ox, int oy, uint16_t c) {
                         t.fillRoundRect(fx[k] - S(1) + ox, fy[k] - S(1) + oy, S(14), S(7), S(3), c);
                     });
@@ -6578,7 +6250,7 @@ static void drawOutfit(TFT_eSPI& t, int cx2, int hy, uint32_t now, Mood m, float
                 const int fx = cx2 + ox, fy = hy + S(1) + oy;
                 for (uint8_t i = 0; i < 9; i++) {
                     const uint8_t j = (uint8_t)((i + 1) % 9);
-                    t.fillTriangle(fx, fy, cx2 + S(B[i][0]) + ox, hy + S(B[i][1]) + oy,
+                    fillTri(t, fx, fy, cx2 + S(B[i][0]) + ox, hy + S(B[i][1]) + oy,
                                    cx2 + S(B[j][0]) + ox, hy + S(B[j][1]) + oy, c);
                 }
             };
@@ -6825,233 +6497,7 @@ static const int OVERFLOW_PCT = 10;
 // Nothing is stored: every length is a function of the clock, so a banded
 // board draws both halves of him alike.
 
-static const uint16_t AURA_COL[5] = {
-    yz565(0, 73, 255), yz565(36, 146, 255), yz565(182, 255, 255), yz565(255, 255, 170), yz565(255, 219, 0)
-};
-// Asleep: the same fire with the gold gone out of it.
-static const uint16_t AURA_LOW[5] = {
-    yz565(0, 36, 170), yz565(0, 73, 255), yz565(0, 73, 255), yz565(36, 146, 255), yz565(36, 146, 255)
-};
-
-// 0..1: how far into a surge the aura is. One every 6.4 s, 0.7 s long, up
-// fast and down slow.
-static float auraSurge(uint32_t now) {
-    const uint32_t ph = now % 6400u;
-    if (ph >= 700u) return 0.0f;
-    return ph < 150u ? (float)ph / 150.0f : 1.0f - (float)(ph - 150u) / 550.0f;
-}
-
-// The inner edge, left foot to the peak; the right side is its mirror. x and
-// y in units from his centre and head top, sat a unit inside his outline so
-// no background shows between him and the fire. Then which way the fire
-// stands off that point, in tenths, and how far, in units: out sideways and
-// short at his feet, more and more upward and longer toward the top.
-//
-// `in` is how far inside his outline the point sits. Down his sides the
-// path runs along his TORSO, behind his arms, not round them: his arms swing,
-// and a path drawn round where they hang let the background show under his
-// hands every time they swung up. The fire's bands are measured from his
-// outline, not from the path, so the blue is as wide beside an arm as it is
-// beside his head.
-struct AuraPt { int8_t x, y, dx, dy, len, in; };
-static const AuraPt AURA_PATH[12] = {
-    {-11, 55, -10, -2, 8,  0},
-    {-11, 50, -10, -3, 10, 0},
-    {-10, 44, -10, -3, 10, 4},
-    {-10, 37, -10, -5, 8,  8},
-    {-10, 30, -9, -7, 8,   8},
-    {-11, 24, -9, -7, 8,   7},
-    {-16, 16, -8, -8, 9,   0},
-    {-15, 8,  -7, -9, 10,  0},
-    {-13, 2,  -6, -10, 11, 0},
-    {-8,  0,  -4, -11, 13, 0},
-    {-3,  0,  -2, -11, 15, 0},
-    {0,   0,   0, -11, 18, 0},          // the peak
-};
-static const uint8_t AURA_N = 23;      // 11 + the peak + 11
-
-// The colour of his outline while the aura is on: the blue of the fire's
-// inner edge, flashing to ice on a surge.
-static uint16_t auraKey(uint32_t now, Mood m) {
-    if (m == Mood::SLEEPY)  return AURA_LOW[1];
-    if (m == Mood::SHOCKED) return ((now / 110u) & 1u) ? AURA_COL[2] : AURA_COL[1];
-    return auraSurge(now) > 0.5f ? AURA_COL[2] : AURA_COL[1];
-}
-
-static void auraBack(TFT_eSPI& t, int cx2, int hy, int ground, uint32_t now, Mood m, float scale) {
-    auto S = [scale](int v) { return (int)(v * scale); };
-    const bool asleep = (m == Mood::SLEEPY), alarm = (m == Mood::SHOCKED);
-    // Startled is one long surge; asleep there are none.
-    const float surge = alarm ? 1.0f : (asleep ? 0.0f : auraSurge(now));
-    const float tall  = asleep ? 0.45f : 1.0f;
-    const uint32_t per = alarm ? 450u : (asleep ? 1800u : 900u);
-    const uint32_t slot = now / (alarm ? 60u : 90u);
-    const uint16_t* col = asleep ? AURA_LOW : AURA_COL;
-    const float wt = (float)(now % per) / (float)per * 6.2831853f;
-
-    // Two costumes give him a head far wider than his own -- the parka's hood
-    // and the void eye's sphere -- and round his own head the fire was simply
-    // hidden behind them. For those the top six points of the path go round a
-    // circle the size of the costume instead.
-    int hoodR = 0, hoodY = 0;
-    {
-        const OutfitId fit = currentOutfit();
-        if (fit == OutfitId::PARKA)        { hoodR = 22; hoodY = 8; }
-        else if (fit == OutfitId::VOIDEYE) { hoodR = 20; hoodY = 14; }
-    }
-    // cos and sin of the six angles round that circle, in hundredths, from
-    // level with its middle up to straight over it.
-    static const int8_t HC[6] = { 99, 97, 81, 53, 24, 0 };
-    static const int8_t HS[6] = { -14, 24, 59, 85, 97, 100 };
-    auto pathPt = [&](uint8_t j) {
-        AuraPt p = AURA_PATH[j];
-        if (hoodR > 0 && j >= 6) {
-            p.x  = (int8_t)(-(hoodR * HC[j - 6]) / 100);
-            p.y  = (int8_t)(hoodY - (hoodR * HS[j - 6]) / 100);
-            p.dx = (int8_t)(-HC[j - 6] / 10);
-            p.dy = (int8_t)(-HS[j - 6] / 10 - 2);
-            p.in = 0;
-        }
-        return p;
-    };
-
-    // The body of the aura: four bands, blue against him out to pale yellow.
-    // It breathes rather than flickers -- one slow swell running up from his
-    // feet -- because the flicker is the gold's job, below. A whole sheet
-    // that jumps about reads as a cut-out being shaken, not as fire.
-    static const uint8_t CUT[5] = { 0, 34, 60, 82, 100 };
-    int   ex[AURA_N], ey[AURA_N];          // the outer edge of the body, for the licks
-    float wv[AURA_N];                     // how far up its lick each point is, 0..1
-    int px[5], py[5], qx[5], qy[5];
-    for (uint8_t i = 0; i < AURA_N; i++) {
-        const uint8_t j = i <= 11 ? i : (uint8_t)(22 - i);      // which table row
-        const int sg = i <= 11 ? 1 : -1;                         // mirrored on the right
-        const AuraPt p = pathPt(j);
-        const float sw = sinf((float)j * 0.9f - wt + (sg < 0 ? 1.6f : 0.0f));
-        // The lick wave: a sawtooth that climbs him. Each lick creeps out as
-        // it rises and then snaps back, which is what a flame's edge does and
-        // a ripple's does not. The two sides are half a wave apart.
-        float ph = (float)j * 0.36f - (float)(now % per) / (float)per + (sg < 0 ? 0.5f : 0.0f);
-        ph -= floorf(ph);
-        wv[i] = ph * ph;
-        // The body swells under each lick, so the gold is the tip of a
-        // bulge in the fire and not a spike stuck on a smooth shell.
-        float len = (float)p.len * tall * (0.52f + 0.08f * sw + 0.22f * wv[i] + 0.30f * surge);
-        // By his legs it never thins enough to let the background in.
-        if (j <= 2 && len < (float)p.len * tall * 0.86f) len = (float)p.len * tall * 0.86f;
-        const int bx = cx2 + sg * S(p.x);
-        int by = hy + S(p.y);
-        if (by > ground - 1) by = ground - 1;                    // a crouch: stay on the floor
-        const float ux = (float)(sg * p.dx) / 10.0f * scale, uy = (float)p.dy / 10.0f * scale;
-        qx[0] = bx; qy[0] = by;
-        for (uint8_t k = 1; k < 5; k++) {
-            const float d = (float)p.in + len * (float)CUT[k] / 100.0f;
-            qx[k] = bx + (int)(ux * d);
-            qy[k] = by + (int)(uy * d);
-        }
-        if (i > 0) {
-            for (uint8_t k = 0; k < 4; k++) {
-                t.fillTriangle(px[k], py[k], px[k + 1], py[k + 1], qx[k + 1], qy[k + 1], col[k]);
-                t.fillTriangle(px[k], py[k], qx[k + 1], qy[k + 1], qx[k], qy[k], col[k]);
-            }
-        }
-        for (uint8_t k = 0; k < 5; k++) { px[k] = qx[k]; py[k] = qy[k]; }
-        ex[i] = qx[4]; ey[i] = qy[4];
-    }
-    // The licks: one gold tooth on every stretch of the edge, its point thrown
-    // up and out from the higher end of the stretch, so they all lean the way
-    // fire leans. Together they are one unbroken gold edge.
-    for (uint8_t i = 0; i + 1 < AURA_N; i++) {
-        const uint8_t u  = i <= 10 ? (uint8_t)(i + 1) : i;              // the higher end
-        const uint8_t ju = u <= 11 ? u : (uint8_t)(22 - u);
-        const int sg = i <= 10 ? 1 : -1;
-        const AuraPt p = pathPt(ju);
-        const uint32_t h = yzHash(slot * 17u + i * 29u);
-        // At his feet they are short: thrown sideways along the floor they
-        // were needles.
-        const float L = (float)p.len * (ju <= 1 ? 0.40f : 0.80f) * tall
-                      * (0.22f + 0.78f * wv[u] + (float)(h & 63u) / 320.0f + 0.50f * surge) * scale;
-        // Out as much as up. Thrown nearly straight up they were needles
-        // down his sides, where the edge itself runs straight up.
-        const int ax = ex[u] + (int)((float)(sg * p.dx) / 10.0f * L * 0.95f);
-        const int ay = ey[u] + (int)((float)p.dy / 10.0f * L * 0.95f) - (int)(L * 0.50f);
-        t.fillTriangle(ex[i], ey[i], ex[i + 1], ey[i + 1], ax, ay, col[4]);
-        // A pale heart to each lick, so the gold is its rim.
-        const int mx = (ex[i] + ex[i + 1]) / 2, my = (ey[i] + ey[i + 1]) / 2;
-        t.fillTriangle((ex[i] + mx) / 2, (ey[i] + my) / 2, (ex[i + 1] + mx) / 2, (ey[i + 1] + my) / 2,
-                       mx + (ax - mx) * 48 / 100, my + (ay - my) * 48 / 100, col[3]);
-    }
-    // Wisps: bright threads climbing through the blue, three a side, so the
-    // inside of the aura is moving too and not only its edge.
-    if (!asleep) {
-        for (uint8_t k = 0; k < 6; k++) {
-            const int sg = (k & 1) ? -1 : 1;
-            const uint32_t wp = (now + (uint32_t)k * 517u) % 1500u;
-            const float f = 1.0f + (float)wp / 1500.0f * 4.9f;          // which stretch of the path: his legs and sides
-            const uint8_t j0 = (uint8_t)f;
-            const float fr = f - (float)j0;
-            const AuraPt& a = AURA_PATH[j0];
-            const AuraPt& b = AURA_PATH[j0 + 1];
-            // A third of the way out across the body of the aura.
-            const float x0 = (float)a.x + (float)a.dx / 10.0f * ((float)a.in + (float)a.len * 0.26f);
-            const float y0 = (float)a.y + (float)a.dy / 10.0f * ((float)a.in + (float)a.len * 0.26f);
-            const float x1 = (float)b.x + (float)b.dx / 10.0f * ((float)b.in + (float)b.len * 0.26f);
-            const float y1 = (float)b.y + (float)b.dy / 10.0f * ((float)b.in + (float)b.len * 0.26f);
-            const float wx = x0 + (x1 - x0) * fr, wy = y0 + (y1 - y0) * fr;
-            const int sx = cx2 + sg * (int)(wx * scale), sy = hy + (int)(wy * scale);
-            const int tx = cx2 + sg * (int)((wx + (x1 - x0) * 0.7f) * scale), ty = hy + (int)((wy + (y1 - y0) * 0.7f) * scale);
-            // Two plain lines side by side. wideLine's round ends made each
-            // wisp a little cross.
-            t.drawLine(sx, sy, tx, ty, col[2]);
-            t.drawLine(sx + sg, sy, tx + sg, ty, col[2]);
-        }
-    }
-    if (alarm) {
-        // Startled: two rings of light chasing each other outward along the
-        // floor, the way YZZERD's circle bursts.
-        for (uint8_t k = 0; k < 2; k++) {
-            const uint32_t ph = (now + (uint32_t)k * 260u) % 520u;
-            const int rx = S(18) + (int)(ph * (uint32_t)S(20) / 520u);
-            t.drawEllipse(cx2, ground - S(1), rx, (rx * 5) / 27, ph < 300u ? AURA_COL[3] : AURA_COL[4]);
-        }
-    }
-    if (asleep) return;
-    // Embers: gold sparks let go by the edge, drifting up and out and dying.
-    for (uint8_t i = 0; i < 9; i++) {
-        const uint32_t tt = (alarm ? now * 2u : now) + (uint32_t)i * 148u;
-        const uint32_t ph = tt % 1330u;
-        const uint32_t h = yzHash(tt / 1330u * 19u + i);
-        const int side = (h & 1u) ? 1 : -1;
-        const int x0 = cx2 + side * S(8 + (int)((h >> 1) % 18u));
-        const int y0 = hy + S((int)((h >> 8) % 40u)) - S(12);
-        const int ex = x0 + side * (int)(ph * (uint32_t)S(5) / 1330u);
-        const int ey = y0 - (int)(ph * (uint32_t)S(16) / 1330u);
-        if (ph < 600u)       t.fillRect(ex - 1, ey - 1, 3, 3, AURA_COL[4]);
-        else if (ph < 1050u) t.fillRect(ex, ey, 2, 2, AURA_COL[4]);
-        else                 t.drawPixel(ex, ey, AURA_COL[3]);
-    }
-}
-
-// In front of him: a thread of lightning, now and then. Three short lines
-// from a place hashed off the clock, for a tenth of a second; twice as often
-// while he is startled, never while he sleeps.
-static void auraFront(TFT_eSPI& t, int cx2, int hy, int ground, uint32_t now, Mood m, float scale) {
-    auto S = [scale](int v) { return (int)(v * scale); };
-    (void)ground;
-    if (m == Mood::SLEEPY) return;
-    const uint32_t per = (m == Mood::SHOCKED) ? 450u : 1900u;
-    if ((now % per) >= 110u) return;
-    const uint32_t h = yzHash(now / per * 23u + 5u);
-    const int side = (h & 1u) ? 1 : -1;
-    int x = cx2 + side * S(6 + (int)((h >> 1) % 12u)), y = hy + S(6 + (int)((h >> 6) % 34u));
-    for (uint8_t i = 0; i < 3; i++) {
-        const uint32_t g = yzHash(h + i * 7u);
-        const int nx = x + side * (i == 1 ? -S(2) : S(3 + (int)(g % 3u))), ny = y + S(3 + (int)((g >> 4) % 4u));
-        t.drawLine(x, y, nx, ny, TFT_WHITE);
-        t.drawLine(x + 1, y, nx + 1, ny, AURA_COL[2]);
-        x = nx; y = ny;
-    }
-}
+#include "squachy_aura.h"
 
 // Draws Squachy at an already-animated anchor (hy = head-top Y for this
 // exact frame). Bob is computed once in tick() so it can also drive the
@@ -7211,6 +6657,7 @@ static int8_t s_stepDir = 1;
 static bool   s_guestLaugh = false;
 
 #include "squachy_look.h"
+#include "suits_parka.inc"
 #if SQW_STAR
 #include "squachy_star.h"
 #endif
@@ -7244,8 +6691,165 @@ static void nameSticker(TFT_eSPI& t, int cx2, int hy, float scale, uint16_t keyC
     }
 }
 
+#include "squachy_gags.h"
+// From his face's top line to the tip of his hair, and from there to his chin.
+static const float HAIR_UP = 9.0f, HAIR_TO_CHIN = 36.0f;
+static bool gagging() { return Gag::s_gag != Gag::COUNT; }
+static void stopGag() { Gag::s_gag = Gag::COUNT; }
+// The 3D one is a set of pictures, and none of these are in it.
+static bool canGag() {
+#if SQW_STAR
+    return !Settings::starLook();
+#else
+    return true;
+#endif
+}
+// No going for a wander on a chain, or into whoever is standing next to him.
+static bool gagRoams(uint8_t g) { return g == Gag::LEAN || g == Gag::PEEK || g == Gag::MOONWALK || g == Gag::SECRET || g == Gag::FAR; }
+static bool startGag(uint8_t g, uint32_t now) {
+    if (!canGag() || (gagRoams(g) && (chained() || s_company))) return false;
+    Gag::s_gag = g; Gag::s_from = now; Gag::s_last = 0;
+    Gag::s_which = (uint8_t)random(0, sizeof(Gag::SECRETS) / sizeof(Gag::SECRETS[0]));
+    if (!Gag::s_then) Gag::s_then = (uint16_t)random(1, 65536);      // which set comes first is a coin toss
+    Gag::s_then ^= (uint16_t)(1u << g);
+    mood = Mood::IDLE;
+    nextIdleAt = now + Gag::LEN[g] + tempo(9000) + random(0, 13000);
+    return true;
+}
+#include "squachy_life.inc"
+// The gags are dealt like cards: none comes back until the rest have been, and
+// there is a breather between them. Rolled one at a time, the same one was back
+// in four minutes (measured 2026-12-26); like this it is nearer half an hour.
+static uint16_t s_gagDealt = 0;
+static uint8_t  s_gagLast  = Gag::COUNT;
+static uint16_t s_gagLate  = 0;                 // the last few, four bits each: a new deck starts without them
+static void gagDone(uint8_t g) { s_gagDealt |= (uint16_t)(1u << g); s_gagLast = g; s_gagLate = (uint16_t)(s_gagLate << 4 | g); }
+static uint32_t s_gagDueAt = 0;
+static bool dealGag(uint32_t now, bool dozy) {
+    if (!canGag() || (s_gagDueAt && !due(now, s_gagDueAt))) return false;
+    const bool caught = s_haveLastDetection && now - s_lastDetectionAt < 120000u && s_recentTypes[0] != DetectionType::UNKNOWN;
+    for (uint8_t pass = 0; pass < 2; pass++) {
+        uint8_t got = Gag::COUNT, n = 0;
+        for (uint8_t g = 0; g < Gag::LIFE; g++) {
+            if ((s_gagDealt >> g) & 1) continue;
+            if (g == Gag::JUGGLE && !caught) continue;                              // the last three catches, so there have to be some
+            if (g == Gag::NAP && !dozy) continue;
+            if (g <= Gag::GUM_LEAVES && s_gagLast <= Gag::GUM_LEAVES) continue;     // not gum twice running
+            if (gagRoams(g) && (chained() || s_company)) continue;
+            if (random(0, ++n) == 0) got = g;
+        }
+        if (got != Gag::COUNT && startGag(got, now)) {
+            gagDone(got);
+            s_gagDueAt = now + Gag::LEN[got] + (uint32_t)((70000 + random(0, 40000)) * Settings::banterScale());
+            return true;
+        }
+        s_gagDealt = 0;
+        for (uint8_t k = 0; k < 4; k++) s_gagDealt |= (uint16_t)(1u << ((s_gagLate >> (k * 4)) & 15));      // a new deck
+    }
+    return false;
+}
+static void runGag(uint32_t now) {
+    if (!gagging()) return;
+    const uint32_t e = now - Gag::s_from;
+    if (mood != Mood::IDLE || e >= (Gag::s_gag == Gag::LIFE ? Life::s_len : Gag::LEN[Gag::s_gag]) || s_grabbed || s_dangle || thrown() || s_onboardActive || s_hush || s_visiting) { stopGag(); return; }
+    Gag::s_now = now;
+    if (Gag::s_gag == Gag::LIFE) { Life::run(now); return; }
+    if (Settings::banter()) for (const Gag::Say& l : Gag::SAYS)
+        if (l.gag == Gag::s_gag && e >= l.at && Gag::s_last < l.at) {
+            s_gagLine = true;
+            const char* w = (Gag::s_then >> l.gag) & 1 ? l.line : Gag::THEN[&l - Gag::SAYS];
+            say(w ? w : Gag::SECRETS[Gag::s_which], l.gag == Gag::BUFFER && l.at < 200 ? 5900 : 2000);   // that one stays up while he loads
+            s_gagLine = false;
+            s_lineLow = l.low;
+        }
+    Gag::s_last = e;
+    Gag::pose(Gag::s_gag, (float)e, Gag::s_rig);
+    // Not over whoever is standing next to him.
+    if ((s_company || chained()) && Gag::s_rig.size > 1.0f) { Gag::s_rig.size = 1.0f; Gag::s_rig.dy = 0; }
+}
+// How far his head moves for a gag. Up close (and floating) his hair keeps
+// clear of the counters along the top, and his chin leaves room for his words:
+// where a screen has not got the height for both, he comes in a bit less.
+struct Move { float size, dy; };
+static int moveShift(int hy, float was, float& scale, const Move& r) {
+    const int top = (s_riseTo >= 0 ? s_riseTo : s_topLimit) + 1;
+    if (r.size > 1.0f) {
+        const float room = (float)(s_botLimit - top - (Theme::speechTextH() * Theme::speechScale() + 8)) / HAIR_TO_CHIN;
+        const float most = room > was ? room : was;
+        if (scale > most) scale = most;
+    }
+    // On a tiny screen he hardly comes in at all, so he does not come down either.
+    const float got = r.size > 1.0f ? (scale / was - 1.0f) / (r.size - 1.0f) : 1.0f;
+    int shift = (int)(58.0f * (was - scale) + r.dy * scale * got);
+    if (r.size > 1.0f || r.dy < 0) {
+        const int want = top + (int)(HAIR_UP * scale), at = hy + shift;
+        // Never lower than he already was, for a float; and eased in with his size, so nothing jumps.
+        if (at < want && r.size > 1.0f) { const float k = (r.size - 1.0f) * 5.0f; shift += (int)((want - at) * (k > 1.0f ? 1.0f : k)); }
+        else if (at < want && r.size == 1.0f) shift = want < hy ? want - hy : 0;
+    }
+    return shift;
+}
+static int gagShift(int hy, float was, float& scale) { return moveShift(hy, was, scale, Move{ Gag::s_rig.size, Gag::s_rig.dy }); }
+
+static void zoomTo(Zoom z, uint32_t now) {
+    // Not into whoever is next to him, and not under C1iPPY's balloon: he has
+    // something to say about every catch.
+    if (!canGag() || s_company || chained() || (petOutNow() && s_petSel == (uint8_t)PetId::CLIPPY)) return;
+    // A pat on top of a pat holds him there; it does not start him over.
+    s_zoomAt = (z == Zoom::PAT && s_zoom == z && now - s_zoomAt >= 250u) ? now - 250u : now;
+    s_zoom = z;
+}
+static void zoomCatch(bool big, uint32_t now) {
+    s_zoom = Zoom::NONE;
+    zoomTo(big ? Zoom::BIG : Zoom::CATCH, now);
+    if (s_zoom != Zoom::NONE) s_lineLow = true;                  // and what he says about it goes under his chin
+}
+// How much nearer (or, below nought, further off) he is at this moment.
+static float zoomK(uint32_t now) {
+    if (s_zoom == Zoom::NONE) return 0.0f;
+    const float t = (float)(now - s_zoomAt), d = (float)DT_TOTAL_MS;
+    float k = 0.0f, end = 0.0f;
+    switch (s_zoom) {
+        // Once the double-take is over he comes in for a proper look.
+        case Zoom::CATCH: k = 0.30f * Gag::ease(t, d, d + 260) * (1 - Gag::ease(t, d + 1500, d + 2100)); end = d + 2100; break;
+        case Zoom::PAT:   k = 0.16f * Gag::ease(t, 0, 250) * (1 - Gag::ease(t, 1300, 1800)); end = 1800; break;
+        case Zoom::BIG:   k = 0.55f * Gag::ease(t, d, d + 420) * (1 - Gag::ease(t, d + 3400, d + 4200)); end = d + 4200; break;
+        case Zoom::HELLO: k = -0.52f * (1 - Gag::ease(t, 0, 1100)); end = 1100; break;
+        default: break;
+    }
+    if (t >= end || s_company || chained() || s_grabbed || s_dangle || thrown() || s_onboardActive || s_hush || s_visiting || !canGag()) { s_zoom = Zoom::NONE; return 0.0f; }
+    return k;
+}
+static Move zoomMove(float k) { return Move{ 1.0f + k, (k > 0.0f ? 42.0f : 58.0f) * k }; }
 static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mood m, float scale,
                      bool forceTalking = false, bool ownsBubble = true) {
+    const bool rg = ownsBubble && gagging();
+    const Gag::Rig& rig = Gag::s_rig;
+    const int offFloor = headTopY - hy;                         // how high a hop has him
+    if (rg) {
+        const float was = scale;
+        scale *= rig.size;
+        const int shift = gagShift(hy, was, scale);
+        cx += (int)(rig.dx * scale + rig.off * t.width());
+        hy += shift;
+        if (rig.hold) now = rig.hold;
+        m = rig.walk ? Mood::WALK : Mood::IDLE;
+        if (rig.walk) { s_walkBeat = 0; s_stepDir = rig.walk; }
+    } else if (ownsBubble) {
+        const float k = zoomK(now);
+        if (k != 0.0f) {
+            const float was = scale;
+            const Move mv = zoomMove(k);
+            scale *= mv.size;
+            hy += moveShift(hy, was, scale, mv);
+            if (s_zoom == Zoom::HELLO && m == Mood::IDLE) m = Mood::WALK;     // walking up
+        } else if (s_thPhase == Throw::AIR && s_thTop > 0.0f) {
+            // Thrown up is thrown at the glass: biggest at the top of the arc.
+            const float was = scale;
+            scale *= 1.0f + 0.45f * s_thTop;
+            hy += (int)(29.0f * (was - scale));
+        }
+    }
     auto S = [scale](int v) { return (int)(v * scale); };
     int cx2 = cx;
 
@@ -7272,6 +6876,13 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     memset(&ps, 0, sizeof ps);
     if (steps)       ps = Look::walking(now, scale, s_stepDir, plain);
     else if (stands) ps = Look::breathing(now, scale, plain && m == Mood::IDLE && !s_binoc && !pending(now, s_duckUntil));
+    if (rg) {
+        ps.dip += rig.dip * scale; ps.headX += rig.headX * scale; ps.hip += rig.hip * scale; ps.face += rig.face * scale;
+        ps.hairX += rig.hairX * scale; ps.hairY += rig.hairY * scale;
+    }
+    const Life::Stand& st = Life::stand();                       // the mood he is in, in how he stands
+    const bool moody = !rg && ownsBubble && m == Mood::IDLE && st.pace != 100;
+    if (moody) { ps.dip += st.dip * 0.1f * scale; ps.headX += st.headX * 0.1f * scale; ps.face += st.face * 0.1f * scale; Life::fidget(now, ps.dip, ps.face, scale); }
     crouch += (int)ps.dip;
     hy += crouch;
 
@@ -7422,7 +7033,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         // drawOutfit() used to pass in. Wings grow from a back, so they
         // should not ride his head's squash-and-stretch.
         const float sy   = (float)(hy + S(20));
-        const float len  = (float)S(25);
+        const float len  = (float)S(25) * suitFold(scale);
         //
         // CHROME, which plain white never said. A mirror at this size is hard
         // bands, not a gradient: a bright wing with a dark reflection along
@@ -7444,14 +7055,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
                         -38.0f, beat, 0.22f, 0, WHITE, WHITE, 0.55f, 26.0f, cBr);
     }
 
-    if (outfitNow == OutfitId::RED_WINGS || topIs(OutfitId::RED_WINGS)) {
-        const float y = hy + S(20);
-        // drawWing() multiplies the flap by its lift (26 degrees here), so it
-        // is a fraction: 0.3 is a beat of about eight degrees either way.
-        const float flap = 0.3f * sinf(now / 95.0f);
-        Theme::drawWing(t, cx2 - S(10), y, S(21), 218.0f, -flap, 0.55f, 3, 0xA165, BLACK, -0.55f, 26.0f, 0x5825);
-        Theme::drawWing(t, cx2 + S(10), y, S(21), -38.0f, flap, 0.55f, 3, 0xA165, BLACK, 0.55f, 26.0f, 0x5825);
-    }
+    suitBack(t, cx2, hy, now, scale, outfitNow);
 
     // ---- WOLF PELT's hide down his back ------------------------------------
     // Behind him for the same reason as the wings and the tanooki's tail.
@@ -7465,7 +7069,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         auto cape = [&](int ox, int oy, uint16_t c) {
             for (uint8_t i = 0; i < 9; i++) {
                 const uint8_t j = (uint8_t)((i + 1) % 9);
-                t.fillTriangle(fx + ox, fy + oy, cx2 + S(C[i][0]) + ox, hy + S(C[i][1]) + oy,
+                fillTri(t, fx + ox, fy + oy, cx2 + S(C[i][0]) + ox, hy + S(C[i][1]) + oy,
                                cx2 + S(C[j][0]) + ox, hy + S(C[j][1]) + oy, c);
             }
         };
@@ -7563,7 +7167,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     // ---- YZZERD's rune circle and the far half of his orb's orbit ----------
     // Behind him like the wings, the hide and the tail. The ground is where
     // his soles are, which a crouch leaves put while hy sinks.
-    if (outfitNow == OutfitId::YZZERD) yzBack(t, cx2, hy, hy + S(55) - crouch, now, m, scale);
+    if (outfitNow == OutfitId::YZZERD) { s_yzWalk = steps ? s_stepDir : 0; yzBack(t, cx2, hy, hy + S(55) - crouch, offFloor, now, m, scale); }
     if (t3) t3Back(t, cx2, hy, hy + S(55) - crouch, now, m, scale);
 
     // Shadow (fixed, doesn't bob)
@@ -7587,23 +7191,25 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     // Behind him like the wings, the hide, the tail and the rune circle. The
     // ground is where his soles are, which a crouch leaves put while hy sinks.
     SQ_LAP(X3);
-    if (aura) auraBack(t, cx2, hy, hy + S(55) - crouch, now, m, scale);
+    struct Traced { ~Traced() { OutlineTrace::stop(); } } traced;
+    if (aura) auraBack(t, cx2, hy + S(55) - crouch, now, m, scale);     // and his outline is kept from here ...
     SQ_LAP(X4);
     const int kb = (S(1) < 1) ? 1 : S(1);          // rim thickness, min 1px
 
     // The robes hang past his legs, so neither his legs nor their outline is
     // drawn behind them: what would be drawn there is painted straight over.
     const bool yz = (outfitNow == OutfitId::YZZERD), o9 = (outfitNow == OutfitId::OVER9000);
+    const bool ghost = yz && yzGhost();                         // nothing of him to see but his clothes and his shades
     int robeEnd = -30000;
     if (yz && !s_dangle) {
         int hem = hy + S(48);
         if (m != Mood::WALK && hem > hy + S(49) - crouch) hem = hy + S(49) - crouch;
         robeEnd = hem + 2;
     }
-    const bool feetHidden = yz || o9 || t3 || outfitNow == OutfitId::SPACE || outfitNow == OutfitId::PARKA;
+    const bool feetHidden = yz || o9 || t3 || outfitNow == OutfitId::BLUEBLUR || outfitNow == OutfitId::SPACE || outfitNow == OutfitId::PARKA;
     const bool torsoHidden = o9 || robeEnd >= hy + S(23) + S(18) ||
                              outfitNow == OutfitId::SPACE || outfitNow == OutfitId::PLUMBER ||
-                             outfitNow == OutfitId::TALLBRO || outfitNow == OutfitId::CAPTAIN;
+                             outfitNow == OutfitId::TALLBRO || outfitNow == OutfitId::CAPTAIN || outfitNow == OutfitId::CHROMEWING;
     // Clothes that are a whole new front are cut to a plain round-cornered
     // chest; everybody else gets his own.
     const bool ownTorso = !torsoHidden && !yz && !t3 && outfitNow != OutfitId::PARKA && outfitNow != OutfitId::SHAMBLER;
@@ -7612,7 +7218,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     // Colors: his own browns are picked straight off the 256 the frame can
     // show. A recolored one gets its shades worked out from its color.
     const Look::Light room = Look::light();
-    Look::Pen pen = { t, scale, kb, scale >= 2.4f ? 2 : 1, scale < 1.75f, false, false, keyCol, room.a, room.b, Look::FUR_L, Look::FUR_M, Look::SKIN };
+    Look::Pen pen = { t, scale, kb, scale >= 2.4f ? 2 : 1, scale < 1.75f, false, false, keyCol, room.a, room.b, Look::FUR_L, Look::FUR_M, Look::SKIN, yz && !yzBare() };
     if (room.kind == Look::R_FIRE ? sinf((float)now / 90.0f) + sinf((float)now / 57.0f) < -0.3f
                                   : room.kind == Look::R_RAIN && (now / 900u) % 3u == 0) pen.rim = 1;   // it flickers
     if (furMain != FUR_MAIN || furLight != FUR_LIGHT) {
@@ -7629,7 +7235,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     const bool stripes = outfitNow == OutfitId::STRIPES;
     const Look::Pen headPen = pen;
     if (stripes) { pen.L = Look::flat(furLight); pen.M = Look::flat(furMain); pen.rim = 0; }
-    if (outfitNow == OutfitId::PARKA) pen.rim = 0;
+    if (outfitNow == OutfitId::PARKA) { pen.rim = 0; pen.L = pen.M = {{ Look::c332(4, 1, 0), PK.lo, PK.mid, PK.mid, PK.hi }}; }
     pen.sleeves = stripes || t3 || yz || outfitNow == OutfitId::SPACE || outfitNow == OutfitId::PARKA || outfitNow == OutfitId::WOLFPELT;
     pen.gloves  = bros || o9 || outfitNow == OutfitId::BLUEBLUR;
 
@@ -7640,7 +7246,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         Look::Act ia = { Look::F_NONE, 0, 0 };
         const bool quiet = !(ownsBubble && bubbleText && pending(now, bubbleUntil)) && !forceTalking;
         if (m == Mood::BOUNCE || s_guestLaugh) { ia.face = Look::F_LAUGH; ia.k = 1.0f; }
-        else if (m == Mood::IDLE && ownsBubble && quiet && !s_binoc) ia = Look::idleAct(now);
+        else if (m == Mood::IDLE && ownsBubble && quiet && !s_binoc && !rg) ia = Look::idleAct(now);
         headMove += ia.dip * 1.8f;
         switch (ia.face) {
             case Look::F_SMIRK:   mouth = Look::M_SMIRK; browTilt = 0.5f; break;
@@ -7654,9 +7260,10 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         if (m == Mood::SHOCKED)      { mouth = Look::M_OH; browUp = -2.5f; shadeMove = -5.0f; headMove -= 1.0f; ps.hairY -= 2.0f * scale; }
         else if (m == Mood::SLEEPY)  { mouth = Look::M_YAWN; lid = 1.0f; }
         else if (m == Mood::STRETCH) { mouth = Look::M_YAWN; lid = 1.0f; }
-        else if (m == Mood::WINK)    mouth = Look::M_SMIRK;
         else if (act == VisitPose::SAD) { mouth = Look::M_FROWN; browTilt = -1.2f; browUp = -0.6f; shadeMove = 4.0f; }
         else if (act == VisitPose::GRR || act == VisitPose::STRAIN) { browTilt = 1.4f; browUp = 0.8f; }
+        if (moody) { if (mouth == Look::M_SMILE && quiet) mouth = (uint8_t)st.mouth; headMove += st.head * 0.1f; browTilt += st.tilt * 0.1f; if (lid < st.lid * 0.1f) lid = st.lid * 0.1f; }
+        if (rg) { if (rig.mouth >= 0) mouth = (uint8_t)rig.mouth; browTilt = rig.tilt; browUp = rig.up; lid = rig.lid; shadeMove = rig.shade; headMove = rig.head; }
     }
     const int tx = cx2 + (int)ps.hip;                                  // his middle
     const int hx = cx2 + (int)(ps.headX + ps.hip * 0.4f);              // his head
@@ -7682,7 +7289,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         const bool talks = forceTalking || (ownsBubble && bubbleText && pending(now, bubbleUntil));
         static const uint8_t LIPS[6] = { 1, 2, 3, 2, 0, 1 };
         if (steps) f = (uint8_t)(Star::WALK + (now / 95u) % 8u);
-        else if (m == Mood::SHOCKED || m == Mood::STRETCH || m == Mood::JUGGLE || act == VisitPose::CHEER || act == VisitPose::HANDS_UP ||
+        else if (m == Mood::SHOCKED || m == Mood::STRETCH || act == VisitPose::CHEER || act == VisitPose::HANDS_UP ||
                  act == VisitPose::HIGH_FIVE || act == VisitPose::HOWL || act == VisitPose::DANCE) f = Star::ARMS_UP;
         else if (talks) f = LIPS[(now / 110u) % 6u];
         else if (mouth == Look::M_LAUGH || m == Mood::BOUNCE || m == Mood::DANCE || act == VisitPose::LAUGH) f = 3;
@@ -7701,11 +7308,19 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
 #if SQW_WEAR
         if (Star::s_suit) Star::trimmings(t, cx2, hy + S(55) - crouch, scale, f, now);
 #endif
+        if (yz) yzRunes(t, cx2, scale, true);
         // The Santa hat, where the drawn one wears it.
         if (outfitNow != OutfitId::YZZERD && outfitNow != OutfitId::TINFOIL && December::active(now))
             December::hat(t, cx2 + (steps ? s_stepDir * S(3) : 0), hy + s_headDrop + S(1) - (outfitNow == OutfitId::PARKA ? S(5) : 0), now, scale);
+        OutlineTrace::stop();
         s_armL0x = cx2 - S(14); s_armL0y = hy + S(24); s_armL1x = cx2 - S(14); s_armL1y = hy + S(42);
         s_armR0x = cx2 + S(14); s_armR0y = hy + S(24); s_armR1x = cx2 + S(14); s_armR1y = hy + S(42);
+        // Where his head is, for whoever stands on it (the drawn one says so
+        // below, and this one never got there: Alley Cat sat on an old spot).
+        if (!s_cameo) { s_lastCrownY = hy + s_headDrop; s_paintedHeadX = cx2 + (steps ? s_stepDir * S(3) : 0); }
+        // And his ankle, for the ball and the jailer's chain.
+        s_footRx = cx2 + (steps ? -S(5) : S(2)); s_footRy = hy + S(50) - crouch;
+        if (!s_cameo && s_outfitOverride < 0 && chained()) ankleCuff(t, scale, true);
         if (aura) auraFront(t, cx2, hy, hy + S(55) - crouch, now, m, scale);
         nameSticker(t, cx2, hy, scale, keyCol);
         SQ_LAP(X5);
@@ -7713,18 +7328,21 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     }
 #endif
 
+    if (yz) yzCloak(t, cx2, hy, crouch, now, scale);
+
     // Head and torso keyline, laid down before anything else is drawn: the
     // arms and legs that go over the top of it later are outlined themselves,
     // so nothing ends up with a line through the middle of it.
     if (outfitNow != OutfitId::VOIDEYE) {
         if (hair) Look::hairKey(headPen, hx, hh, (int)ps.hairX, (int)ps.hairY);
-        Look::headKey(headPen, hx, hh, (int)ps.ear);
+        if (!ghost) Look::headKey(headPen, hx, hh, (int)ps.ear);
     }
     if (!ownTorso && robeEnd < hy + S(22) + S(20))
         t.fillRoundRect(cx2 - S(torsoHalf() + 1), hy + S(22), S(2 * torsoHalf() + 2), S(20), S(6), keyCol);
 
     // The room's light on the floor under him.
     if (!s_dangle && plain) {
+        const OutlineTrace::Hold hold;
         const uint16_t glow = blend(BLACK, room.a, 72);
         const int gy = headTopY + S(54.4f), n = S(2.4f), w = S(19) - (headTopY - (hy - crouch) > 0 ? headTopY - (hy - crouch) : 0);
         for (int y = 0; y < n && w > 4; y++) { const int k = (int)(sqrtf(1.0f - Look::sqr((float)y / (float)n)) * (float)w); t.drawFastHLine(cx2 - k, gy + y, 2 * k, glow); }
@@ -7747,6 +7365,8 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
             baseL -= (int)ps.legL; baseR -= (int)ps.legR;
             dL = (int)ps.stepL; dR = (int)ps.stepR;
             upL = ps.legL > scale; upR = ps.legR > scale;
+        } else if (rg) {
+            baseL -= (int)(rig.legL * scale); baseR -= (int)(rig.legR * scale); upL = rig.legL > 1; upR = rig.legR > 1;
         } else if (act == VisitPose::KICK || act == VisitPose::KICK_LEFT) {
             // Swings at a ball the moment he gets there, once: out and back.
             // `seen` is what makes it once -- the pose is held for as long as
@@ -7758,13 +7378,14 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
             const int k = el < 340u ? (int)(sinf((float)el / 340.0f * 3.14159265f) * S(10)) : 0;
             if (act == VisitPose::KICK) { dR = k; baseR -= k / 3; } else { dL = -k; baseL -= k / 3; }
         }
-        Look::legDraw(legs, tx, hy, baseL, -1, dL + cx2 - tx, robeEnd);
+        if (!yz || (s_dangle && !ghost)) Look::legDraw(legs, tx, hy, baseL, -1, dL + cx2 - tx, robeEnd);
         if (!feetHidden) Look::footDraw(pen, cx2, baseL, -1, dL, upL);
-        Look::legDraw(legs, tx, hy, baseR, 1, dR + cx2 - tx, robeEnd);
+        if (!yz || (s_dangle && !ghost)) Look::legDraw(legs, tx, hy, baseR, 1, dR + cx2 - tx, robeEnd);
         if (!feetHidden) Look::footDraw(pen, cx2, baseR, 1, dR, upR);
         s_footLx = cx2 - S(14) + dL; s_footLy = baseL;
         s_footRx = cx2 + S(1) + dR;  s_footRy = baseR;
         if (steps && plain && !pen.tiny) {      // a puff of dust off the back foot
+            const OutlineTrace::Hold hold;
             const float k = (float)(now % 380u) / 380.0f;
             const int z = S(1.4f * (1.0f - k));
             for (int i = 0; i < 3 && z > 0; i++) t.fillRect(cx2 - s_stepDir * (S(15) + (int)(k * S(8)) + i * S(2)), headTopY + S(54) - (int)(k * S(3) * (i + 1) / 2), z, z, (uint16_t)0x6B4A);
@@ -7773,7 +7394,6 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
 
     if (ownTorso) {
         const float chest = ps.chest + puff;
-        Look::keyShape(t, Look::torso, &chest, (float)tx, scale, hy + S(22), hy + S(40.4f) - hy - S(22), kb, keyCol);
         Look::torsoDraw(pen, tx, hy, hh, chest, outfitNow != OutfitId::SHADOW && !stripes);
     } else if (!torsoHidden)
         t.fillRoundRect(cx2 - S(torsoHalf()), hy + S(23), S(2 * torsoHalf()), S(18), S(5), furMain);
@@ -7914,14 +7534,16 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         const uint16_t gold   = (uint16_t)0xFEC0;
         const int th = torsoHalf();
         t.fillRoundRect(cx2 - S(th), hy + S(23), S(2 * th), S(18), S(5), coat);
-        t.fillTriangle(cx2 - S(5), hy + S(23), cx2 + S(5), hy + S(23), cx2, hy + S(32), WHITE);
-        t.fillTriangle(cx2 - S(5), hy + S(23), cx2 - S(9), hy + S(23), cx2 - S(1), hy + S(33), coatDk);
-        t.fillTriangle(cx2 + S(5), hy + S(23), cx2 + S(9), hy + S(23), cx2 + S(1), hy + S(33), coatDk);
+        fillTri(t, cx2 - S(5), hy + S(23), cx2 + S(5), hy + S(23), cx2, hy + S(32), WHITE);
+        fillTri(t, cx2 - S(5), hy + S(23), cx2 - S(9), hy + S(23), cx2 - S(1), hy + S(33), coatDk);
+        fillTri(t, cx2 + S(5), hy + S(23), cx2 + S(9), hy + S(23), cx2 + S(1), hy + S(33), coatDk);
         t.fillRect(cx2 - S(th), hy + S(35), S(2 * th), S(3), BLACK);
         t.fillRect(cx2 - S(2), hy + S(35), S(4), S(3), gold);
         t.fillRect(cx2 - S(1), hy + S(36), S(2) > 1 ? S(2) - 1 : 1, 1, BLACK);
         for (int8_t sg = -1; sg <= 1; sg += 2)
             for (int k = 0; k < 2; k++) t.fillCircle(cx2 + sg * S(6), hy + S(27) + k * S(4), S(1), gold);
+    } else if (outfitNow == OutfitId::CHROMEWING) {
+        suitToaster(t, cx2, hy, now, scale);
     } else if (outfitNow == OutfitId::YZZERD) {
         yzRobe(t, cx2, hy, scale);
     } else if (outfitNow == OutfitId::OVER9000) {
@@ -7933,29 +7555,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     } else if (outfitNow == OutfitId::TANOOKI) {
         t.fillEllipse(cx2, hy + S(34), S(11), S(8), (uint16_t)0xEEF7);
     } else if (outfitNow == OutfitId::PARKA) {
-        // His fur is already orange (recoloured above), so this is only the
-        // coat's own shape, its hem, and a pair of boots over his feet.
-        const uint16_t ink  = (uint16_t)0x1040;
-        const uint16_t seam = (uint16_t)0x8A21;
-        t.fillRoundRect(cx2 - S(torsoHalf() + 2), hy + S(21), S(2 * torsoHalf() + 4), S(24), S(7), ink);
-        t.fillRoundRect(cx2 - S(torsoHalf() + 1), hy + S(22), S(2 * torsoHalf() + 2), S(22), S(6), (uint16_t)0xFC43);
-        // Hem HERE, before the arms, so the sleeves cover its ends and it
-        // stays on the coat instead of running across his hands.
-        t.fillRect(cx2 - S(torsoHalf() - 1), hy + S(40), S(2 * torsoHalf() - 2), 1, seam);
-        // The zip runs from the top of his chest to the hem. It used to start
-        // nine units down, which left the whole upper chest blank and made the
-        // coat read as a smock.
-        t.fillRect(cx2 - 1, hy + S(24), 2, S(16), seam);
-        // Boots ON his feet, not near them, and on them in every pose: these
-        // take the rectangle the legs above actually drew rather than the
-        // resting one. Hard-coded to the rest position they stayed put while
-        // the walk cycle lifted each foot in turn, and the orange fur slid out
-        // from under the leather a few pixels at a time.
-        const uint16_t bootC = (uint16_t)0x20C2;
-        t.fillRoundRect(s_footLx - kb, s_footLy - kb, S(12) + 2 * kb, S(6) + 2 * kb, 2, ink);
-        t.fillRoundRect(s_footRx - kb, s_footRy - kb, S(12) + 2 * kb, S(6) + 2 * kb, 2, ink);
-        t.fillRoundRect(s_footLx, s_footLy, S(12), S(6), 2, bootC);
-        t.fillRoundRect(s_footRx, s_footRy, S(12), S(6), 2, bootC);
+        parkaBoots(t, scale); parkaCoat(t, cx2, hy, scale, torsoHalf());
     }
 
     // Shoulder-anchored limb: the keyline copy and then the limb, which
@@ -7983,22 +7583,30 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         const bool right = x0 >= cx2;
         if (!right) { s_armL0x = x0; s_armL0y = y0; s_armL1x = x1; s_armL1y = y1; }
         else        { s_armR0x = x0; s_armR0y = y0; s_armR1x = x1; s_armR1y = y1; }
+        if (yz) return;                                         // yzSleeve() is all there is to see of it
         Look::limbDraw(pen, x0, y0, x1, y1, w ? w : S(7.4f), right);
     };
     // ... and one hanging at his side. Where each arm ended up is published
     // for the clothes that ride on them (drawOutfit(), s_armL0x).
     auto restArm = [&](int sg, int down, float swing = 0.0f) {
+        if (yz && sg < 0 && yzHolds()) { limbTo(cx2 - S(12), hy + S(27), yzStaffX(cx2, scale), yzGripY(hy, scale)); return; }
         const int x = tx + sg * S(14), top = hy + S(22) + down;
         if (sg < 0) { s_armL0x = x; s_armL0y = top + S(2); s_armL1x = x + (int)(swing * scale); s_armL1y = top + S(20); }
         else        { s_armR0x = x; s_armR0y = top + S(2); s_armR1x = x + (int)(swing * scale); s_armR1y = top + S(20); }
-        Look::armDraw(pen, tx, hy, top, sg, swing);
+        if (!yz) Look::armDraw(pen, tx, hy, top, sg, swing);
     };
     // Every pose that does not say otherwise leaves them hanging.
     s_armL0x = cx2 - S(14); s_armL0y = hy + S(24); s_armL1x = cx2 - S(14); s_armL1y = hy + S(42);
     s_armR0x = cx2 + S(14); s_armR0y = hy + S(24); s_armR1x = cx2 + S(14); s_armR1y = hy + S(42);
-
     const uint16_t handFur = furLight;   // fork: the cuffed hands are his own fur
-    if (s_dangle) {
+
+    if (rg && !rig.front && (rig.armL || rig.armR)) {
+        if (rig.armL) limbTo(cx2 - S(11), hy + S(26), cx2 + (int)(rig.lx * scale) - (int)(rig.wide * (t.width() / 2 - S(24))), hy + (int)(rig.ly * scale)); else restArm(-1, (int)ps.arm);
+        if (rig.armR) limbTo(cx2 + S(11), hy + S(26), cx2 + (int)(rig.rx * scale) + (int)(rig.wide * (t.width() / 2 - S(24))), hy + (int)(rig.ry * scale)); else restArm(1, (int)ps.arm);
+    } else if (rg && rig.front) {
+        if (!rig.armL) restArm(-1, (int)ps.arm);
+        if (!rig.armR) restArm(1, (int)ps.arm);
+    } else if (s_dangle) {
         // Both arms up and windmilling. He is being held by something
         // above him, so the arms go up whatever mood he was in.
         const int fw = (int)(sinf((float)(now % 220) / 220.0f * 6.2831853f) * S(6));
@@ -8033,12 +7641,6 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         const float sk = sinf(fminf((float)se / (float)STRETCH_MS, 1.0f) * 3.14159265f);
         limbTo(cx2 - S(11), hy + S(26), cx2 - S(13) - (int)(S(6) * sk), hy + S(26) - (int)(S(33) * sk));
         limbTo(cx2 + S(11), hy + S(26), cx2 + S(13) + (int)(S(6) * sk), hy + S(26) - (int)(S(33) * sk));
-    } else if (m == Mood::JUGGLE) {
-        // Hands alternate on the same 1200 ms cycle the packets use, so
-        // a hand is always at the top of its travel as a packet leaves.
-        const int jw = (int)(sinf((float)(now % 1200) / 1200.0f * 6.2831853f) * S(5));
-        limbTo(cx2 - S(11), hy + S(26), cx2 - S(19), hy + S(20) + jw);
-        limbTo(cx2 + S(11), hy + S(26), cx2 + S(19), hy + S(20) - jw);
     } else if (m == Mood::ACT) {
         // An emote's pose. sd points at the other Squachy, as HIGHFIVE's does.
         const int sd = s_reachDir;
@@ -8052,6 +7654,10 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         case VisitPose::BOW:                    // hands folded at the belly
             limbTo(cx2 - S(11), hy + S(26), cx2 + S(2), hy + S(36));
             limbTo(cx2 + S(11), hy + S(26), cx2 - S(2), hy + S(34));
+            break;
+        case VisitPose::STRUM:                  // the guitar goes over these (ui_signal_band.h)
+            limbTo(cx2 - S(11), hy + S(26), cx2 - S(8), hy + S(37));
+            limbTo(cx2 + S(11), hy + S(26), cx2 + S(18), hy + S(31));
             break;
         case VisitPose::HUG:                    // both arms round the other one
             limbTo(cx2 + sd * S(11), hy + S(26), cx2 + sd * S(27), hy + S(24));
@@ -8146,7 +7752,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         limbTo(cx2 + sd * S(11), hy + S(26), fx, fy);
         t.fillCircle(fx, fy, S(4), furLight);
     } else if (m == Mood::WAVE) {
-        float wa = -1.0f + sinf((float)(now % 400) / 400.0f * 6.2831853f) * 0.5f;
+        float wa = (yz ? -0.65f : -1.0f) + sinf((float)(now % 400) / 400.0f * 6.2831853f) * 0.5f;
         float ex = cx2 + S(13) + cosf(wa) * (18.0f * scale);
         float ey = hy + S(28) + sinf(wa) * (18.0f * scale);
         limbTo(cx2 + S(11), hy + S(28), (int)ex, (int)ey);
@@ -8178,7 +7784,8 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
             case ReactPose::LOOK_AROUND:
             case ReactPose::STARTLED:
             default:
-                limbTo(cx2 - S(11), hy + S(26), cx2 - S(23) + shake, hy + S(10));
+                if (yz && yzHolds()) limbTo(cx2 - S(11), hy + S(26), yzStaffX(cx2, scale), hy + S(16));
+                else limbTo(cx2 - S(11), hy + S(26), cx2 - S(23) + shake, hy + S(10));
                 limbTo(cx2 + S(11), hy + S(26), cx2 + S(23) + shake, hy + S(10));
                 break;
         }
@@ -8269,11 +7876,8 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         // stayed put while a bow dropped the head, and its dark inner ring
         // showed as a second head above the real one.
         const int hcy = hh + S(8);
-        t.fillCircle(cx2, hcy, S(23) + 2, (uint16_t)0x1040);
-        t.fillCircle(cx2, hcy, S(23), (uint16_t)0xFC43);
-        const int pow_ = (S(17) * 102) / 100, poh = (S(16) * 102) / 100;
-        t.fillEllipse(cx2, hcy, pow_, poh, (uint16_t)0x6A05);
-        t.fillEllipse(cx2, hcy, pow_ - S(4), poh - S(4), (uint16_t)0x4943);
+        t.fillCircle(cx2, hcy, S(23) + 2, Look::KEY);
+        t.fillEllipse(cx2, hcy, S(18), S(16), Look::c332(2, 1, 0));
     }
 
     // ---- head group ---------------------------------------------------
@@ -8312,7 +7916,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     // afterwards: the mouth moves and changes shape with the mood, so no
     // fixed patch covers all of them, and one big enough to try spills off
     // the face patch onto his fur.
-    const bool noMouth = (outfitNow == OutfitId::PARKA);
+    const bool noMouth = (outfitNow == OutfitId::PARKA) || ghost;
     if (!hideFace) {
 
     // BLUE BLUR's quills, behind his head so it covers their roots and only
@@ -8331,7 +7935,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
             static const int8_t O[5][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1}, {0, 0} };
             const uint16_t c = pass < 4 ? BLACK : furMain;
             for (uint8_t i = 0; i < 5; i++)
-                t.fillTriangle(cx2 + S(Q[i][0]) + O[pass][0], hh + S(Q[i][1]) + O[pass][1],
+                fillTri(t, cx2 + S(Q[i][0]) + O[pass][0], hh + S(Q[i][1]) + O[pass][1],
                                cx2 + S(Q[i][2]) + O[pass][0], hh + S(Q[i][3]) + O[pass][1],
                                cx2 + S(Q[i][4]) + O[pass][0], hh + S(Q[i][5]) + O[pass][1], c);
         }
@@ -8348,9 +7952,9 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
             const int bo = cx2 + sg * S(14), bi = cx2 + sg * S(4);
             const int tx = cx2 + sg * S(11), ty = hh - S(9);
             inked(BLACK, earC, [&](int ox, int oy, uint16_t c) {
-                t.fillTriangle(bo + ox, hh + S(4) + oy, bi + ox, hh + S(2) + oy, tx + ox, ty + oy, c);
+                fillTri(t, bo + ox, hh + S(4) + oy, bi + ox, hh + S(2) + oy, tx + ox, ty + oy, c);
             });
-            t.fillTriangle(cx2 + sg * S(12), hh + S(2), cx2 + sg * S(7), hh + S(1),
+            fillTri(t, cx2 + sg * S(12), hh + S(2), cx2 + sg * S(7), hh + S(1),
                            cx2 + sg * S(11), ty + S(4), earIn);
         }
     }
@@ -8364,9 +7968,12 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         else                                              { pen.L = Look::rampOf(furLight); pen.M = Look::rampOf(furMain); }
     }
     if (outfitNow == OutfitId::SHAMBLER) pen.T = Look::rampOf(SH_SKIN);
-    Look::headDraw(pen, hx, hh, (int)ps.ear, hair);
+    if (!ghost) {
+        if (pen.dressed) Look::wornDraw(pen, hx, fx, hh);
+        Look::headDraw(pen, hx, hh, (int)ps.ear, hair);
+    }
     if (hair) Look::hairDraw(pen, hx, hh, (int)ps.hairX, (int)ps.hairY);
-    Look::faceDraw(pen, hx, fx, hh, hair, outfitNow != OutfitId::SHAMBLER, !stripes);
+    if (!ghost) Look::faceDraw(pen, hx, fx, hh, hair, outfitNow != OutfitId::SHAMBLER, !stripes && !pen.dressed);
 
     // Where the shades are, for noteTapAt() to know a tap on them.
     if (s_outfitOverride < 0) {
@@ -8402,23 +8009,14 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
                 blink = (now >= t0 && now < t0 + 140);
             }
         }
-        // Mood::WINK forces the left lens shut on its own, independent
-        // of the normal both-eyes blink cycle -- a wink is one eye,
-        // not two.
-        const bool winking = (m == Mood::WINK);
         if (t3) t3Shades(t, fx, hh + sd, blink, scale);
         else {
-            Look::shades(pen, fx, hh + sd, SHADE_TINTS[activeShadeIdx() % 4], blink ? 3 : winking ? 1 : 0, lid, now, room.kind);
+            Look::shades(pen, fx, hh + sd, SHADE_TINTS[activeShadeIdx() % 4], rg && rig.shut ? (uint8_t)(rig.shut & 3) : blink ? 3 : 0, lid, now, room.kind);
             if (outfitNow == OutfitId::SHAMBLER && !blink) shCrack(t, fx, hh + sd, scale);
         }
-        if (!pen.tiny || browTilt != 0.0f || browUp != 0.0f) Look::brows(pen, fx, hh, browTilt, browUp + (sd < -S(1) ? -1.5f : 0.0f), mouth == Look::M_SMIRK);
-        if (winking) {
-            const int sx = hx - S(18), sy = hh + S(1);
-            t.drawLine(sx - S(2), sy, sx + S(2), sy, WHITE);
-            t.drawLine(sx, sy - S(2), sx, sy + S(2), WHITE);
-        }
+        if (!ghost && (!(pen.tiny || pen.dressed) || browTilt != 0.0f || browUp != 0.0f)) Look::brows(pen, fx, hh, browTilt, browUp + (sd < -S(1) ? -1.5f : 0.0f), mouth == Look::M_SMIRK);
         if (!noMouth) {
-            Look::nose(pen, fx, hh);
+            if (!pen.dressed) Look::nose(pen, fx, hh);
             const bool talking = forceTalking || (ownsBubble && bubbleText && pending(now, bubbleUntil));
             if (act == VisitPose::HOWL) {
                 t.fillEllipse(fx, hh + S(19), S(4), S(6), BLACK);
@@ -8427,21 +8025,23 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
             t.fillRoundRect(fx - S(7), hh + S(16), S(14), S(6), S(2), BLACK);
             t.fillRect(fx - S(6), hh + S(17), S(12), S(4), WHITE);
             t.drawFastHLine(fx - S(6), hh + S(19), S(12), BLACK);   // clenched: two clean rows, meeting
-            } else if (m == Mood::GUM) {
-                t.fillCircle(fx, hh + S(18), S(2), BLACK);
             } else if (m == Mood::SLEEPY) {
                 t.fillEllipse(fx, hh + S(18.4f), S(2.2f), S(1.8f), BLACK);
             } else if (m == Mood::STRETCH) {
                 const uint32_t se2 = (now > s_stretchStart) ? (now - s_stretchStart) : 0;
                 Look::mouth(pen, fx, hh, Look::M_YAWN, now, 0.35f + sinf(fminf((float)se2 / (float)STRETCH_MS, 1.0f) * 3.14159265f) * 0.7f);
             } else {
-                Look::mouth(pen, fx, hh, talking && m != Mood::SHOCKED ? (uint8_t)Look::M_TALK : mouth, now);
+                Look::mouth(pen, fx, hh, talking && m != Mood::SHOCKED && !(rg && rig.mouth >= 0) ? (uint8_t)Look::M_TALK : mouth, now);
             }
         }
         if (act == VisitPose::SAD) {   // one tear, down the near cheek
             const float tk = (float)(now % 1100) / 1100.0f;
             t.fillCircle(fx - S(7), hh + S(13) + (int)(tk * S(8)), S(1) + 1, CYAN);
         }
+    }
+    if (rg && rig.front) {
+        if (rig.armL) limbTo(cx2 - S(11), hy + S(26), cx2 + (int)(rig.lx * scale), hy + (int)(rig.ly * scale));
+        if (rig.armR) limbTo(cx2 + S(11), hy + S(26), cx2 + (int)(rig.rx * scale), hy + (int)(rig.ry * scale));
     }
     if (m == Mood::SHOCKED) {
         if (pose == ReactPose::COVER_FACE) {
@@ -8473,7 +8073,9 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
     // poked out from under this one and TINFOIL's disappeared inside it.
     if (outfitNow != OutfitId::YZZERD && outfitNow != OutfitId::TINFOIL && December::active(now))
         December::hat(t, hx, hh - (outfitNow == OutfitId::PARKA ? S(11) : 0), now, scale);   // on the hood, not in it
+    OutlineTrace::stop();                                                   // ... to here: what he holds or says is not him
     if (t3) t3Front(t, cx2, hh, now, m, scale);
+    suitFront(t, cx2, hh, hy + S(55) - crouch, now, m, scale, outfitNow);
     if (s_outfitOverride < 0 && !hideFace) drawScouter(t, fx, hh, now, scale);
 
     // The headset, in the head group so it rides every bob and squash with
@@ -8566,58 +8168,7 @@ static void drawBody(TFT_eSPI& t, int cx, int hy, int headTopY, uint32_t now, Mo
         }
     }
 
-    if (m == Mood::GUM && s_gumStart != 0) {
-        const uint32_t ge = now - s_gumStart;
-        if (ge < GUM_GROW_MS + GUM_HOLD_MS) {
-            // Square root, NOT squared. A squared curve is the physically
-            // truthful one -- a bubble really does start slow -- but it
-            // spent the whole first second under six pixels across and
-            // only looked like a bubble for the last few frames before it
-            // burst, so what anyone actually saw was a pop with nothing in
-            // front of it. This is readable within about 300 ms and then
-            // holds at full size for GUM_HOLD_MS so there is something to
-            // look at before it goes.
-            //
-            // Scaled as one float expression, not through S(): that lambda
-            // takes an int, so S(1.5f) and S(6.5f) silently truncated.
-            const float gk = (ge < GUM_GROW_MS) ? (float)ge / (float)GUM_GROW_MS : 1.0f;
-            const int r = (int)(scale * (2.0f + 8.0f * sqrtf(gk)
-                                         + sinf((float)now / 120.0f) * gk * 0.8f));
-            const int by = hh + S(21) + (int)(r * 0.75f);
-            t.fillCircle(cx2, by, r + kb, keyCol);
-            // Toward WHITE rather than toward BG: blending a pink down
-            // into this background walks it to purple, and a purple
-            // sphere on his chest reads as anything but bubblegum.
-            t.fillCircle(cx2, by, r, blend(VAPOR_PINK, WHITE, 55));
-            t.fillCircle(cx2 - r / 3, by - r / 3, r / 5 + 1, WHITE);
-        } else if (ge < GUM_GROW_MS + GUM_HOLD_MS + GUM_POP_MS) {
-            const float pk = (float)(ge - GUM_GROW_MS - GUM_HOLD_MS) / (float)GUM_POP_MS;
-            const int d = (int)(pk * S(16));
-            for (uint8_t i = 0; i < 6; i++) {
-                const float ang = (float)i / 6.0f * 6.2831853f;
-                t.fillCircle(cx2 + (int)(cosf(ang) * d), hh + S(25) + (int)(sinf(ang) * d),
-                             (int)(S(2) * (1.0f - pk)) + 1, blend(VAPOR_PINK, WHITE, 55));
-            }
-        }
-    }
-
-    if (m == Mood::JUGGLE) {
-        // Three packets on half-sine arcs 400 ms apart, alternating
-        // which hand they land in. Coloured by the types actually in
-        // the log, so what he is juggling is what he just caught.
-        for (uint8_t i = 0; i < 3; i++) {
-            const uint32_t ph = now + (uint32_t)i * 400u;
-            const float u = (float)(ph % 1200u) / 1200.0f;
-            const int8_t side = ((ph / 1200u) & 1u) ? 1 : -1;
-            const int px = cx2 - side * (int)(S(19) * cosf(u * 3.14159265f));
-            // Peaks at hy - S(14), level with the tip of his crest, so
-            // the packets pass over his head rather than across his eyes.
-            const int py = hy + S(26) - (int)(sinf(u * 3.14159265f) * S(40));
-            t.fillRect(px - S(3) - kb, py - S(3) - kb, S(6) + 2 * kb, S(6) + 2 * kb, keyCol);
-            t.fillRect(px - S(3), py - S(3), S(6), S(6), Theme::colorFor(s_recentTypes[i]));
-        }
-    }
-
+    if (rg) { Gag::front(t, cx2, hy, hh, scale, keyCol, kb); Life::front(t, cx2, hy, keyCol, kb, scale); }
     if (act == VisitPose::SCRATCH) {
         // The head scratch's question mark, over his other shoulder: keyed, so
         // it reads on any sky, and bobbing.
@@ -8772,15 +8323,20 @@ void drawWaving(TFT_eSPI& t, int cx, int baseY, uint32_t now, float scale, const
     // render two speech bubbles" looked like from outside. A visitor passes
     // a smaller gap so his bubble sits just above his own head and is
     // visibly his.
+    // Both only for somebody on the main screen (bubbleTail), not the splash.
     if (line) {
+        const int glasses = headTopY + (int)(5.4f * scale) - 1, chin = headTopY + (int)(27.0f * scale) + 2;
         if (s_bubbleDefer) {
             // Kept for drawDeferredBubble(): the caller has somebody still to
             // draw who would otherwise stand on top of these words.
             s_deferLine = line; s_deferCx = cx; s_deferY = headTopY - bubbleGap;
             s_deferTail = bubbleTail ? bodyCx : NO_TAIL;
+            s_deferGlass = bubbleTail ? glasses : -1; s_deferChin = chin;
         } else {
             lastBubbleW = 0;
+            if (bubbleTail) { s_glassTop = glasses; s_chinRow = chin; }
             drawBubble(t, cx, headTopY - bubbleGap, line, now, false, bubbleTail ? bodyCx : NO_TAIL);
+            s_glassTop = -1;
             if (lastBubbleW > 0) {
                 s_cameoBub = true;
                 s_cameoBX = lastBubbleX; s_cameoBY = lastBubbleY; s_cameoBW = lastBubbleW; s_cameoBH = lastBubbleH;
@@ -8801,6 +8357,7 @@ void deferBubble(bool on) { s_bubbleDefer = on; }
 // no tail and the pop already over.
 void drawSampleBubble(TFT_eSPI& t, int cx, int topY, const char* text) {
     speechFace(t, text);
+    s_fit = FIT_AS_WAS;
     drawBubbleIn(t, cx, topY, text, bubbleStart + BUBBLE_POP_MS, false, NO_TAIL);
     Theme::bubbleFontOff(t);
     t.setTextSize(1);
@@ -8837,11 +8394,17 @@ int bubbleHeight(TFT_eSPI& t, const char* text) {
 // somebody over it since.
 void redrawOwnBubble(TFT_eSPI& t, uint32_t now) {
     if (!s_ownLine) return;
+    // The counters are laid out again after tick(), and the row he rises to goes
+    // by them: worked out a second time it came out higher, and he had two.
+    s_bubbleAt = s_ownRow;
     drawBubble(t, s_ownCx, s_ownTopY, s_ownLine, now, true, s_ownTail);
+    s_bubbleAt = -1;
 }
 void drawDeferredBubble(TFT_eSPI& t, uint32_t now) {
     if (!s_deferLine) return;
+    s_glassTop = s_deferGlass; s_chinRow = s_deferChin;
     drawBubble(t, s_deferCx, s_deferY, s_deferLine, now, false, s_deferTail);
+    s_glassTop = -1;
     s_deferLine = nullptr;
 }
 
@@ -8849,7 +8412,7 @@ void drawDeferredBubble(TFT_eSPI& t, uint32_t now) {
 static void drawHeart(TFT_eSPI& t, int x, int y, int r, uint16_t col) {
     t.fillCircle(x - r / 2, y, r / 2, col);
     t.fillCircle(x + r / 2, y, r / 2, col);
-    t.fillTriangle(x - r, y, x + r, y, x, y + r, col);
+    fillTri(t, x - r, y, x + r, y, x, y + r, col);
 }
 
 // A few hearts drift up from his head and fade, staggered so they
@@ -8923,6 +8486,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
           uint8_t sizePct) {
     if (Settings::serious()) return;   // nobody in here
     s_topLimit = topY;
+    s_botLimit = topY + availHeight;
     if (s_petsDirtyAt && now - s_petsDirtyAt >= 1500) {
         s_petsDirtyAt = 0;
         s_petPrefs.putUInt("pets", s_petCount);
@@ -8943,33 +8507,38 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
     // the next one out of it.
     if (s_showOff) {
         const uint32_t se  = now - s_showStart;
-        const uint8_t  idx = (uint8_t)(se / SHOW_STEP_MS);
+        // A gag is as long as it is; everything else gets a step each.
+        static const uint8_t GAG_AT[SHOW_N] = { 99, 99, 99, Gag::WINK, Gag::STRETCH, Gag::GUM_FACE, Gag::JUGGLE, Gag::DANCE,
+            99, 99, 99, 99, 99, 99, 99, Gag::LEAN, 99, 99, 99, 99, 99, Gag::NAP, Gag::GUM_LIFT, Gag::GUM_LEAVES,
+            Gag::BUFFER, Gag::STARE, Gag::PEEK, Gag::MOONWALK, Gag::SECRET, Gag::FAR };
+        uint8_t  idx = 0;
+        uint32_t from = 0, len = 0;
+        for (; idx < SHOW_N; idx++, from += len) {
+            len = GAG_AT[idx] == 99 || !canGag() ? SHOW_STEP_MS : Gag::LEN[GAG_AT[idx]] + 400u;
+            if (se - from < len) break;
+        }
         if (idx >= SHOW_N) {
             if (advance) stopShowOff();
         } else {
-            const uint32_t within = se - (uint32_t)idx * SHOW_STEP_MS;
+            const uint32_t within = se - from;
             if (advance && idx != s_showIdx) {
                 s_showIdx = idx;
                 // +300 so the mood cannot expire in the gap between the
                 // end of a step and the arming of the next one.
-                moodUntil  = now + SHOW_STEP_MS + 300u;
-                nextIdleAt = now + SHOW_STEP_MS + 300u;
-                switch (idx) {
+                moodUntil  = now + len + 300u;
+                if (idx == 6) {              // colours he would be juggling if these had just been caught
+                    s_recentTypes[0] = DetectionType::AIRTAG;
+                    s_recentTypes[1] = DetectionType::FLOCK;
+                    s_recentTypes[2] = DetectionType::CAMERA;
+                }
+                const bool gag = GAG_AT[idx] != 99 && startGag(GAG_AT[idx], now);
+                nextIdleAt = now + len + 300u;
+                if (!gag) switch (idx) {
                     case 0:  mood = Mood::IDLE;    say("IDLE + SQUASH", SHOW_STEP_MS); break;
                     case 1:  mood = Mood::WAVE;    say("WAVE", SHOW_STEP_MS); break;
                     case 2:  mood = Mood::BOUNCE;  say("BOUNCE", SHOW_STEP_MS); break;
-                    case 3:  mood = Mood::WINK;    say("WINK", SHOW_STEP_MS); break;
                     case 4:  mood = Mood::STRETCH; s_stretchStart = now;
                              say("STRETCH + YAWN", SHOW_STEP_MS); break;
-                    case 5:  mood = Mood::GUM;     s_gumStart = now;
-                             say("GUM BUBBLE", SHOW_STEP_MS); break;
-                    case 6:  mood = Mood::JUGGLE;
-                             // Real types, so the packets are the colours
-                             // they would be if these had just been caught.
-                             s_recentTypes[0] = DetectionType::AIRTAG;
-                             s_recentTypes[1] = DetectionType::FLOCK;
-                             s_recentTypes[2] = DetectionType::CAMERA;
-                             say("PACKET JUGGLE", SHOW_STEP_MS); break;
                     case 7:  mood = Mood::DANCE;   say("DANCE", SHOW_STEP_MS); break;
                     case 8:  mood = Mood::WALK; s_walkStart = now; s_walkDir = 1; s_walkYanked = false;
                              s_showWB = 1; say("WALK: SNIFF", SHOW_STEP_MS); break;
@@ -8984,8 +8553,6 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
                              s_duckUntil = now + 900u;
                              say("TOASTER DUCK", SHOW_STEP_MS); break;
                     case 14: mood = Mood::IDLE; say("PICK UP + DROP", SHOW_STEP_MS); break;
-                    case 15: mood = Mood::LEAN; s_leanStart = now; s_leanDir = 1;
-                             say("LEAN + LISTEN", SHOW_STEP_MS); break;
                     case 16: mood = Mood::TRIP; s_dtStart = now; s_recoilK = 0.8f;
                              say("TRIP", SHOW_STEP_MS); break;
                     case 17: mood = Mood::IDLE; s_shakeStart = now + 200u;
@@ -8997,7 +8564,8 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
                              say("SIT DOWN", SHOW_STEP_MS); break;
                     case 20: mood = Mood::IDLE; s_flickStart = now; s_flickDir = 1;
                              say("FLICK", SHOW_STEP_MS); break;
-                    default: mood = Mood::SLEEPY; say("NAP", SHOW_STEP_MS); break;
+                    case 21: mood = Mood::SLEEPY; say("NAP", SHOW_STEP_MS); break;
+                    default: mood = Mood::IDLE; break;
                 }
             }
             if (s_showIdx == 12) s_binoc = true;
@@ -9028,7 +8596,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
     if (s_onboardActive && due(now, bubbleUntil)) {
         advanceOnboarding(false);
     }
-    if (s_newsTipAt && due(now, s_newsTipAt) && !s_onboardActive && !s_showOff && mood == Mood::IDLE && !s_hush &&
+    if (s_newsTipAt && due(now, s_newsTipAt) && !s_onboardActive && !s_showOff && mood == Mood::IDLE && !gagging() && !s_hush &&
 #if SQUACH_MESH
         !s_visiting &&
 #endif
@@ -9036,7 +8604,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
         s_onboardActive = s_newsTip = true;
         s_onboardStep   = 0;
         bubbleText      = NEWSTIP_LINES[0];
-        bubbleUntil     = now + ONBOARD_STEP_MS;
+        bubbleUntil     = now + Settings::readingMs(ONBOARD_STEP_MS);
     }
 
     // Activity heat decays back to 0 on its own regardless of whether
@@ -9061,7 +8629,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
     // Skipped while he is mid-anything (onboarding, showing off, asleep,
     // already talking) rather than interrupting: a scripted line landing on
     // top of a nap reads as a bug, and the next beat is only 30s away.
-    if (!s_onboardActive && !s_showOff && mood == Mood::IDLE && !s_hush &&
+    if (!s_onboardActive && !s_showOff && mood == Mood::IDLE && !gagging() && !s_hush &&
 #if SQUACH_MESH
         !s_visiting &&                      // he is in the middle of a chat
 #endif
@@ -9069,7 +8637,8 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
         due(now, s_nextWatchAt) && due(now, bubbleUntil)) {
         int8_t rssi; const char* what;
         static char nearBuf[96];
-        if (!someoneNear(now, &rssi, &what)) say(pick(WATCHING_LINES), 4000);
+        if (!someoneNear(now, &rssi, &what))
+            say(random(0, 3) == 0 && PickLine::fresh(s_said, WATCHING_LINES, WATCHING_N) ? pick(WATCHING_LINES) : chatter(true, false), 4000);
         else if (what) {
             snprintf(nearBuf, sizeof nearBuf, Plain::range(rssi) == Plain::Range::CLOSE ? pick(NEAR_CLOSE_LINES) : pick(NEAR_LINES), what);
             say(nearBuf, 4000);
@@ -9080,13 +8649,19 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
         if (nextIdleAt < now + 8000) nextIdleAt = now + tempo(8000);
     }
 
+    if (!s_onboardActive && !s_showOff && mood == Mood::IDLE && !gagging() && !s_hush &&
+#if SQUACH_MESH
+        !s_visiting &&
+#endif
+        due(now, bubbleUntil)) yzSays();        // YZZERD, about whatever his magic has just done
+
     // BANTER scales the gap the roll set for itself: LESS waits two and a
     // half times as long, MORE half. Measured from the last roll, so a gap
     // set by something else (a catch, the watch line) scales the same way.
     static uint32_t s_idleRolledAt = 0;
     const uint32_t  idleGap  = nextIdleAt > s_idleRolledAt ? nextIdleAt - s_idleRolledAt : 0;
-    const uint32_t  idleDue  = s_idleRolledAt + (uint32_t)(idleGap * Settings::banterScale());
-    if (!s_onboardActive && !s_showOff && mood == Mood::IDLE && !s_hush &&
+    const uint32_t  idleDue  = s_idleRolledAt + (uint32_t)(idleGap * Settings::banterScale() * Life::pace());
+    if (!s_onboardActive && !s_showOff && mood == Mood::IDLE && !gagging() && !s_hush &&
 #if SQUACH_MESH
         !s_visiting &&
 #endif
@@ -9116,14 +8691,18 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
             // though idleFor is still well past SLEEPY_AFTER_MS.
             s_napStart = 0;
             s_napCooldownUntil = now + SLEEPY_AFTER_MS;
-            // Waking up used to snap straight to a wave -- the one
-            // transition in his whole state machine with no transition
-            // at all. STRETCH gives it an exit.
-            say(pick(STRETCH_LINES), MIN_BUBBLE_MS);
-            mood = Mood::STRETCH;
-            s_stretchStart = now;
-            moodUntil = now + STRETCH_MS;
-            nextIdleAt = now + tempo(8000);
+            // He wakes up when one of his own Zs lands on him: once a deck.
+            const bool zs = !((s_gagDealt >> Gag::NAP) & 1) && startGag(Gag::NAP, now);
+            if (zs) { gagDone(Gag::NAP); s_gagDueAt = now + Gag::LEN[Gag::NAP] + 70000u; }
+            else {
+                say(pick(STRETCH_LINES), MIN_BUBBLE_MS);
+                mood = Mood::STRETCH;
+                s_stretchStart = now;
+                moodUntil = now + STRETCH_MS;
+                nextIdleAt = now + tempo(8000);
+            }
+        } else if (Life::deal(now)) {
+            // The project, a story, or something for whoever is still up: see squachy_life.inc.
         } else if (random(0, 250) == 0) {
             // Rare shimmering flourish — see drawBody's fur-color swap
             // — escalated into a full rainbow-wash-and-confetti moment.
@@ -9140,38 +8719,10 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
                 s_cfcol[i] = (uint8_t)random(0, 6);
             }
             nextIdleAt = now + tempo(9000) + random(0, 13000);
-        } else if (s_haveLastDetection && (now - s_lastDetectionAt) < 120000u
-                   && s_recentTypes[0] != DetectionType::UNKNOWN
-                   && random(0, 3) == 0) {
-            // Gated on "caught something in the last two minutes" rather
-            // than on activity heat. Heat could not actually reach this:
-            // a detection adds 30 against a 50 floor and it bleeds off at
-            // 2 a second, so one catch never qualified and two qualified
-            // for about five seconds -- inside a window this chain only
-            // samples every 12 to 30 seconds. It was unreachable in
-            // practice, which is not the same as rare.
-            // Showing off the last three catches. Gated on real recent
-            // activity so it can only appear when there is genuinely
-            // something to show -- the one flourish here that carries
-            // information rather than just character.
-            say(pick(JUGGLE_LINES), 3600);
-            mood = Mood::JUGGLE;
-            moodUntil = now + tempo(3600);
-            nextIdleAt = now + tempo(14000) + random(0, 18000);
-        } else if (random(0, 7) == 0) {
-            // Gum. Means nothing, which is the argument for it: every
-            // other thing he does is a reaction to the radio.
-            say(pick(GUM_LINES), 3000);
-            mood = Mood::GUM;
-            s_gumStart = now;
-            moodUntil = now + GUM_GROW_MS + GUM_HOLD_MS + GUM_POP_MS + 400;
-            nextIdleAt = now + tempo(14000) + random(0, 18000);
-        } else if (random(0, 9) == 0) {
-            // A stretch on its own, not only on the way out of a nap.
-            // Nap exit was the only route in, and a nap needs
-            // SLEEPY_AFTER_MS -- ten full minutes of being ignored --
-            // before it will even start, so the pose was effectively
-            // unreachable on a device anyone was actually looking at.
+        } else if (dealGag(now, longIdle && !nearNow)) {
+            // One of the fifteen: see dealGag().
+        } else if (!canGag() && random(0, 9) == 0) {
+            // The 3D one has no gags, so he stretches and dances instead.
             say(pick(STRETCH_LINES), 3000);
             mood = Mood::STRETCH;
             s_stretchStart = now;
@@ -9196,7 +8747,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
             mood = Mood::WAVE;
             moodUntil = now + tempo(1200);
             nextIdleAt = now + tempo(9000) + random(0, 13000);
-        } else if (longIdle && !nearNow && random(0, 5) == 0) {
+        } else if (longIdle && !nearNow && random(0, 9) == 0) {
             // Nothing for a minute and a half: he sits down. His crouch pose,
             // held, with his hands on his knees; a catch stands him up.
             say(pick(SIT_LINES), MIN_BUBBLE_MS);
@@ -9205,15 +8756,6 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
             moodUntil = now + tempo(9000);
             s_hostActUntil = moodUntil;
             nextIdleAt = now + tempo(9000) + 8000 + random(0, 12000);
-        } else if (random(0, 9) == 0) {
-            // He heard something. Leans toward one side to listen, then
-            // comes back -- see the LEAN block in the body maths.
-            say(pick(LEAN_LINES), MIN_BUBBLE_MS);
-            mood = Mood::LEAN;
-            s_leanStart = now;
-            s_leanDir   = random(0, 2) ? 1 : -1;
-            moodUntil = now + tempo(LEAN_MS);
-            nextIdleAt = now + tempo(9000) + random(0, 13000);
         } else if (random(0, 30) == 0) {
             // Trips over nothing. The double-take's stumble, with no cause and
             // no shades slip, and a look around afterwards.
@@ -9223,7 +8765,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
             s_recoilK = 0.8f;
             moodUntil = now + tempo(1600);
             nextIdleAt = now + tempo(9000) + random(0, 13000);
-        } else if (random(0, 8) == 0) {
+        } else if (!canGag() && random(0, 8) == 0) {
             // A little dance break -- see drawBody()'s DANCE arm case.
             say(pick(DANCE_LINES), 3200);
             mood = Mood::DANCE;
@@ -9239,46 +8781,22 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
             s_walkDir = random(0, 2) ? 1 : -1;
             s_walkYanked = false;
             nextIdleAt = now + WALK_DURATION_MS + 12000 + random(0, 18000);
-        } else if (random(0, 12) == 0) {
-            // A brief fourth-wall wink -- see drawBody()'s Mood::WINK
-            // branch for the actual pose (one shut lens + a sparkle).
-            say(pick(WINK_LINES), MIN_BUBBLE_MS);
-            mood = Mood::WINK;
-            moodUntil = now + tempo(1800);
-            nextIdleAt = now + tempo(9000) + random(0, 13000);
         } else {
-            // Recent real activity (or a long stretch of none) biases
-            // which pool this pulls from, so idle chatter reads as
-            // connected to what's actually been happening instead of
-            // generic filler regardless. Falls through to the original
-            // bored/encourage/idle mix the rest of the time.
-            bool haveHistory = s_cachedLifetimeTotal > 0;
-            if (threeAmDue()) {
-                say(pick(THREE_AM_LINES), MIN_BUBBLE_MS);
-            } else if (s_activityHeat >= 50.0f && random(0, 2) == 0) {
-                say(pick(ALERT_MOOD_LINES), MIN_BUBBLE_MS);
-            } else if (s_activityHeat < 15.0f && longIdle && !nearNow && random(0, 5) == 0) {
-                say(pick(RELAXED_MOOD_LINES), MIN_BUBBLE_MS);
-            } else if (Clock::trusted() && random(0, 5) == 0) {
-                // The hour, the day of the week: what a clock is for.
-                say(pickTimeLine(), MIN_BUBBLE_MS);
-            } else if (haveHistory && random(0, 9) == 0) {
-                say(buildStatLine(), MIN_BUBBLE_MS);
-            } else if (random(0, hintAvailable() ? 3 : 8) == 0) {
-                // Oftener on a background with something still to
-                // find in it -- see pickBackgroundLine().
-                say(pickBackgroundLine(), MIN_BUBBLE_MS);
-            } else if (longIdle && !nearNow && random(0, 6) == 0) {
-                say(pick(BORED_LINES), MIN_BUBBLE_MS);
-            } else if (th3Wearing() && random(0, 3) == 0) {
-                say(pick(T3_LINES, T3_LINES_N), MIN_BUBBLE_MS);
-            } else if (random(0, 3) == 0) {
-                say(pick(NOIR_LINES, NOIR_LINES_N - (nearNow ? NOIR_QUIET : 0)), MIN_BUBBLE_MS);
-            } else if (random(0, 4) == 0) {
-                say(pick(ENCOURAGE_LINES), MIN_BUBBLE_MS);
-            } else {
-                say(pick(IDLE_LINES), MIN_BUBBLE_MS);
+            // Something that fits the moment, when it is that moment and there
+            // is a line for it he has not said lately; else the deck.
+            const char* l = "";
+            if (threeAmDue()) l = pick(THREE_AM_LINES);
+            else if (s_activityHeat >= 50.0f && random(0, 2) == 0) l = pick(ALERT_MOOD_LINES);
+            else if (Clock::trusted() && random(0, 5) == 0) l = pickTimeLine();         // the hour, the day of the week: what a clock is for
+            else if (s_cachedLifetimeTotal > 0 && random(0, 9) == 0) l = buildStatLine();
+            else if (random(0, hintAvailable() ? 3 : 8) == 0) {      // oftener on a background with something still to find in it
+                l = pickBackgroundLine();
+                if (s_said.age(l) < PickLine::KEEP) l = ""; else s_said.note(l);
             }
+            else if (th3Wearing() && random(0, 3) == 0) l = pick(T3_LINES, T3_LINES_N);
+            else if (const char* ml = Life::moodLine()) l = ml;
+            if (!l || !*l) l = chatter(!nearNow, longIdle && !nearNow);
+            say(l, MIN_BUBBLE_MS);
             mood = random(0, 2) ? Mood::WAVE : Mood::BOUNCE;
             moodUntil = now + tempo(1200);
             nextIdleAt = now + tempo(9000) + random(0, 13000);
@@ -9422,7 +8940,10 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
         // the band is tall enough that LARGE stopped at 3.0 with sky to
         // spare, and SMALL and MEDIUM -- 70% and 85% of a band he was already
         // capped below -- came out the same size as each other.
-        const float roof = Theme::large() ? 4.0f : 3.0f;
+        // The Tab5 and the 10.1" CrowPanel draw 640x360, and at 4.0 he was a
+        // tenth shorter there than on every other board (asked for 2026-12-26).
+        const int side = t.width() < t.height() ? t.width() : t.height();
+        const float roof = !Theme::large() ? 3.0f : side < 360 ? 4.0f : t.width() > t.height() ? 5.0f : 4.5f;
         if (scaleMax > roof) scaleMax = roof;
         if (scaleMax < minScale) scaleMax = minScale;
     }
@@ -9654,25 +9175,17 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
         bodyCx = cx + (int)(sinf(jT) * wanderRangePx);
     }
 
-    // ---- the idle-life pack: lean, shake, back away, flick, trip ----
-    // Lean: out to one side over 300 ms, held listening, back in over the
-    // last 400. s_leanDir 0 is the head-pat version: no slide, just the
-    // lean-in (head drop) below.
-    if (mood == Mood::LEAN || (s_leanDir == 0 && s_leanStart && now - s_leanStart < 900u)) {
-        const uint32_t le = now - s_leanStart;
-        const uint32_t total = mood == Mood::LEAN ? tempo(LEAN_MS) : 900u;
+    // ---- the idle-life pack: a pat, shake, back away, flick, trip ----
+    // A head pat: he leans into the hand.
+    if (s_leanStart && now - s_leanStart < 900u) {
+        const uint32_t le = now - s_leanStart, total = 900u;
         float k;
         if (le < 300u)               k = (float)le / 300.0f;
         else if (le + 400u < total)  k = 1.0f;
         else if (le < total)         k = (float)(total - le) / 400.0f;
         else                         k = 0.0f;
         k = k * k * (3.0f - 2.0f * k);   // ease
-        if (s_leanDir != 0) {
-            bodyCx += (int)(k * 14.0f * scale * (float)s_leanDir);
-            s_headDrop -= (int)(k * 2.0f * scale);           // up on his toes
-        } else {
-            s_headDrop += (int)(k * 3.0f * scale);           // leaning into the hand
-        }
+        s_headDrop += (int)(k * 3.0f * scale);
     }
     // Trip: a small dip as he catches himself, on top of the stumble curve.
     if (mood == Mood::TRIP && s_dtStart != 0) {
@@ -9867,6 +9380,8 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
             bodyCx = (int)lroundf(s_thX);
             hy     = (int)lroundf(s_thY);
             s_dangle = true;
+            s_thTop = s_company ? 0.0f : (floorY - s_thY) / (90.0f * scale);
+            s_thTop = s_thTop < 0.0f ? 0.0f : s_thTop > 1.0f ? 1.0f : s_thTop;
         } else {
             float x = s_thX;
             if (s_thPhase == Throw::SIT && hard) {
@@ -9980,6 +9495,8 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
         const bool handled = s_grabbed || s_thPhase != Throw::NONE || s_dropStart != 0 ||
                              s_flickStart != 0 || s_onboardActive;
         const uint32_t dtMs = now - s_glideAt;
+        // Away from this screen a while: he walks up from the back.
+        if (dtMs > 20000u && mood == Mood::IDLE && !handled) zoomTo(Zoom::HELLO, now);
         // The spring at the end of a double-take is quicker still, and meant to be.
         const bool whip = (mood == Mood::SHOCKED || mood == Mood::TRIP) && s_dtStart != 0 && now - s_dtStart < DT_TOTAL_MS;
         if (now != s_glideAt || s_glideLast < -5000) {      // once a frame; a band's second call reuses it
@@ -10017,6 +9534,8 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
         if (now != at) { if (bodyCx != lastX && now - at < 400u) s_stepDir = bodyCx > lastX ? 1 : -1; lastX = bodyCx; at = now; }
     }
     SQ_LAP(X6);
+    if (advance) runGag(now);
+    if (!s_onboardActive && !s_showOff && !s_visiting && !s_company && !s_dangle) Life::back(t, cx, headTopY + (int)(55 * scale), scale, now, Look::KEY, (int)scale < 1 ? 1 : (int)scale);
     // Walking it off looks like walking, where he has nothing else on.
     drawBody(t, bodyCx, hy, headTopY, now, (gliding && mood == Mood::IDLE) ? Mood::WALK : mood, scale);
     s_socketHeadX = s_paintedHeadX;
@@ -10056,6 +9575,18 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
     if (hadBubble && !showBubble) {
         t.fillRect(ownX, ownY, ownW, ownH, Theme::BG);
     }
+    // Low: just under his chin, wherever that is just now.
+    s_lowTop = s_glassTop = s_chinRow = -1;
+    if (showBubble && !s_onboardActive) {
+        float sc = scale;
+        int chin = headTopY;
+        if (gagging()) { sc *= Gag::s_rig.size; chin += gagShift(headTopY, scale, sc); }
+        else { const Move mv = zoomMove(zoomK(now)); if (mv.size != 1.0f) { sc *= mv.size; chin += moveShift(headTopY, scale, sc, mv); } }
+        s_chinRow = chin + (int)(27.0f * sc) + 2;
+        if (s_lineLow) s_lowTop = s_chinRow;
+        // From where he stands at rest: words that hopped with him could not be read.
+        else if (s_sinkTo < 0) s_glassTop = headTopY + (int)(5.4f * scale) - 1;
+    }
     if (showBubble) {
         lastBubbleW = 0; lastBubbleH = 0;
         if (s_onboardActive) drawOnboardBubble(t, cx, topY, bubbleText, s_onboardStep, obCount());
@@ -10065,6 +9596,8 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
         // confused with.
         else                 drawBubble(t, cx, topY, bubbleText, now, true,
                                         s_visiting ? bodyCx : NO_TAIL);
+        s_ownFit = s_fit;
+        s_glassTop = -1;
     }
     // Kept for redrawOwnBubble(): a visit draws the visitor after this, and
     // he stood on top of these words (seen on the 3.5", 2026-10-11).
@@ -10079,6 +9612,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
                     ownW = (int16_t)lastBubbleW; ownH = (int16_t)lastBubbleH; }
         else      { ownW = 0; ownH = 0; }
         s_ownBX = ownX; s_ownBY = ownY; s_ownBW = ownW; s_ownBH = ownH;
+        s_ownRow = drew ? s_bubbleRow : -1;
     }
     // Gated: hadBubble tracks "did we draw a bubble last FRAME" for the
     // erase above. drawBubble()/drawOnboardBubble() compute identical
@@ -10088,5 +9622,7 @@ void tick(TFT_eSPI& t, int cx, int topY, int availHeight, uint32_t now,
     // real previous frame's.
     if (advance) hadBubble = showBubble;
 }
+
+bool scene(TFT_eSPI& t, uint32_t now, int w, int h, int floorY) { return Life::backdrop(t, now, w, h, floorY); }
 
 } // namespace Squachy

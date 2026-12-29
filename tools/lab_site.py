@@ -42,10 +42,21 @@ PAGE_MAP = {
     "manifest-cyd.json":               "cyd",
     "manifest-cyd-ili9341.json":       "cyd-ili9341",
     "manifest-cyd32-st7798.json":      "cyd32-st7798",
+    "manifest-cyd-std-next.json":      "cyd",            # v1.25.0 on: the picker lists the updater-layout twins
+    "manifest-cyd-ili9341-next.json":  "cyd-ili9341",
+    "manifest-cyd32-st7798-next.json": "cyd32-st7798",
     "manifest-freenove-s3-40mhz.json": "freenove-s3",
     "manifest-freenove-s3-35-40.json": "freenove35-st77922",
     "manifest-freenove-s3-35.json":    "freenove-s3-35",
     "manifest-tdeck-plus.json":        "tdeck-plus",
+}
+
+
+# The -next twin's manifest -> the two-slot one the page listed before v1.25.0.
+TWO_SLOT = {
+    "manifest-cyd-std-next.json":      "manifest-cyd.json",
+    "manifest-cyd-ili9341-next.json":  "manifest-cyd-ili9341.json",
+    "manifest-cyd32-st7798-next.json": "manifest-cyd32-st7798.json",
 }
 
 
@@ -59,6 +70,13 @@ def install_page(site: Path, page: Path, ids: list[str]) -> None:
         if lab_id not in ids:
             raise SystemExit(f"the page lists {rel} but this build made no {lab_id}")
         if not (site / rel).is_file():
+            # The -next twins are listed from v1.25.0 on; until a release has
+            # put them on the live site there is nothing of theirs to swap.
+            # The page then lists the two-slot build it had before, so the plain
+            # URL keeps installing what the live site has.
+            if "-next" in rel:
+                html = html.replace("./" + rel, "./" + TWO_SLOT[rel])
+                continue
             raise SystemExit(f"the live site has no {rel}: the plain page would list a board it cannot install")
         lab_map["./" + rel] = "./manifest-lab-" + lab_id + ".json"
     empty = '<script type="application/json" id="labMap">{}</script>'

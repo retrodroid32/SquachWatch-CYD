@@ -16,6 +16,7 @@ under the cursor and loop, so you never page.
 - **Shake** tosses Squachy. **Knock** (a tap or double tap on the case) pokes him.
 - **Wiggle** wakes the screen. POWER SAVER is on by default and the screen goes dark after a minute.
 - **FOB MODE** takes DESK's place on the home bar: big Squachy and alerts, no chrome, dark after a minute.
+- **NEWSROOM**, Squachy's TV show, is Settings > BEHAVIOR > NEWSROOM. Front click is the TV remote (click steps its keys, hold presses one). Front hold opens the card of the device on screen, calls in when the desk shows CALL, or else skips ahead. Side click leaves.
 - No SECURITY menu and no typing. A PIN set by an older build never locks it.
 - Updates go over Bluetooth only (Settings > SYSTEM > UPDATE FIRMWARE, then [squachwatch.com/update](https://squachwatch.com/update/)), or by USB. With no way to type a WiFi password, there is no WiFi update and no WIFI NETWORKS row.
 - It has a speaker: Settings > SOUND has the volume, six sound sets, a pick for each alert and how often it may speak.
@@ -38,7 +39,7 @@ Hotkeys (not while typing):
 |-----|-------|------|
 | E | anywhere | EXT screen on or off |
 | B | anywhere | next background |
-| S | home | SCAN picker. In it, B is BLE, W is WIFI, S closes it. On the WiFi scan, B is BLE |
+| S | home | SCAN: Bluetooth, then WiFi, then a list. In SERIOUS MODE it opens a picker instead: B is BLE, W is WIFI, S closes it |
 | L | home | LOG |
 | D | home | DESK |
 | M | home | MODE: NEWSROOM, then TERMINAL MODE, then the desk |
