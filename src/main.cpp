@@ -13189,11 +13189,12 @@ void loop() {
 #endif
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS && !s_scanPickerOpen &&
                        uiClearCounterHit(tp.x, tp.y, s_tileColumn)) {
-                // A counter tile: the LOG (fork). Upstream opens the closest
-                // one's card; the LOG lists every one, here now first.
+                // A counter tile: the LOG on that kind (fork). Upstream opens
+                // the closest one's card; this lists every one, here now first.
                 lastTouch = now;
                 sqActive  = false;
                 enterLog();
+                uiLogSetType(s_tileColumn);
             } else if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS &&
                        uiClearEncounterTap(tp.x, tp.y, now)) {
                 // A random encounter took it: the Lost Signal, the Elder's
@@ -14991,7 +14992,7 @@ void loop() {
                 const RecapHit h = uiRecapHit(*canvas, tp.x, tp.y, k);
                 if (h != RecapHit::NONE) lastTouch = now;
                 if (h == RecapHit::BACK) enterClear();
-                else if (h == RecapHit::KIND) { (void)k; enterLog(); }
+                else if (h == RecapHit::KIND) { enterLog(); uiLogSetType(k); }
             }
             break;
         }

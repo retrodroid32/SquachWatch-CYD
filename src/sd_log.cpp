@@ -168,8 +168,14 @@ bool SdLog::mount() {
         return false;
     }
 #elif SQW_SDMMC_BACKEND
-    if (freeHeap<20000u || largest<8192u) {
-        _statusDetail="SDMMC DEFERRED - LOW RAM"; return false;
+    // 14000/6144 (fork, TRIAL-52): the FAT context and one 4 KB file buffer
+    // fit in that with room over. 20000/8192 kept the Freenove 3.5's card off
+    // after upstream's Dec 28 work. The numbers are shown, as on the CYD.
+    if (freeHeap<14000u || largest<6144u) {
+        static char why[48];
+        snprintf(why, sizeof why, "SDMMC DEFERRED - LOW RAM %luK/%luK",
+                 (unsigned long)(freeHeap/1000), (unsigned long)(largest/1000));
+        _statusDetail=why; return false;
     }
 #endif
     Serial.printf("[sd] mount internal=%lu largest=%lu\n",(unsigned long)freeHeap,(unsigned long)largest);
