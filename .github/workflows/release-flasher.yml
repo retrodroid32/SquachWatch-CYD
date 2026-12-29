@@ -416,6 +416,10 @@ jobs:
         # being built after the release that made them for the last time: their
         # files come from that release, and are signed and stamped below like
         # every other board's. Until it exists this finds nothing to fetch.
+<<<<<<< HEAD
+=======
+        # (Upstream's step; the fork's v1.25.0 release stopped without it.)
+>>>>>>> origin/master
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -425,6 +429,7 @@ jobs:
           done
           SQW_FROZEN_READY="$READY" SQW_TAG="$TAG" python tools/boards.py frozen fw
 
+<<<<<<< HEAD
       - name: Fetch the Cardputer Zero app
         if: env.IS_LAB != 'true'
         continue-on-error: true
@@ -439,6 +444,8 @@ jobs:
           test -s squachwatch-cardputer-zero_arm64.deb ||
             echo "::warning::No Cardputer Zero app this release: the flasher's download link will fail until the next one."
 
+=======
+>>>>>>> origin/master
       - name: Assemble the release files
         # Every file each board's manifest flashes, under the name the
         # manifest gives it, plus a merged image for the boards that have one.
