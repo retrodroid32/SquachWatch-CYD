@@ -1,0 +1,33 @@
+name: RAM diag
+on:
+  push:
+    branches: ['diag/**']
+jobs:
+  ram:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+      - run: pip install --upgrade platformio
+      - run: pio run -e freenove-s3-35 2>&1 | tail -5
+      - name: Internal RAM symbols (dram0 data/bss, largest 150)
+        run: |
+          NM=$(ls ~/.platformio/packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-nm)
+          $NM -S --size-sort -t d -C .pio/build/freenove-s3-35/firmware.elf | awk '$3 ~ /^[bBdD]$/' > dram.txt
+          awk '$1>=1070104576 && $1<1070596096' dram.txt > internal.txt
+          echo INTERNAL_TOTAL $(awk '{s+=$2} END {print s}' internal.txt) $(wc -l < internal.txt)
+          cat internal.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dram
+          path: dram.txt
