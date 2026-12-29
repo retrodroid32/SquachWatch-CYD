@@ -60,7 +60,9 @@ namespace IgnoreList {
     // counting and logging. ALWAYS_ALERT policy bypasses snooze.
     enum class SnoozeDuration : uint8_t { MIN_10, MIN_30, HOUR_1, HOUR_4, ALWAYS };
     static const uint8_t SNOOZE_MAX = 32;
-    bool snooze(const uint8_t* mac, SnoozeDuration duration);
+    // `type` is for the list on the IGNORED screen; it is not stored.
+    bool snooze(const uint8_t* mac, SnoozeDuration duration, DetectionType type = DetectionType::UNKNOWN);
+    DetectionType snoozeType(uint8_t idx);
     // One hour: the short form upstream's callers use.
     void snooze(const uint8_t* mac);
     bool unsnooze(const uint8_t* mac);
@@ -69,5 +71,9 @@ namespace IgnoreList {
     // Copies out the selected entry, its remaining ms (0 for ALWAYS), and
     // permanence; safe while the list expires and is compacted.
     bool snoozeInfo(uint8_t idx, uint8_t mac[6], uint32_t& remainingMs, bool& always);
+    // The device at `from` is at `to` now (an AirTag's new address): the
+    // IGNORE or the snooze goes with it. True when there was one.
+    bool follow(const uint8_t* from, const uint8_t* to);
+    // What every alert gate asks: ignored for good, or snoozed for now.
     bool silenced(const uint8_t* mac);
 }

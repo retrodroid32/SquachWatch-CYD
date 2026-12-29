@@ -56,6 +56,7 @@ static const bool DEFAULT_ROTATION_LOCK = false;
 #endif
 static bool        s_rotationLocked = DEFAULT_ROTATION_LOCK;
 static bool        s_aura = true;
+static bool        s_star = false;
 static bool        s_detXp = true;
 static bool        s_lavaLamp = true;
 static bool        s_seasonal = true;     // SEASONAL: AUTO (the December look) or OFF
@@ -258,6 +259,7 @@ static uint8_t  s_radioDutyIx  = RADIO_DUTY_DEFAULT;
 static bool     s_buzzer       = false;
 // The speaker (sound.h): off until somebody finds the row, MED when they do.
 static uint8_t  s_soundMode    = 0;    // 0 OFF, 1 ALERTS, 2 ALL
+static uint8_t  s_huntTick     = 2;    // HUNT's tick: 0 off, 1 on, 2 never touched
 #if defined(WIO_TRACKER_L2_PRO)
 static constexpr uint8_t DEFAULT_SOUND_VOLUME = 85;
 #else
@@ -514,6 +516,25 @@ void toggleWakeOnAlert() {
 bool buzzerOn()     { return s_buzzer; }
 void toggleBuzzer() { s_buzzer = !s_buzzer; s_prefs.putBool("buzzer", s_buzzer); }
 uint8_t soundMode() { return s_soundMode; }
+// Until it has been switched once it goes along with the board: on where the
+// board is allowed to make a noise at all.
+bool huntTick() {
+    if (s_huntTick < 2) return s_huntTick != 0;
+#if defined(TWATCH_S3)
+    return s_buzzMode != 0;
+#else
+    return s_soundMode != 0;
+#endif
+}
+static uint16_t s_huntBest = 0;
+uint16_t huntBest() { return s_huntBest; }
+bool huntBest(uint16_t secs) {
+    if (!secs || (s_huntBest && secs >= s_huntBest)) return false;
+    s_huntBest = secs;
+    s_prefs.putUShort("huntBest", secs);
+    return true;
+}
+void toggleHuntTick() { s_huntTick = huntTick() ? 0 : 1; s_prefs.putUChar("huntTick", s_huntTick); }
 const char* soundModeName() {
     static const char* const N[] = { "OFF", "ALERTS", "ALL" };
     return N[s_soundMode < 3 ? s_soundMode : 0];
@@ -779,6 +800,9 @@ void load() {
     // A new key, not the top hat's: somebody who took the hat off never said
     // anything about the aura, and should see it once before deciding.
     s_aura           = s_prefs.getBool("aura", true);
+#if SQW_STAR
+    s_star           = s_prefs.getBool("star3d", false);
+#endif
     s_detXp          = s_prefs.getBool("detxp", true);
     s_lavaLamp       = s_prefs.getBool("lavalamp", true);
     s_seasonal       = s_prefs.getBool("seasonal", true);
@@ -894,6 +918,8 @@ void load() {
     // the opposite default, so the CrowPanel's buzzer keeps its own key.
     s_buzzer       = s_prefs.getBool("buzzer", false);
     s_soundMode    = s_prefs.getUChar("sndMode", 0);
+    s_huntTick     = s_prefs.getUChar("huntTick", 2);
+    s_huntBest     = s_prefs.getUShort("huntBest", 0);
     if (s_soundMode > 2) s_soundMode = 0;
     s_soundVol     = s_prefs.getUChar("sndLvl", DEFAULT_SOUND_VOLUME);
     if (s_soundVol > 100) s_soundVol = DEFAULT_SOUND_VOLUME;
@@ -1232,6 +1258,8 @@ void markPocketNoteShown() {
 }
 
 bool auraShown() { return s_aura; }
+bool starLook() { return s_star; }
+void toggleStarLook() { s_star = !s_star; s_prefs.putBool("star3d", s_star); }
 
 bool detXp() { return s_detXp; }
 
@@ -1424,8 +1452,21 @@ void stepTimeZone(int dir) {
 #if SQW_SERIOUS
 static bool    s_serious = false, s_seriousAsked = false;
 static uint8_t s_seriousLook = 0;
+static bool    s_seriousLog = false;
+bool seriousLog()       { return s_serious && s_seriousLog; }
+void setSeriousLog(bool on) { if (s_seriousLog != on) s_prefs.putBool("serlog", on); s_seriousLog = on; }
 bool serious()          { return s_serious; }
 bool seriousAsked()     { return s_seriousAsked; }
+#if defined(SQW_SMALL)
+bool buttonHint() {
+    const uint8_t n = s_prefs.getUChar("btnhint", 0);
+    if (n >= 8) return false;
+    s_prefs.putUChar("btnhint", (uint8_t)(n + 1));
+    return true;
+}
+#endif
+bool seriousToured()    { return s_prefs.getBool("sertour", false); }
+void markSeriousToured() { s_prefs.putBool("sertour", true); }
 uint8_t seriousLook()   { return s_serious ? s_seriousLook : 0; }
 const char* seriousLookLabel() { static const char* const N[] = { "FIELD", "NIGHT RED", "DAYLIGHT" }; return N[s_seriousLook]; }
 void setSerious(bool on) {
@@ -1437,6 +1478,7 @@ void stepSeriousLook() { s_seriousLook = (uint8_t)((s_seriousLook + 1) % 3); s_p
 static void loadSerious() {
     s_seriousAsked = s_prefs.isKey("serious"); s_serious = s_prefs.getBool("serious", false);
     s_seriousLook = s_prefs.getUChar("serlook", 0); if (s_seriousLook > 2) s_seriousLook = 0;
+    s_seriousLog = s_prefs.getBool("serlog", false);
 }
 bool boringMode() { return s_boringMode || s_serious; }
 #else
@@ -1721,6 +1763,38 @@ bool recordersEnabled() { return s_recorders; }
 void toggleRecorders() {
     s_recorders = !s_recorders;
     s_prefs.putBool("recorders", s_recorders);
+}
+
+bool typeOffByHand(DetectionType t) { return !typeEnabled(t) && !(DEFAULT_OFF & (1u << (uint8_t)t)); }
+uint8_t offByHand() {
+    uint8_t n = s_recorders ? 0 : 1;
+    for (uint8_t i = 0; i < CATALOGUE_N; i++) if (typeOffByHand(catalogueAt(i))) n++;
+    return n;
+}
+void turnAllBackOn() {
+    for (uint8_t i = 0; i < CATALOGUE_N; i++) if (typeOffByHand(catalogueAt(i))) toggleType(catalogueAt(i));
+    if (!s_recorders) toggleRecorders();
+}
+
+void restoreDefaults() {
+    // Forget the saved values and read them again: load() already knows what
+    // each one starts as on this board, so there is no second list to drift.
+    static const char* const KEYS[] = {
+        "pal", "bg", "bglock", "bri", "rotlock", "aura", "detxp", "lavalamp", "seasonal", "askin", "amotion", "asunset", "sqsize", "banter",
+        "deskBg", "clkfont", "clksize", "clkbg", "clk24", "dskabig", "dskafull", "crwdesk", "dskcrwd", "dskvisit",
+        "autoquiet", "conf", "boring", "serlook", "serlog", "privacy", "extscr", "qTrack", "wifi5", "updChk", "news",
+        "typemask", "typecount", "recorders",
+        "pwrOn", "pwrScrnT", "pwrDim", "pwrFps", "pwrIdleT", "pwrCpu", "pwrWake", "pwrRadio", "bleWin", "idleCpu",
+        "buzzMode", "buzz", "buzzer", "sndMode", "sndLvl", "sndShow", "sndBump", "sndOften", "sndPick", "huntTick",
+        "ltOn", "ltAlert", "ltMsg", "ltIdle", "ltColor", "ltBri7", "ltBright",
+    };
+    for (const char* k : KEYS) if (s_prefs.isKey(k)) s_prefs.remove(k);
+    for (const char* k : FONT_KEYS) if (s_prefs.isKey(k)) s_prefs.remove(k);
+    for (const char* k : FACE_KEYS) if (s_prefs.isKey(k)) s_prefs.remove(k);
+#if SQW_SERIOUS
+    if (s_serious) setSerious(false);     // not forgotten: the first-boot question stays answered
+#endif
+    load();
 }
 
 uint8_t enabledTypeCount() {

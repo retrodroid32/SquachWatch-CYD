@@ -223,27 +223,29 @@ While it downloads, the screen turns into a broadcast: "UPDATE IN PROGRESS.
 DON'T TOUCH THAT DIAL." (on boards with PSRAM, and on every classic board,
 whose updater draws it; the others keep the plain progress bar).
 
-### The classic CYDs move to the updater layout
+### The classic CYDs are on the updater layout
 
 Upstream v1.54.0 moved its classic ESP32 boards to an updater layout: a small
-updater plus one 2.75 MB slot for SquachWatch. From v1.24.1 this fork's
-classic CYDs (2.8" ST7789, 2.8" ILI9341 and 3.2") go the same way, because
-the next release no longer fits half of the old two-copy layout.
+updater plus one 2.75 MB slot for SquachWatch. This fork's classic CYDs (2.8"
+ST7789, 2.8" ILI9341 and 3.2") follow from v1.24.1, since v1.25.0 no longer
+fits half of the old two-copy layout. On the new layout they get NEWSROOM and
+its Theater and [Serious Mode](#serious-mode) too; the
+six newer outfits and the four newer backgrounds stay on the S3 boards and
+the T-Deck.
 
-- **New installs** from the web flasher use the updater layout straight away.
-- **A board on v1.24.0 or older** updates over WiFi to v1.24.1, which offers
-  **MOVE + UPDATE**: it moves itself onto the new layout over WiFi in about a
-  minute (about three if it was running from its second copy) and keeps its
-  settings and logs. For a tenth of a second it rewrites its storage map, and
-  the screen says so: don't unplug it then. If power is lost at that moment,
-  it needs one USB install from the flasher. After the move, **SWITCH TO**
-  (going back to the previous version) is gone; WiFi updates come through
-  the updater.
+- **New installs** from the web flasher go straight onto the new layout.
+- **A board on v1.24.0 or older** updates over WiFi to **v1.24.1**, the
+  stepping stone, which offers **MOVE + UPDATE**: it moves itself onto the
+  new layout over WiFi in about a minute and keeps its settings and logs.
+  For a tenth of a second it rewrites its storage map, and the screen says
+  so: don't unplug it then. If power is lost at that moment, it needs one
+  USB install from the flasher. Or install v1.25.0 over USB straight away.
+- After the move, **SWITCH TO** (going back to the previous version) is
+  gone; WiFi updates come through the updater.
 
-v1.24.1 itself is the v1.24.0 feature set. NEWSROOM and its Theater,
-[Spectrum](#spectrum), [Serious Mode](#serious-mode), the six newer outfits
-and the four newer backgrounds stay on the S3 boards and the T-Deck until
-v1.25.0 brings the first of them to the new layout.
+The 3.2" CYD is the fullest, and leaves out the karma check, the boot clock
+join (its GPS sets the time), and a few of Squachy's boot, 3 AM and hang-out
+lines.
 
 When a WiFi update can't get through, the screen says which thing is in the
 way: a hotel or school network that wants a sign-in page first, a network
@@ -623,6 +625,40 @@ and the Wio Tracker L2 Pro; an ESP32 board needs the new flash layout. The Tab5
 has it too: the first time you open it there, it offers a one-minute update for
 the Tab5's radio. It is new: the names it gives signals are guesses.
 
+## WATCH TARGETS, HUNT TARGETS and the fork's extras
+
+<p align="center">
+  <img src="docs/targets.png" width="660"
+       alt="WATCH TARGETS on a 320x240 screen: MY KEYS at -52 dBm with a green up arrow and an amber !, NEIGHBOR'S CAM at -60 steady, BACKPACK at -66 with a red down arrow, THAT DRONE waiting for signal, and BACK, OPEN and LIST; beside it HUNT TARGETS, the same four with MY KEYS marked ON THE GAUGE, and BACK, HUNT and REMOVE.">
+</p>
+
+- **WATCH TARGETS** (tap the WATCH pill). Every device on the watch list, the
+  strongest live signal first, with a closer, away or steady arrow and how
+  long since it was heard. A **!** marks a card that went by without a tap.
+  Pick a row and **OPEN** shows its card; **SHARE** sends it to your squad;
+  with no row picked the third button is **LIST**, upstream's WATCH LIST page
+  (names, when to alert, two weeks of days).
+- **HUNT TARGETS** (tap the HUNT pill, or the HUNT row in Settings). Up to
+  eight devices to hunt, ranked the same way, kept across restarts. **HUNT**
+  puts the picked one on the gauge; **REMOVE** takes it off.
+
+**Settings > FORK EXTRAS:**
+
+| Row | What it does |
+|---|---|
+| IT'S FOLLOWING YOU | A card, and a sound, the moment a device has been with you at three of your stops over a quarter hour and at every stop in between. Once per device per power-on. On by default. |
+| HOME QUIET | A device first met at home (a place where one of your saved WiFi networks is in earshot) stays quiet while you are home. Met anywhere else, or turning up somewhere else, it alerts as usual. Police gear and ALWAYS ALERT devices always alert. Off by default. |
+| DAILY RECAP | A card at the hour you pick (6, 8, 9 or 10 PM): the last 24 hours by kind, how many followed you, and the device that was with you longest. Tap a kind for its LOG list. Needs the clock set. **SHOW RECAP NOW** opens it any time. |
+| CLOSER BUZZ | A sound and a toast when a watched device's arrow turns to closer, at most every 2 minutes per device. |
+| BACKGROUND SHUFFLE | A different background every hour, or at every boot. |
+| SQUAD MAP | Pins from your squad: spots they shared, and where they saw a device you shared (red). **SHARE SPOT** sends yours, on boards with GPS. |
+| EXPORT MAP TO SD | Every sighting with a place, and the squad's pins, to `squachwatch-sightings.kml` at the top of the card, for Google Earth or Google My Maps. Places get positions on boards with GPS. A wipe (the duress PIN, FORGET EVERYTHING) deletes it with the log. |
+| PLAY SNAKE | Also behind every cabinet on the ARCADE background when there's no movie pack on the card. |
+
+Squad shares ride on squad messages (`WATCH!`, `SEEN!`, `AT!`), so they need
+no new radio format; a board without this fork's code shows them as plain
+messages.
+
 ## The alert card
 
 A catch takes the screen as a card with a verdict on it: **NEW**, **MET
@@ -717,7 +753,7 @@ the screen.
 
 | Control | Where | What it does |
 |---|---|---|
-| **IGNORE** | The alert card, or a LOG row | That one device never raises an alert again, and its LOG row wears an IGNORED tag. UN-IGNORE undoes it; Settings → IGNORED lists them all |
+| **IGNORE** | The alert card, or a LOG row | That one device never raises an alert again, and its LOG row wears an IGNORED tag. UN-IGNORE undoes it; Settings → IGNORED lists them all, and under them whatever is snoozed, with the time left and a WAKE button |
 | **SNOOZE** | The alert card | The same, for a while: tap it and pick 10 MIN, 30 MIN, 1 HOUR or 4 HOURS from the chips that come up |
 | **AUTO SNOOZE** | Settings: OFF, AFTER 5, AFTER 10 | After that many alerts a device has to come 7 dB closer than it ever has before it may interrupt again. Its allowance comes back after half an hour. The alert that uses up the last one says QUIET UNLESS IT NEARS |
 | **ALERT FILTER** | Settings: ALL, MED+, HIGH ONLY | The lowest confidence allowed to take over the screen |
@@ -725,7 +761,7 @@ the screen.
 | **MY ALERTS** | Settings | Up to eight WiFi names of your own to alert on, each with an optional label for the alert card. Plain text catches names that start with it; `*` stands for anything and `?` for one character, so `veh*` catches `veh912` and `veh9??` catches `veh901`. Patterns need at least two fixed characters. A duress wipe clears the list |
 | **Watch list** | WATCH on the alert card, or hold a LOG row for its card, then WATCH | When that device turns up you get **LOCKED ON**: a radar scope with its signal and whether it is getting closer, which stays until you tap it. A watched device always gets through AUTO SNOOZE and spam floods. While one is set, Settings shows a **WATCHING** row with its name; tap it to stop watching |
 | **RING** | RING on a tracker's alert card, or hold its LOG row → RING IT | On the S3 and C5 boards, for an AirTag, Samsung, Google or Tile tracker: the board connects for a few seconds and asks it to play its sound, then says how it went (RINGING, NO ANSWER, NO SOUND or IT SAID NO). Trackers only beep for strangers while they are away from their owner's phone, so one sitting next to its owner will usually say no. The idea came from JBoHack and Hedge |
-| **HUNT MODE** | HUNT on the alert card (a tracker's card opened from LOG has it in SNOOZE's place, next to RING), or hold a LOG row or a SCAN result | A signal gauge to walk the device down. While a hunt runs, the HUNTING pill on the main screen takes you back to it; STOP HUNT ends it, and so does a tap on the **HUNTING** row in Settings. A phone changes its Bluetooth address every 15 minutes or so: hunting one picked from SCAN, the board notices when it goes quiet and a new one of its kind turns up, and asks whether to follow it |
+| **HUNT MODE** | HUNT on the alert card (a tracker's card opened from LOG has it in SNOOZE's place, next to RING), or hold a LOG row or a SCAN result | A game of hot and cold with the device. The gauge runs from ice blue (far) to red (in your hand) and says RIGHT HERE, CLOSE, NEARBY or FAR OFF with the signal in dBm; the edge of the screen glows the same colour and beats faster as you close in. The line on top says GETTING WARMER, GETTING COLDER or HOLDING STEADY, then QUIET or LOST with the seconds when the device stops talking. **YOUR TRAIL** is the last minute as footprints, with a flag where the signal was best and how long ago you stood there. **TURN** finds a direction without a compass: hold the board to your chest and turn right, once round, with the hand on the screen (8 seconds, up to 24 for a tag that rarely speaks). Your body blocks the signal behind you, so it can point at the loudest side, or say NOT SURE when there isn't one. The arrow counts from where you faced at the start, so go straight away: the board can't tell when you move. Get there and **FOUND IT!** shows your time, the signal from start to finish, how many turns it took and your best time; a tracker can be rung from there on boards with RING. While the screen is up the board stays on that device's WiFi channel, and the screen doesn't dim. Boards with a speaker (or the watch's buzzer) can **click**: faster and higher as you get closer; the little speaker in the title row (CLICKS on the smallest screens) turns it on and off. While a hunt runs, the HUNTING pill on the main screen takes you back to it; STOP HUNT ends it, and so does a tap on the **HUNTING** row in Settings. A phone changes its Bluetooth address every 15 minutes or so: hunting one picked from SCAN, the board notices when it goes quiet and a new one of its kind turns up, and asks whether to follow it |
 | **Phone labels** | SCAN → BLE | Devices that give no name are labelled from their broadcast when it says what they are: (iPhone?), (Android?), (Samsung?), (AirPods?), (Apple). Best guesses, hence the question marks. iPhones never broadcast their own name over Bluetooth |
 | **Spam floods** | Automatic | A storm of fake tags (piles of addresses heard for a moment and never again) gets one alert with a SPAM: N FAKE TAGS banner, then quiet logging until it dies down |
 | **HEADS-UP** | Settings → SQUACHMESH | Serious catches from your squad's boards arrive as a banner; see [SquachMesh](#squachmesh) |
@@ -777,9 +813,9 @@ to three characters. It changes the screen only; nothing stored changes.
   Bubbles and a rainbow on the cable, a flicker under 10%. Boards with no
   battery don't show one. **Settings → APPEARANCE → LAVA LAMP** turns it
   off; TERMINAL MODE shows the battery in the LOG's title bar instead.
-- **POWER OFF** on the Freenove ESP32-S3 3.5": hold **BOOT** for three
+- **POWER OFF** on the Freenove ESP32-S3 2.8" and 3.5": hold **BOOT** for three
   seconds; press it to turn the board back on. (CHARGE MODE is on the
-  Settings list there.) The 2.8" doesn't use its BOOT button yet.
+  Settings list there.) A short press is POCKET MODE.
 - **The speaker** on the Freenove ESP32-S3 2.8" and 3.5", the T-Deck Plus, the Tab5, the StickS3 and
   the Cardputer ADV: SOUND in Settings opens a page with six sound sets, a
   pick for each kind of alert, how often it may speak, and a separate switch
@@ -1060,6 +1096,7 @@ None of this finds anything. All of it is why you leave him on.
 | **SEASONAL** | Settings → APPEARANCE | AUTO: from December 1 to 26 the main screen snows, three strings of lights hang across the top (the bulbs are the detection colours, and one flares at each new catch) and he wears a Santa hat over any outfit. The first time it comes on each year a HOLIDAY MODE card offers KEEP IT or TURN OFF. OFF keeps December plain. It needs the board to know the date |
 | **LOCK BACKGROUND** | Settings → APPEARANCE | ON stops edge taps from changing the background, on the main screen and the desk |
 | **OUTFIT** | Settings → APPEARANCE | Pick from the costumes he has earned; see [Every outfit](#every-outfit) |
+| **SQUACHY** | Settings → APPEARANCE | DRAWN or 3D, on the ESP32-S3 boards with extra memory and the Tab5. His 21 outfits in 3D are an art pack: **ADD ART PACKS** on the flasher page puts it on a T-Deck, Wio, MeowKit or Freenove S3 (the Tab5 has it built in), and a WiFi update keeps it fresh. Without the pack he is drawn whenever he is dressed |
 | **SIZE** | Settings → APPEARANCE | How big he is drawn: SMALL, MEDIUM or LARGE |
 | **SHADES COLOR** | Settings → APPEARANCE | The tint of his shades. CYAN to start; PINK, GREEN and PURPLE come as you pet him (10, 25 and 50 pets) |
 | **AURA** | Settings → APPEARANCE | Once he is a Legend: LIT or OUT for his flame aura |
@@ -1076,6 +1113,8 @@ None of this finds anything. All of it is why you leave him on.
 | **RESET STATS** | Settings → SYSTEM | Clears every detection total, after asking. Outfits earned by count lock again; ones you found stay yours |
 | **Regulars** | Automatic | A device seen on three different days gets a name, on its LOG row and when he greets it |
 | **TERMINAL MODE** | MODE on the main screen (Settings on the StickS3) | Swaps Squachy and the pets for a desktop of windows: a LOG you can sort by time, kind, device or signal (tap a heading, tap again to flip), the AIR graph, COUNTS by kind and the LATEST catch. Tap a picked line again, or LATEST, and its alert card opens; closing it goes back to the terminal. For when you just want a detector (it used to be BORING MODE) |
+| **SERIOUS MODE** | First row in Settings, or picked at first boot | The same detector with nobody in it: no Squachy, no jokes, big plain readouts in field, night red or daylight colors. MODE steps through the summary, the live log (TERMINAL MODE's, sorting and all) and the desk. **HOME SCREEN** in Settings picks which of the first two it starts on |
+| **SHOW ALL** | Last row in Settings, away from the main screen | Settings opened from NEWSROOM, the desk or TERMINAL MODE lists only what that mode uses. This brings the rest back until you leave |
 | **DESK MODE** | MODE on the main screen; its settings in Settings → DESK SETTINGS | The clock, [above](#desk-mode) |
 | **NEWSROOM** | MODE on the main screen (S3 boards and T-Deck; not the classic CYDs) | The log as a newscast, with movie night every third episode and films and games from a microSD card, [above](#newsroom) |
 
@@ -1098,7 +1137,7 @@ firmware in the emulator:
 ## Every outfit
 
 Squachy has twenty-eight costumes, picked in **Settings → APPEARANCE → OUTFIT**.
-TANOOKI, UNICORN and, on this fork, the **BLACK HOODIE** (from
+TANOOKI, UNICORN and, on this fork, the **HOODIE** (from
 [SquachEmit](https://github.com/retrodroid32/SquachEmit)) are his from the start.
 So are six more on the Freenove boards and the T-Deck: **GHILLIE**, **LAB COAT**,
 **LUMBERJACK**, **DJ**, **8-BIT** (he is redrawn in chunky blocks) and

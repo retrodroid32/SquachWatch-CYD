@@ -225,7 +225,7 @@ void segWeek(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now, uint32_t seg
         t.fillTriangle(cx - SX(44), SY(46), cx + SX(44), SY(46), cx, SY(118), C_YEL); t.fillRect(cx - SX(44), SY(46), SX(88), SY(30), C_YEL);
         iconIn(t, (DetectionType)tp.type, cx, SY(66), SY(18));
         bngC(t, W / 2, SY(4), "CATCH OF THE WEEK", C_YEL, big);
-        squachy(t, castHost(), W - SX(66), H - STRIP_H - 2, now, 1.65f, true, VP::CHEER);
+        squachy(t, castHost(), W - SX(66), H - STRIP_H - 2, now, H > W ? 1.65f : 1.9f, true, VP::CHEER);
         bar(t, SX(10), SY(176), SX(180), 8 * (TS + 1) + 8, C_INK); txt(t, SX(16), SY(176) + 4, tp.title, C_PINK, TS + 1);
         strip(t, eng, now);
         return;
@@ -256,7 +256,7 @@ void segWeek(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now, uint32_t seg
 // ---- rare: the telethon ----------------------------------------------------------------------
 void segTelethon(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now, uint32_t segT) {
     ribs(t, 0, H - STRIP_H, PAL_PURP, now);
-    squachy(t, castHost(), W - SX(58), H - STRIP_H - 2, now, 1.75f, true, VP::HANDS_UP);
+    squachy(t, castHost(), W - SX(58), H - STRIP_H - 2, now, H > W ? 1.65f : 2.0f, true, VP::HANDS_UP);
     bar(t, 0, 4, W, SY(22), C_PINK); lbl(t, 8, 4 + SY(11), "THE HTP TELETHON", C_INK, W - 16, 14);
     const int bx = SX(10), by = SY(32), bw = SX(176), bh = SY(76);
     bar(t, bx, by, bw, bh, C_INK); bar(t, bx, by, bw, 3, C_YEL);
@@ -339,7 +339,7 @@ void segCall(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now, uint32_t seg
     else if (k == 0) { if (cams) snprintf(line, sizeof line, "YEAH, HI. YOU'RE NEAR %d CAMERA%s. WAVE, I GUESS.", cams, cams == 1 ? "" : "S"); else snprintf(line, sizeof line, "YEAH, HI. NO CAMERAS NEAR YOU. ENJOY IT."); }
     else if (k == 1) {
         if (near) { char nm[22]; const char* pn = Privacy::name(near->name, nm, sizeof nm); const char* tl = DetectionInfo::titleFor(near->type, near->vendor, pn);
-                    char up[18]; snprintf(up, sizeof up, "%s", tl && tl[0] ? tl : detectionTypeName(near->type)); for (char* p = up; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
+                    char up[18]; snprintf(up, sizeof up, "%s", tl && tl[0] ? tl : Plain::shortName(*near)); for (char* p = up; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
                     snprintf(line, sizeof line, "CLOSEST THING TO YOU? %s, AT %d dBm.", up, near->rssi); }
         else snprintf(line, sizeof line, "NOTHING NEAR YOU. JUST ME. YOU'RE WELCOME.");
     }
@@ -404,7 +404,7 @@ void segOffAir(TFT_eSPI& t, uint32_t now, uint32_t segT) {
 // ---- New Year's Eve, New Year's Day, and the show's birthday ----------------------------------------
 void segNye(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now, uint32_t segT) {
     ribs(t, 0, H - STRIP_H, PAL_DARK, now);
-    squachy(t, castHost(), W - SX(66), H - STRIP_H - 2, now, 1.75f, true, s_hol == HO_NEWYEAR ? VP::CHEER : VP::LOOK_AROUND);
+    squachy(t, castHost(), W - SX(66), H - STRIP_H - 2, now, H > W ? 1.75f : 2.15f, true, s_hol == HO_NEWYEAR ? VP::CHEER : VP::LOOK_AROUND);
     if (s_hol == HO_NEWYEAR) {
         bngC(t, W / 2, SY(60), "HAPPY NEW YEAR!", C_PINK, BS::LG);
         confetti(t, now, 50, H - STRIP_H);
@@ -606,7 +606,7 @@ void remoteRowKey(TFT_eSPI& t, int i) {
     const int fh = h - 3, icy = y + fh * 32 / 100;
     remoteIcon(t, done ? 9 : k, x + w / 2, icy, SY(8), ic, body, on);
     if (done) { const uint8_t dc = w < 40 ? sfFit(F_NEWS, "DONE", w - 2, 10) : sfFit(F_SHOUT, "DONE", w - SX(4), 14); if (sfW("DONE", dc) <= w - 2) sfNow(t, x + w / 2 - sfW("DONE", dc) / 2, y + fh * 72 / 100 - sfCap(dc) / 2, "DONE", C_INK, dc, 0, W); return; }
-    static const char* NAME[5] = { "SOUND", "SLEEP", "SPEED", "", "TEXT" };
+    static const char* const NAME[5] = { "SOUND", "SLEEP", "SPEED", "", "TEXT" };
     char v[8] = "";
     if (k == 0) snprintf(v, sizeof v, "%s", on ? "ON" : "OFF");
     else if (k == 1) snprintf(v, sizeof v, m ? "%dM" : "OFF", m);
@@ -891,7 +891,7 @@ void drawTextPage(TFT_eSPI& t) {
         remoteKey(t, x, y, w, h, C_PINK, true);
         const uint8_t xc = sf(F_SHOUT, 14); const int fh = h - 3;
         sfNow(t, x + w / 2 - sfW("BACK", xc) / 2, y + fh / 2 - sfCap(xc) / 2, "BACK", C_WHITE, xc, 0, W); }
-    static const char* NAME[TXT_N] = { "CAPTIONS", "BANTER", "PLACE", "GAME TIMERS" };
+    static const char* const NAME[TXT_N] = { "CAPTIONS", "BANTER", "PLACE", "GAME TIMERS" };
     const uint8_t nc = sf(F_ROUND, 12), pc = sf(F_ARCADE, 8), sc = sf(F_NEWS, 9);
     for (int i = 0; i < TXT_N; i++) {
         int x, y, w, h; textCell(i, x, y, w, h);

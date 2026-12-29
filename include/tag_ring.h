@@ -61,6 +61,8 @@ bool latest(uint8_t mac[6]);
 // From the main loop. Pauses the scan, then connects in a task of its own so
 // the screen keeps drawing. False if a ring is already under way.
 bool start(DetectionEngine& eng, const uint8_t mac[6]);
+// Fork: why the last start() said no, for its toast.
+const char* whyNot();
 bool busy();
 // From the main loop, every pass: gives the radio back once the task is done
 // and returns its result once (NONE otherwise).

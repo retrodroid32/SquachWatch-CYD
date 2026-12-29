@@ -15,7 +15,17 @@
 #endif
 #include <stdint.h>
 #include <stddef.h>
+#if defined(ESP_PLATFORM)
+#include <sdkconfig.h>    // which chip: SQW_STAR below must read the same in every file
+#endif
 #include "signatures.h"   // Confidence
+
+// Where the PET row is on this board, for every toast that announces one.
+#if defined(SQW_SMALL)
+#define PET_WHERE "Settings > PET"
+#else
+#define PET_WHERE "Settings > APPEARANCE"
+#endif
 
 namespace Settings {
     enum class Background : uint8_t {
@@ -200,6 +210,17 @@ namespace Settings {
     void       toggleRotationLock();
 
     // The Legend's aura: lit unless put out on the APPEARANCE page.
+    // The 3D Squachy (src/squachy_star.h): 74 KB of pictures, on the boards with
+    // the flash and the memory to spare. Everybody else draws him, always.
+#if !defined(SQW_STAR)
+#if defined(SQW_SMALL) || (defined(ESP_PLATFORM) && !defined(TAB5) && !(defined(BOARD_HAS_PSRAM) && defined(CONFIG_IDF_TARGET_ESP32S3)))
+#define SQW_STAR 0
+#else
+#define SQW_STAR 1
+#endif
+#endif
+    bool       starLook();      // SQUACHY: 3D rather than drawn
+    void       toggleStarLook();
     bool       auraShown();
     void       toggleAura();
     // DETECTIONS on the APPEARANCE page: XP (the counter buttons across the
@@ -279,12 +300,22 @@ namespace Settings {
     bool       serious();
     void       setSerious(bool on);
     bool       seriousAsked();          // the first-boot question has been answered
+#if defined(SQW_SMALL)
+    bool       buttonHint();            // true for the first eight pages opened: say what the buttons do
+#endif
+    bool       seriousToured();         // its one page of directions has been read
+    void       markSeriousToured();
     uint8_t    seriousLook();           // 0 FIELD, 1 NIGHT RED, 2 DAYLIGHT
     const char* seriousLookLabel();
     void       stepSeriousLook();
+    // SERIOUS MODE's home screen: the summary, or TERMINAL MODE's live log in
+    // the same plain colours. MODE steps between them; remembered.
+    bool       seriousLog();
+    void       setSeriousLog(bool on);
 #else
     constexpr bool serious() { return false; }
     constexpr uint8_t seriousLook() { return 0; }
+    constexpr bool seriousLog() { return false; }
 #endif
 
     // 32..255 — floor keeps the backlight from going fully dark and
@@ -452,6 +483,10 @@ namespace Settings {
     // heads-up, a low battery) or 2 ALL (those plus messages, visitors, throws,
     // the pets and the cable). Only the boards with a speaker show the rows.
     uint8_t     soundMode();
+    bool        huntTick();         // HUNT ticks (or buzzes) faster as you close in
+    void        toggleHuntTick();
+    uint16_t    huntBest();                       // the quickest catch, in seconds; 0 = none yet
+    bool        huntBest(uint16_t secs);          // a new one; true (and kept) if it beats that
     const char* soundModeName();
     void        cycleSoundMode();
     uint8_t     soundVolume();                    // 0..100
@@ -860,6 +895,14 @@ namespace Settings {
     const char* squachySizeLabel();
     void        cycleSquachySize();
     void     toggleType(DetectionType t);
+    // Kinds the owner switched off: the two that arrive off do not count.
+    bool     typeOffByHand(DetectionType t);
+    uint8_t  offByHand();          // how many, voice recorders included
+    void     turnAllBackOn();
+    // Everything on the Settings pages back to how a new board has it. Not the
+    // squad, WiFi, PIN, ignore list, MY ALERTS, LoRa, time zone or the answers
+    // to the first-boot checks (colours, screen, touch).
+    void     restoreDefaults();
     uint8_t  enabledTypeCount();   // for a Settings-row "12/14" summary
 
     // How far along an unfinished easter-egg hunt is, kept across restarts.

@@ -2,6 +2,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "sd_log.h"
+#include <SPI.h>
+#include "outfit_pack.h"
 #include "frame_push.h"   // busLock(): the card shares the panel's bus
 #include "sd_row.h"
 #include "clock.h"
@@ -307,7 +309,7 @@ void SdLog::unlock() {
 // Rows seen meanwhile are dropped, as with a pulled card.
 void SdLog::release() {
     if (!_ready || !lockTry(1000)) return;
-    AlleyBg::cardGone();
+    AlleyBg::cardGone(); Wear::cardGone();
     _packMounted = false;
     discardPending();
     FramePush::busLock();
@@ -404,13 +406,13 @@ void SdLog::tick() {
     // stack, and the pack's reader is the loop's.
     if (_ready != _packMounted) {
         _packMounted = _ready;
-        if (_ready) AlleyBg::cardMounted(); else AlleyBg::cardGone();
+        if (_ready) { AlleyBg::cardMounted(); Wear::look(); } else { AlleyBg::cardGone(); Wear::cardGone(); }
     }
 #if SQW_PACK_SHELF
     // Upstream v1.54.1: the pack can be in the board's own flash, card or
     // none; look once at the start even when no card mounts.
     static bool shelfLooked = false;
-    if (!shelfLooked && !_ready) { shelfLooked = true; AlleyBg::cardMounted(); }
+    if (!shelfLooked && !_ready) { shelfLooked = true; AlleyBg::cardMounted(); Wear::look(); }
 #endif
     static uint32_t reportAt=0, retryAt=0;
     const uint32_t now=millis();

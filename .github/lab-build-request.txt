@@ -1,2 +1,2 @@
-V151-TRIAL-40
-Upstream merge: SPECTRUM mode, Serious Mode, SOUND menu, NEWSROOM squad mail (S3 boards and T-Deck); fork background renamed WATERFALL; install counter on
+V151-TRIAL-48
+SPECTRUM on the Freenove 3.5: the radio starts before the picture, which takes the memory left

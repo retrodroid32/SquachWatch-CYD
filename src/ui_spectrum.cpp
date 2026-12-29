@@ -143,7 +143,8 @@ bool uiSpectrumInit(TFT_eSPI* panel, int w, int h) {
     s_histHead = s_histHave = s_ridgeHead = s_ridgeHave = 0; s_n = s_watchAt = 0; s_knownN = 0;
     // The strip first: it is the one big piece.
     // Tall strips where there is room: the picture is painted once for each.
-    if (!(w >= 640 && S.begin(panel, w, h, 40)) && !S.begin(panel, w, h, roomy && w < 480 ? 32 : 20)) return false;
+    if (!(w >= 640 && S.begin(panel, w, h, 40)) && !S.begin(panel, w, h, roomy && w < 480 ? 32 : 20) &&
+        !S.begin(panel, w, h, 10)) return false;   // fork: shorter strips, slower, where the radio took the room
     K = (Work*)malloc(sizeof(Work));
     s_hist = (uint8_t*)grab((size_t)HC / 2 * s_histN);
     s_ridge = (uint8_t*)grab((size_t)RC * s_ridgeN);
@@ -300,7 +301,7 @@ static void head(const char* name) {
     const int z = zOf(S.W), th = headH(), y = (th - 8 * z) / 2;
     if (S.off(0, th)) return;
     S.r(0, 0, S.W, th, TB); S.t(name, 4, y, z, CY);
-    const char* q = V.hold ? "HOLDING" : "DETECTION OFF";       // nothing is being detected while this is open
+    const char* q = V.hold ? "HOLDING" : "ALERTS PAUSED";       // nothing is being detected while this is open
     S.tr(q, S.W - 4, y, z, AM);
     if (V.span < 80) { char r[12]; snprintf(r, sizeof r, "%d-%d", (int)V.lo, (int)(V.lo + V.span)); const int l = 4 + Strip::tw(name, z), e = S.W - 4 - Strip::tw(q, z), w = Strip::tw(r, z); if (e - l > w + 8) S.t(r, (l + e - w) / 2, y, z, WH); }
 }

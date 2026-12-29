@@ -26,6 +26,7 @@ static void noteTarget(const DetectionEngine& eng, const uint8_t* mac) {
 #if SQW_RING && defined(ESP_PLATFORM)
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <esp_heap_caps.h>
 #include <string.h>
 #include "detection.h"
 
@@ -316,8 +317,35 @@ bool takeFound(uint8_t mac[6]) {
 
 bool busy() { return s_busy; }
 
+// Fork: why the last start() said no, for the toast. "Bluetooth is busy" was
+// all it ever said, also when the real reason was memory.
+static const char* s_whyNot = "Bluetooth is busy";
+const char* whyNot() { return s_whyNot; }
+
+// Fork: the ring task's 6 KB stack, kept for it on the S3 boards once it
+// has been had. Asked of the heap each time, it sometimes wasn't there in one
+// piece on a busy Freenove 3.5, and RING said "Bluetooth is busy" with nothing
+// busy at all. Taken at the first ring, not at boot, so a SPECTRUM boot (which
+// never rings and wants every byte for its radio) doesn't pay for it.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#define RING_OWN_STACK 1
+static const size_t RING_STACK_WORDS = 6144 / sizeof(StackType_t);
+static StackType_t* s_ringStack = nullptr;
+static StaticTask_t s_ringTcb;
+static TaskHandle_t s_ringLast = nullptr;
+#else
+#define RING_OWN_STACK 0
+#endif
+
 bool start(DetectionEngine& eng, const uint8_t mac[6]) {
-    if (s_busy || !NimBLEDevice::isInitialized()) return false;
+    if (s_busy) { s_whyNot = "Still asking it"; return false; }
+    if (!NimBLEDevice::isInitialized()) { s_whyNot = "Bluetooth is off"; return false; }
+#if RING_OWN_STACK
+    // The last ring task deletes itself; its stack is free once the idle
+    // task has seen it go, which is long before a person taps again.
+    for (int i = 0; s_ringLast && eTaskGetState(s_ringLast) != eDeleted && i < 20; i++) vTaskDelay(pdMS_TO_TICKS(5));
+    if (s_ringLast && eTaskGetState(s_ringLast) != eDeleted) { s_whyNot = "Bluetooth is busy"; return false; }
+#endif
     memcpy(s_mac, mac, 6);
     noteTarget(eng, mac);
     bool conn = true;
@@ -334,8 +362,18 @@ bool start(DetectionEngine& eng, const uint8_t mac[6]) {
     s_busy   = true;
     eng.startUpdateRadio();   // scan and the squad's advert off while connected
     // 6 KB: the client's calls block in this task, not on the host task.
+#if RING_OWN_STACK
+    if (!s_ringStack) s_ringStack = (StackType_t*)heap_caps_malloc(RING_STACK_WORDS * sizeof(StackType_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_task = s_ringStack ? xTaskCreateStatic(ringTask, "ring", RING_STACK_WORDS, nullptr, 2, s_ringStack, &s_ringTcb) : nullptr;
+    s_ringLast = s_task;
+    if (!s_task) {
+#else
     if (xTaskCreate(ringTask, "ring", 6144, nullptr, 2, &s_task) != pdPASS) {
+#endif
         s_task = nullptr;
+        s_whyNot = "Not enough memory";
+        Serial.printf("[ring] no memory for the ring task (largest free block %u)\n",
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         eng.stopUpdateRadio();
         s_busy = false;
         return false;
@@ -368,6 +406,7 @@ static uint32_t s_at   = 0;
 void noteSeen(const uint8_t*, uint8_t, bool) {}
 bool latest(uint8_t*) { return false; }
 bool busy() { return s_busy; }
+const char* whyNot() { return "Bluetooth is busy"; }
 bool start(DetectionEngine& eng, const uint8_t* mac) {
     noteTarget(eng, mac);
     if (s_busy) return false;
