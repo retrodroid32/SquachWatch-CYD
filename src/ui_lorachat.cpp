@@ -1,3 +1,7 @@
+#if defined(ESP32)
+#include <esp_heap_caps.h>
+#endif
+#include <stdlib.h>
 #include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — LORA CHATS. See include/ui_lorachat.h.
 //
@@ -55,7 +59,22 @@ struct Row {
 };
 
 const uint8_t  KEEP  = 24;       // the newest this many of the open tab
-Row            s_rows[KEEP];
+// Fork: in the big memory chip where there is one, taken the first time it
+// is wanted. Twelve kilobytes of internal RAM between this list and the
+// other LoRa page's sat there on a Freenove with no LoRa add-on fitted, and
+// the 3.5" ran out of internal RAM after upstream's Dec 28 work (its SD log,
+// SPECTRUM and the Bluetooth scan all short).
+Row* rowsBuf() {
+    static Row* b = nullptr;
+    if (!b) {
+#if defined(ESP32) && defined(BOARD_HAS_PSRAM)
+        b = (Row*)heap_caps_calloc(KEEP, sizeof(Row), MALLOC_CAP_SPIRAM);
+#endif
+        if (!b) b = (Row*)calloc(KEEP, sizeof(Row));
+    }
+    return b;
+}
+#define s_rows (rowsBuf())
 uint8_t        s_rowN   = 0;
 uint8_t        s_tab    = 0;     // 0 Meshtastic, 1 MeshCore, 2 DMs
 uint32_t       s_peer   = 0;     // the DMs tab: the open conversation, 0 = the list
