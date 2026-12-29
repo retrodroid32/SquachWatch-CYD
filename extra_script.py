@@ -48,10 +48,8 @@ def _move_target():
     twin = _MOVE_TWIN.get(me, me + "-next")
     return twin if cfg.has_section("env:" + twin) else None
 _mt = _move_target()
-# Fork: the classic CYDs stay on the two-slot layout -- this fork's flasher
-# and site carry no updater-layout (*-next) builds to move to -- so no build
-# here offers MOVE + UPDATE (upstream v1.56 opens it by itself after an install).
-_mt = None
+# Fork (v1.24.1, the stepping stone): the classic CYDs' two-slot builds offer
+# MOVE + UPDATE onto their -next twins, which the site now carries.
 if _mt:
     env.Append(BUILD_FLAGS=['-DSQW_MOVE_TO=\\"%s\\"' % _mt])
     print("WiFi move: this build moves the board to %s" % _mt)
