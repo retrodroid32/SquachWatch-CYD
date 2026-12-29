@@ -1,3 +1,7 @@
+#if defined(ESP32)
+#include <esp_heap_caps.h>
+#endif
+#include <stdlib.h>
 #include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — LORA SETTINGS. See include/ui_lorasettings.h.
 //
@@ -59,7 +63,22 @@ struct Row {
     bool     sendMark;
 };
 const uint8_t MAX_ROWS = 64;
-Row      s_rows[MAX_ROWS];
+// Fork: in the big memory chip where there is one, taken the first time it
+// is wanted. Twelve kilobytes of internal RAM between this list and the
+// other LoRa page's sat there on a Freenove with no LoRa add-on fitted, and
+// the 3.5" ran out of internal RAM after upstream's Dec 28 work (its SD log,
+// SPECTRUM and the Bluetooth scan all short).
+Row* rowsBuf() {
+    static Row* b = nullptr;
+    if (!b) {
+#if defined(ESP32) && defined(BOARD_HAS_PSRAM)
+        b = (Row*)heap_caps_calloc(MAX_ROWS, sizeof(Row), MALLOC_CAP_SPIRAM);
+#endif
+        if (!b) b = (Row*)calloc(MAX_ROWS, sizeof(Row));
+    }
+    return b;
+}
+#define s_rows (rowsBuf())
 uint8_t  s_rowN = 0;
 int16_t  s_rowY[MAX_ROWS];                    // where each was drawn, scroll applied
 

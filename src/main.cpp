@@ -16616,8 +16616,10 @@ void loop() {
                 back = state == AppState::SETTINGS && (was != AppState::SETTINGS || up);
                 was = state; wasPage = pg; wasDepth = depth;
             }
-            if (slideAt && now - slideAt < 170) Theme::drawTransitionSlide(frame, now - slideAt, 170, back);
-            else if (!slideAt && now - transitionStart < TRANSITION_MS) Theme::drawTransitionGlitch(frame, now - transitionStart, TRANSITION_MS);
+            // Fork: no slide and no glitch between screens -- the new one is
+            // just there (asked for 2026-12-29: the change looked like the
+            // screen shaking).
+            (void)slideAt; (void)back;
         }
 #if SQW_KEYCURSOR
         stickDrawCursor(frame, now);
