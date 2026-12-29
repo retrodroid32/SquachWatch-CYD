@@ -8262,8 +8262,11 @@ static size_t    s_specDmaPx = 0;   // fork: how many pixels it holds; a strip g
 static void spectrumStrip1(int y, int w, int n, uint16_t* px);
 static void spectrumStrip(int y, int w, int n, uint16_t* px) {
     if (!s_specDma || w <= 0) return;
-    const int fit = (int)(s_specDmaPx / (size_t)w);
-    if (fit < 1) return;
+    // Whole pairs of rows: the ST77922 takes a window that starts on an odd
+    // line as garbage (TRIAL-49: with RAM short the copy was 3 rows, every
+    // other piece began on an odd line, and the picture came out scrambled).
+    const int fit = (int)(s_specDmaPx / (size_t)w) & ~1;
+    if (fit < 2) return;
     for (int r = 0; r < n; r += fit) spectrumStrip1(y + r, w, n - r < fit ? n - r : fit, px + (size_t)r * w);
 }
 static void spectrumStrip1(int y, int w, int n, uint16_t* px) {
@@ -8340,7 +8343,7 @@ static void spectrumShot(int y, int w, int n, uint16_t* px) {
 #if defined(FREENOVE_S3_35)
     // The panel's DMA copy: a strip's worth if there is room, less if not
     // (it goes over in pieces then).
-    for (const int rows : { 22, 12, 6, 3 }) {
+    for (const int rows : { 22, 12, 6, 4, 2 }) {
         s_specDma = (uint16_t*)heap_caps_malloc((size_t)480 * rows * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
         if (s_specDma) { s_specDmaPx = (size_t)480 * rows; break; }
     }

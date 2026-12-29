@@ -1,2 +1,2 @@
-V151-TRIAL-49
-Upstream Dec 20-28 merged: Settings as buttons, new LOG, SCAN and alert cards, Human Sensing engine, CARD BACKUP, rebuilt backgrounds and NEWSROOM, with the fork features on top (republished)
+V151-TRIAL-50
+Freenove 3.5 after the upstream merge: SD card mounts without its worker task, SPECTRUM picture no longer scrambled; the fork pill grid back on the home screen
