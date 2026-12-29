@@ -7990,9 +7990,16 @@ static void tab5RadioUpdatePrompt(const char* wants = nullptr) {   // the screen
 // SPECTRUM's picture, a strip of rows at a time, straight to the glass.
 #if defined(FREENOVE_S3_35)
 static uint16_t* s_specDma = nullptr;
+static size_t    s_specDmaPx = 0;   // fork: how many pixels it holds; a strip goes over in pieces that fit
+static void spectrumStrip1(int y, int w, int n, uint16_t* px);
 static void spectrumStrip(int y, int w, int n, uint16_t* px) {
+    if (!s_specDma || w <= 0) return;
+    const int fit = (int)(s_specDmaPx / (size_t)w);
+    if (fit < 1) return;
+    for (int r = 0; r < n; r += fit) spectrumStrip1(y + r, w, n - r < fit ? n - r : fit, px + (size_t)r * w);
+}
+static void spectrumStrip1(int y, int w, int n, uint16_t* px) {
     const size_t all = (size_t)w * n;
-    if (!s_specDma || all > 480 * 22) return;
     // The panel is always addressed upright: turned here, as FramePush does.
     const uint8_t rot = tft.getRotation() & 3;
     int32_t x0, y0, pw, ph;
@@ -8042,15 +8049,14 @@ static void spectrumShot(int y, int w, int n, uint16_t* px) {
     const int w = tft.width(), h = tft.height();
     SpectrumModel::reset();
     SpectrumSigs::reset();
-#if defined(FREENOVE_S3_35)
-    s_specDma = (uint16_t*)heap_caps_malloc(480 * 22 * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!s_specDma) Serial.println("[spectrum] no memory for the panel's buffer");
-#endif
 #if defined(TAB5)
     // The C6 takes a few seconds to come up, and the link with it.
     tab5RadioScreen("SPECTRUM", "Starting...", "", "", nullptr, nullptr, -1);
 #endif
-    if (!uiSpectrumInit(&tft, w, h)) Serial.println("[spectrum] no memory for the picture");
+    // Fork: the radio first. It wants internal RAM in one go and has no
+    // smaller way to start; the picture's strips can be had smaller. With the
+    // picture first, the Freenove 3.5's 21 KB panel buffer on top left WiFi
+    // NO_MEM (16K/32K free) and SPECTRUM never started there.
     const bool up = SpectrumEngine::begin();
     Serial.printf("[spectrum] %s; heap %u/%u\n", up ? "listening" : SdrRadio::lastError(),
                   (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
@@ -8059,6 +8065,20 @@ static void spectrumShot(int y, int w, int n, uint16_t* px) {
         snprintf(why, sizeof why, "The radio: %s", SdrRadio::lastError());
         spectrumRestart(false, why);
     }
+    if (!uiSpectrumInit(&tft, w, h)) {
+        Serial.println("[spectrum] no memory for the picture");
+        spectrumRestart(false, "No memory for the picture");
+    }
+#if defined(FREENOVE_S3_35)
+    // The panel's DMA copy: a strip's worth if there is room, less if not
+    // (it goes over in pieces then).
+    for (const int rows : { 22, 12, 6, 3 }) {
+        s_specDma = (uint16_t*)heap_caps_malloc((size_t)480 * rows * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        if (s_specDma) { s_specDmaPx = (size_t)480 * rows; break; }
+    }
+    if (!s_specDma) spectrumRestart(false, "No memory for the panel");
+    Serial.printf("[spectrum] panel buffer %u rows\n", (unsigned)(s_specDmaPx / 480));
+#endif
     // Read twice a pass, or a quick tap falls between two of them; and a
     // finger is only gone after two empty looks, which a resistive panel's
     // dropouts in the middle of a drag are not.

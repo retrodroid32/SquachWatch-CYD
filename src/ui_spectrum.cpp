@@ -143,7 +143,8 @@ bool uiSpectrumInit(TFT_eSPI* panel, int w, int h) {
     s_histHead = s_histHave = s_ridgeHead = s_ridgeHave = 0; s_n = s_watchAt = 0; s_knownN = 0;
     // The strip first: it is the one big piece.
     // Tall strips where there is room: the picture is painted once for each.
-    if (!(w >= 640 && S.begin(panel, w, h, 40)) && !S.begin(panel, w, h, roomy && w < 480 ? 32 : 20)) return false;
+    if (!(w >= 640 && S.begin(panel, w, h, 40)) && !S.begin(panel, w, h, roomy && w < 480 ? 32 : 20) &&
+        !S.begin(panel, w, h, 10)) return false;   // fork: shorter strips, slower, where the radio took the room
     K = (Work*)malloc(sizeof(Work));
     s_hist = (uint8_t*)grab((size_t)HC / 2 * s_histN);
     s_ridge = (uint8_t*)grab((size_t)RC * s_ridgeN);

@@ -1,2 +1,2 @@
-V151-TRIAL-47
-SPECTRUM wifi-init card names the error and free RAM, RING memory taken at the first ring so SPECTRUM boots keep it
+V151-TRIAL-48
+SPECTRUM on the Freenove 3.5: the radio starts before the picture, which takes the memory left
