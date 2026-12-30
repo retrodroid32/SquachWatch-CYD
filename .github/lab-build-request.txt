@@ -1,2 +1,2 @@
-V151-TRIAL-55
-Freenove 3.5 and other PSRAM boards: the LoRa tables (23 KB) moved to PSRAM, so the SD card has internal RAM to mount (TRIAL-54 still showed SDMMC DEFERRED - LOW RAM 5K/4K)
+V151-TRIAL-56
+TRIAL-55 firmware unchanged; the flasher's COPY MOVIE PACK TO CARD now takes two clicks (the .zip, then the port), as the browser allows one picker per click
