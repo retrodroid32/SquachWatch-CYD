@@ -86,6 +86,9 @@ static const RowHelp HELP[] = {
     { SettingsRow::BACKGROUND, "What plays behind the main screen", nullptr },
     { SettingsRow::BACKGROUND_LOCK, "Stops edge taps changing the background", nullptr },
     { SettingsRow::DET_STYLE, "What is around you, counted at the top", "ICONS: pictures, and names when they fit. WORDS: names only. CLASSIC: the old rows." },
+#if defined(TDECK_PLUS)
+    { SettingsRow::KEY_LIGHT, "Lights the keys while the screen is on", "ALT+B: off until you press ALT and B, and it stays as you leave it." },
+#endif
     { SettingsRow::LAVA_LAMP, "The battery gauge on the main screen", nullptr },
     { SettingsRow::SEASONAL, "Dresses up from December 1 to 26", nullptr },
     { SettingsRow::BRIGHTNESS, "Lower lasts longer on a battery", nullptr },
@@ -136,6 +139,10 @@ static const RowHelp HELP[] = {
     { SettingsRow::UPDATE_CHECK, "Joins your WiFi for a moment at start", nullptr },
     { SettingsRow::NEWS_FEED, "Real headlines for the news show, at start", nullptr },
     { SettingsRow::WIFI_NETWORKS, "Your own WiFi, for updates and news", nullptr },
+#if SQW_LOG_SHARE
+    { SettingsRow::SHARE_LOGS, "Your logs to a computer, over WiFi",
+      "Shows an address and a code to type into a browser on the same network. Detection stops until you press STOP." },
+#endif
 #if SQW_SD_SAVE
     { SettingsRow::SD_SAVE, "Settings and unlocks, copied to the SD card",
       "Kept up to date by itself. If the board is ever erased, or other firmware has been on it, it finds the copy and asks. WiFi, squad and PIN are never on the card." },

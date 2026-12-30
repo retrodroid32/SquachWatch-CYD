@@ -8,9 +8,15 @@
 #include "spectrum_sigs.h"
 #include "squachy.h"
 #include "strip_canvas.h"
+#include "fast_sprite.h"
 #if defined(ESP32)
 #include <esp_heap_caps.h>
 #include <esp32-hal-psram.h>
+#endif
+// Every dot of these four pages is worked out here, forty strips a second and up:
+// quick code over small code, for this file only.
+#if defined(ESP32)
+#pragma GCC optimize("O2")
 #endif
 using namespace SpectrumModel;
 namespace Sig = SpectrumSigs;
@@ -65,6 +71,7 @@ static void  zoom(int d, float at = -1) {      // round the marker, or `at`
 // ---- histories ----
 constexpr int HC = 256, RC = 128;              // a row of the past; a wave
 static Strip    S;
+static TFT_eSPI* s_panel = nullptr;
 static uint8_t* s_hist = nullptr;              // HC cells of 4 bits a row, a ring of s_histN rows
 static int      s_histN = 0, s_histHead = 0, s_histHave = 0;
 static uint8_t* s_ridge = nullptr;             // RC levels a wave
@@ -88,13 +95,17 @@ struct Work {
     uint16_t known[Sig::MAX * 2];         // WATCH: who was here when it began
     struct { float x, y, v, best; int air; uint32_t score; } surf;
     Named    name[NAMED];
-    uint16_t lut[64];
+    uint16_t lut[2][64];                  // the look's colors, and the same on a scan line; in wire order
+    uint16_t seen[128]; uint8_t bright[128];   // colors met lately, and how bright each is
+    uint16_t sent[16][8]; uint8_t next;   // what is on the glass, in eighths of a strip, and which strip goes out regardless
     Place    place;
     Say      say;
 };
 static Work* K = nullptr;
 static uint32_t s_n = 0, s_now = 0, s_watchAt = 0;
 static float    s_t = 0;
+static uint32_t s_tick = 0;                    // when the last row came in: one every 80 ms,
+static float    s_lag = 0;                     // and how far we are to the next, 0 to 1
 static int      s_knownN = 0;
 
 static const uint8_t* histRow(int ago) { return s_hist + (size_t)HC / 2 * ((s_histHead + ago) % s_histN); }
@@ -116,24 +127,31 @@ static void nameIt(uint16_t key, int name) {
 
 static void sweepRow(uint32_t now);
 static void placeLoad();
+static void guyEnd();
 static void pagesBegin();
 static void pagesEnd();
 static bool pagesReady();
 static uint8_t s_lutLook;
+// The chip's own memory first, while it leaves 28 KB: every dot of a page is
+// worked out from these, and out in PSRAM that took a 2.8" S3 twice as long.
 static void* grab(size_t n) {
     void* p = nullptr;
 #if defined(ESP32)
-    if (psramFound()) p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+    if (psramFound()) {
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) > n + 28 * 1024) p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!p) p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+    }
 #endif
     if (!p) p = malloc(n);
     if (p) memset(p, 0, n);
     return p;
 }
 void uiSpectrumEnd() {
-    S.end(); free(s_hist); free(s_ridge); free(K); s_hist = s_ridge = nullptr; K = nullptr; pagesEnd();
+    S.end(); free(s_hist); free(s_ridge); free(K); s_hist = s_ridge = nullptr; K = nullptr; pagesEnd(); guyEnd();
 }
 bool uiSpectrumInit(TFT_eSPI* panel, int w, int h) {
     uiSpectrumEnd();
+    s_panel = panel;
 #if defined(ESP32)
     const bool roomy = psramFound();
 #else
@@ -145,12 +163,12 @@ bool uiSpectrumInit(TFT_eSPI* panel, int w, int h) {
     // Tall strips where there is room: the picture is painted once for each.
     if (!(w >= 640 && S.begin(panel, w, h, 40)) && !S.begin(panel, w, h, roomy && w < 480 ? 32 : 20) &&
         !S.begin(panel, w, h, 10)) return false;   // fork: shorter strips, slower, where the radio took the room
-    K = (Work*)malloc(sizeof(Work));
+    K = (Work*)grab(sizeof(Work));
     s_hist = (uint8_t*)grab((size_t)HC / 2 * s_histN);
     s_ridge = (uint8_t*)grab((size_t)RC * s_ridgeN);
     pagesBegin();
     if (!K || !s_hist || !s_ridge || !pagesReady()) { uiSpectrumEnd(); return false; }
-    memset(K, 0, sizeof *K); K->surf.x = .5f; s_lutLook = 255;
+    K->surf.x = .5f; s_lutLook = 255;
     memset(K->name, 0, sizeof K->name);
     placeLoad();
     Preferences p;
@@ -169,7 +187,7 @@ static void watchFrom(uint32_t now) { s_watchAt = now | 1; s_knownN = 0; }
 void uiSpectrumPushRow(uint32_t now) {
     s_now = now;
     if (!K || V.hold) return;
-    s_n++; s_t = now / 1000.f;
+    s_n++; s_t = now / 1000.f; s_tick = now; s_lag = 0;
     const uint8_t* lv = level(); const uint8_t* pk = peak();
     for (int b = 0; b < BINS; b++) {
         K->sm[b] = (uint16_t)(K->sm[b] + ((int)(pk[b] << 8) - (int)K->sm[b]) * 7 / 32);
@@ -319,60 +337,195 @@ static void axis(int y, int z) {
 }
 static void markLine(int y, int h) { if (V.mark >= 0 && seen(V.mark)) for (int j = 0; j < h; j += 4) S.r((int)bx(V.mark, S.W), y + j, 1, 3, WH); }
 
-// Squachy into the strip in hand, his feet at (cx, y).
-static void squach(int cx, int y, float scale, Squachy::VisitPose pose = Squachy::VisitPose::NONE) {
-    const int tall = (int)(84 * scale);
-    if (S.off(y - tall, tall + 12)) return;
+// Squachy. He stands across four or five strips, and drawing him over again in
+// each was half of a CYD's frame. So he is drawn once, 8 bits a dot as on every
+// other screen, and each strip takes its rows from that. HOLE is a color no
+// costume has (all 22 of them, in every pose used here).
+constexpr uint8_t HOLE = 0x9A;
+struct Guy {
+    FastSprite* spr; int16_t w, h, up; uint8_t box; bool there;   // box: which size he is in; 2 for neither
+    Squachy::VisitPose pose; float scale; uint32_t at;
+    uint16_t lut[256];                                   // his 8 bits, in the strip's 16
+};
+static Guy* G = nullptr;
+static uint16_t of8(uint8_t c) { static const uint8_t blue[] = { 0, 11, 21, 31 }; return (uint16_t)((c & 0xE0) << 8 | (c & 0xC0) << 5 | (c & 0x1C) << 6 | (c & 0x1C) << 3 | blue[c & 3]); }
+static void guyDrop() { if (G && G->spr) { G->spr->deleteSprite(); delete G->spr; G->spr = nullptr; } }
+static void guyEnd() { guyDrop(); free(G); G = nullptr; }
+#if defined(ESP32)
+static const uint8_t* guyRow(int y) { return G->spr->buf() + y * G->w; }
+static inline bool hole(uint8_t c) { return c == HOLE; }
+static inline uint16_t guyInk(uint8_t c) { return G->lut[c]; }
+#else
+static const uint16_t* guyRow(int y) { return (const uint16_t*)G->spr->getPointer() + y * G->w; }
+static inline bool hole(uint16_t c) { return c == of8(HOLE); }
+static inline uint16_t guyInk(uint16_t c) { return c; }
+#endif
+static void guyPose(TFT_eSPI& t, int cx, int y, float scale, Squachy::VisitPose pose) {
     Squachy::setBobDamp(.15f);
-    Squachy::drawWaving(*S.spr, cx, y - S.y0, s_now, scale, nullptr, false, 0, false, 34, false, false, false, pose);
+    if (V.page == 0) Squachy::setAuraPreview(0);         // no flames on a rooftop, not even his
+    Squachy::drawWaving(t, cx, y, s_now, scale, nullptr, false, 0, false, 34, false, false, false, pose);
+    Squachy::setAuraPreview(-1);
     Squachy::setBobDamp(1);
+}
+// Something in the outer two columns or rows: there is more of him than fits.
+static bool guyCut() {
+    for (int y = 0; y < G->h; y++) {
+        const auto* r = guyRow(y);
+        if (y < 2 || y >= G->h - 2) { for (int x = 0; x < G->w; x++) if (!hole(r[x])) return true; }
+        else if (!hole(r[0]) || !hole(r[1]) || !hole(r[G->w - 2]) || !hole(r[G->w - 1])) return true;
+    }
+    return false;
+}
+static bool guyReady(float scale, Squachy::VisitPose pose) {
+#if defined(TAB5)
+    return false;                      // its strips are 40 rows and it has the time
+#endif
+    if (!G) {
+        if (!(G = (Guy*)grab(sizeof *G))) return false;
+        for (int c = 0; c < 256; c++) G->lut[c] = wireOrder(of8((uint8_t)c));
+    }
+    if (G->spr && G->scale != scale) guyDrop();
+    while (G->box < 2) {
+        if (!G->spr) {
+            // Half as wide, how far up and how far down, at scale 1: measured
+            // over 4500 moments of every costume. Most are in the first, the
+            // three with something flying round them in the second. One box for
+            // all of them would be 21 KB, and there are 17 in one piece.
+            static const uint8_t BOX[2][3] = { { 50, 116, 25 }, { 81, 94, 19 } };
+            G->w = (int16_t)((int)(BOX[G->box][0] * scale) * 2); G->up = (int16_t)(BOX[G->box][1] * scale); G->h = (int16_t)(G->up + (int)(BOX[G->box][2] * scale));
+#if defined(ESP32)
+            // (With PSRAM he goes there, and there is always room.)
+            const size_t n = (size_t)G->w * G->h, caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+            if (!psramFound() && (heap_caps_get_free_size(caps) < n + 6 * 1024 || heap_caps_get_largest_free_block(caps) < n + 512)) { G->box = 2; break; }
+#endif
+            G->spr = new FastSprite(s_panel);
+            G->spr->setColorDepth(8);
+#if defined(ESP32)
+            G->spr->setAttribute(PSRAM_ENABLE, psramFound());
+#endif
+            if (!G->spr->createSprite(G->w, G->h)) { guyDrop(); G->box = 2; break; }
+            G->scale = scale; G->there = false;
+        }
+        if (G->there && G->pose == pose && s_now - G->at < 45) return true;       // 22 times a second is plenty for him
+        G->spr->fillRect(0, 0, G->w, G->h, of8(HOLE));
+#if defined(ESP32)
+        FastSprite* const was = g_frameSprite; g_frameSprite = G->spr;         // the quick way to draw him goes by this
+#endif
+        guyPose(*G->spr, G->w / 2, G->up, scale, pose);
+#if defined(ESP32)
+        g_frameSprite = was;
+#endif
+        G->at = s_now; G->pose = pose; G->there = true;
+        if (G->box || !guyCut()) return true;            // the tip of a sparkle is no reason to go without
+        guyDrop(); G->box++;
+    }
+    return false;
+}
+// His feet at (cx, y), into the strip in hand.
+static void squach(int cx, int y, float scale, Squachy::VisitPose pose = Squachy::VisitPose::NONE) {
+    if (S.off(y - (int)(116 * scale), (int)(142 * scale))) return;
+    if (!guyReady(scale, pose)) {
+        const int tall = (int)(84 * scale);
+        if (!S.off(y - tall, tall + 12)) guyPose(*S.spr, cx, y - S.y0, scale, pose);
+        return;
+    }
+    const int left = cx - G->w / 2, top = y - G->up, a = left < 0 ? -left : 0, e = left + G->w > S.W ? S.W - left : G->w;
+    for (int j = top > S.y0 ? top : S.y0; j < top + G->h && j < S.y1; j++) {
+        const auto* r = guyRow(j - top); uint16_t* q = S.p + (j - S.y0) * S.W + left;
+        for (int x = a; x < e; x++) if (!hole(r[x])) q[x] = guyInk(r[x]);
+    }
 }
 
 static void markAt(int x);
 #include "ui_spectrum_scan.h"
 #include "ui_spectrum_show.h"
 #include "ui_spectrum_sweep.h"
+// The river's columns and the waves are both worked out again every frame, and
+// never on the same page: one piece of memory does for the two. A CYD has 3 KB
+// left with this open, so it counts.
+static uint8_t* s_page = nullptr;
 static void pagesBegin() {
-    N = (ScanState*)calloc(1, sizeof *N); T = (CityState*)calloc(1, sizeof *T); O = (WaveState*)calloc(1, sizeof *O); if (O) { O->h = (uint8_t*)grab((size_t)s_ridgeN * (S.W / 2)); O->c = (uint16_t*)grab((size_t)s_ridgeN * (S.W / 2) * 2); } W3 = (SweepState*)calloc(1, sizeof *W3);
+    N = (ScanState*)calloc(1, sizeof *N); T = (CityState*)calloc(1, sizeof *T); O = (WaveState*)calloc(1, sizeof *O); W3 = (SweepState*)calloc(1, sizeof *W3);
+    const size_t waves = (size_t)s_ridgeN * (S.W / 2), river = sizeof(CityState::RiverCol) * S.W;
+    s_page = (uint8_t*)grab(waves * 3 > river ? waves * 3 : river);
+    if (T) T->col1 = (CityState::RiverCol*)s_page;
+    if (O && s_page) { O->c = (uint16_t*)s_page; O->h = s_page + waves * 2; }
     if (W3) W3->tab = -1;
 }
-static bool pagesReady() { return N && T && O && W3 && O->h && O->c; }
-static void pagesEnd() { if (O) { free(O->h); free(O->c); } if (T) free(T->col1); free(N); free(T); free(O); free(W3); N = nullptr; T = nullptr; O = nullptr; W3 = nullptr; }
+static bool pagesReady() { return N && T && O && W3 && s_page; }
+static void pagesEnd() { free(s_page); free(N); free(T); free(O); free(W3); s_page = nullptr; N = nullptr; T = nullptr; O = nullptr; W3 = nullptr; }
 
 // ---- LOOK: every colour through one ramp, by how bright it is ----
-static void dress() {
+static void dress(int x0, int x1) {
     if (!V.look) return;
     if (s_lutLook != V.look) {
         static const uint16_t ST[][5] = {
             { rgb(0, 8, 2), rgb(0, 70, 24), rgb(20, 190, 70), rgb(170, 255, 170), 0 }, { rgb(10, 4, 0), rgb(96, 40, 0), rgb(255, 150, 0), rgb(255, 236, 170), 0 },
             { rgb(4, 2, 30), rgb(70, 0, 140), rgb(230, 30, 60), rgb(255, 190, 0), rgb(255, 255, 235) }, { rgb(0, 4, 16), rgb(0, 50, 110), rgb(0, 170, 230), rgb(235, 252, 255), 0 } };
-        for (int i = 0; i < 64; i++) K->lut[i] = ramp(ST[V.look - 1], V.look == 3 ? 5 : 4, i / 63.f);
+        // The two old tubes have scan lines.
+        for (int i = 0; i < 64; i++) for (int d = 0; d < 2; d++) K->lut[d][i] = wireOrder(ramp(ST[V.look - 1], V.look == 3 ? 5 : 4, (d && V.look < 3 ? i * 23 / 32 : i) / 63.f));
+        memset(K->seen, 0, sizeof K->seen); memset(K->bright, 0, sizeof K->bright);      // black is black
         s_lutLook = V.look;
     }
+    // A picture is mostly runs of one color, and of a few dozen colors: each is
+    // worked out once, not once a pixel (20 ms of a CYD's frame was this).
     for (int y = S.y0; y < S.y1; y++) {
-        uint16_t* q = S.p + (y - S.y0) * S.W;
-        const bool dim = V.look < 3 && (y & 1);                     // the two old tubes have scan lines
-        for (int x = 0; x < S.W; x++) {
-            const uint16_t c = wireOrder(q[x]); const int r = c >> 11, g = c >> 5 & 63, b = c & 31;
-            int v = (r * 77 * 2 + g * 140 + b * 60 * 2) >> 8;
-            int m = r * 2 > g ? r * 2 : g; if (b * 2 > m) m = b * 2;
-            m = m * 5 / 8; if (m > v) v = m;
-            if (v > 63) v = 63;
-            q[x] = wireOrder(K->lut[dim ? v * 23 / 32 : v]);
+        uint16_t* q = S.p + (y - S.y0) * S.W + x0;
+        const uint16_t* lut = K->lut[y & 1]; uint16_t was = 0, now = lut[0];
+        for (uint16_t* const e = q + x1 - x0; q < e; q++) {
+            if (*q != was) {
+                was = *q; const int at = (was ^ was >> 7) & 127;
+                if (K->seen[at] != was) {
+                    const uint16_t c = wireOrder(was); const int r = c >> 11, g = c >> 5 & 63, b = c & 31;
+                    int v = (r * 77 * 2 + g * 140 + b * 60 * 2) >> 8;
+                    int m = r * 2 > g ? r * 2 : g; if (b * 2 > m) m = b * 2;
+                    m = m * 5 / 8; if (m > v) v = m;
+                    K->seen[at] = was; K->bright[at] = (uint8_t)(v > 63 ? 63 : v);
+                }
+                now = lut[K->bright[at]];
+            }
+            *q = now;
         }
     }
 }
-void uiSpectrumDraw(SpectrumOut out, uint32_t now) {
+// Which part of the strip in hand is not what the glass already shows, in
+// eighths of its width: x0 to x1, or nothing.
+static bool changed(int i, int& x0, int& x1) {
+    const int w = S.W / 8, n = S.y1 - S.y0; int a = 8, z = -1;
+    for (int t = 0; t < 8; t++) {
+        uint32_t h = 2166136261u + V.look;
+        for (int y = 0; y < n; y++) {
+            const Px2* q = (const Px2*)(S.p + y * S.W + t * w);
+            for (int k = w / 2; k > 0; k--) h = (h ^ *q++) * 16777619u;
+        }
+        const uint16_t m = (uint16_t)(h ^ h >> 16);
+        if (m != K->sent[i][t]) { K->sent[i][t] = m; if (t < a) a = t; z = t; }
+    }
+    x0 = a * w; x1 = (z + 1) * w;
+    return z >= 0;
+}
+void uiSpectrumDraw(SpectrumOut out, uint32_t now, bool all) {
     if (!K) return;
     s_now = now;
+    if (!V.hold) { s_t = now / 1000.f; s_lag = now - s_tick < 80 ? (now - s_tick) / 80.f : 1; }
     static void (*const PREP[])() = { cityPrep, scanPrep, sweepPrep, wavePrep }; static void (*const PAINT[])() = { cityPaint, scanPaint, sweepPaint, wavePaint };
     PREP[V.page]();
-    for (int y = 0; y < S.H; y += S.rows) {
+    // One strip a frame goes out whatever it is, in turn, in case the glass and
+    // the record ever disagree.
+    if (++K->next >= (S.H + S.rows - 1) / S.rows) K->next = 0;
+    for (int y = 0, i = 0; y < S.H; y += S.rows, i++) {
         S.at(y);
         PAINT[V.page]();
         bar();
-        dress();
-        out(y, S.W, S.y1 - S.y0, S.p);
+        int x0 = 0, x1 = S.W;
+        if (!all && i < 16 && S.W % 16 == 0) {
+            if (!changed(i, x0, x1) && i != K->next) continue;
+            if (i == K->next) { x0 = 0; x1 = S.W; }
+        }
+        dress(x0, x1);
+        const int w = x1 - x0;
+        if (w < S.W) for (int r = 0; r < S.y1 - S.y0; r++) memmove(S.p + r * w, S.p + r * S.W + x0, (size_t)w * 2);
+        out(x0, y, w, S.y1 - S.y0, S.p);
     }
 }
 

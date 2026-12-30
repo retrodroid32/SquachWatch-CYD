@@ -98,7 +98,7 @@ Go to **Settings > WIFI > UPDATE FIRMWARE** (Settings > SYSTEM on the StickS3 an
 - **UPDATE OVER WIFI.** Joins one of your saved WiFi networks (or asks you to pick one and type the password), checks squachwatch.com, and shows UPDATE AVAILABLE or YOU'RE UP TO DATE. Tap INSTALL. Detection and Bluetooth stay off until the board restarts.
 - **UPDATE OVER BLUETOOTH (BETA).** Only on the S3 boards (T-Watch, StickS3, Cardputer ADV, Freenove S3, T-Deck Plus, CrowPanel); the CYDs dropped it in v1.22.0 to free up memory. Open [squachwatch.com/update](https://squachwatch.com/update/) in Chrome or Edge on a computer, or Chrome on Android, and type the code the board shows. Brave blocks website Bluetooth, and iPhone and iPad browsers can't do it at all.
 - **UPDATE SQUAD.** Once one board is updated, this tells every squad board in range to update to the same version. More on that in [SquachMesh and squads](#squachmesh-and-squads).
-- **SWITCH TO.** Goes back to the version in the other firmware slot. Your settings stay. (Not on the classic ESP32 CYDs from v1.54.0, or a Marauder V8 or ZLX-ESP32-2 on the newer layout: they have one big slot and a small updater, so there is no second copy to switch to.)
+- **GO BACK TO.** Goes back to the version in the other firmware slot. Your settings stay. (Not on the classic ESP32 CYDs from v1.54.0, or a Marauder V8 or ZLX-ESP32-2 on the newer layout: they have one big slot and a small updater, so there is no second copy to go back to.)
 
 Or just run the web flasher again. That always works, and it's the answer to any "it won't update" problem.
 
@@ -120,6 +120,8 @@ Not with a microSD card in the board (the release after v1.56.0 and later). Squa
 - **What is never on the card:** WiFi passwords, your squad's phrase and key, your PIN, the WiGLE key and LoRa keys. You set those up again.
 - **Settings > SYSTEM > CARD BACKUP** turns it off, and shows when it last saved. **LOAD A SAVE** puts an older one back, or one from another board. Each board has its own file, so one card can go round several.
 - START FRESH doesn't throw the old save away. LOAD A SAVE can still get it.
+
+**It says SETTINGS WON'T SAVE.** Every firmware you try keeps its settings in the same small corner of the board, and none of them clean up after themselves. Once that corner is full, nothing new can be saved. SquachWatch notices when it starts and offers to clear out what the other firmware left behind. Your SquachWatch settings, Launcher's and the board's own are left alone.
 
 **Putting SquachWatch on with [Launcher](https://github.com/bmorcelli/Launcher)** (bmorcelli's firmware switcher):
 
@@ -197,7 +199,7 @@ Be honest with yourself about what the PIN does: it stops a snoop who picks the 
 
   Nothing but a film you started plays while the screen is dimmed or at night (11 pm to 5 am), except a watch-list hit.
 
-**The battery lamp.** On every board that can read its battery, the little lava lamp under the menu button is the charge: the wax stands as high as the battery is full, with the percent under it. It is cyan above half, magenta below, and red at 15% and under, when it flickers and says PLUG IN. On the cable a cord runs to a wall outlet and the wax speeds up. Under the percent is the time left, or on the cable the time until it is full. That is worked out from watching the battery, so it takes ten minutes or more to appear. The Freenove boards work out the cable from the battery voltage jumping when you plug in, so it can take a few seconds to notice. Boards with no battery don't show a lamp. Rather not have it? **Settings → SCREEN → LAVA LAMP: OFF**.
+**The battery lamp.** On every board that can read its battery, the little lava lamp under the menu button is the charge: the wax stands as high as the battery is full, with the percent under it. It is cyan above half, magenta below, and red at 15% and under, when it flickers and says PLUG IN. On the cable a cord runs to a wall outlet and the wax speeds up. How long the battery will last is under **Settings → SYSTEM → BATTERY**; that is worked out from watching it, so it takes ten minutes or more to appear. The Freenove boards work out the cable from the battery voltage jumping when you plug in, so it can take a few seconds to notice. Boards with no battery don't show a lamp. Rather not have it? **Settings → SCREEN → LAVA LAMP: OFF**.
 
 The DIYmalls JC2432W328C has a physical BAT connector and battery switch, but the board's battery-sensing circuit and charger have not been verified. SquachWatch does not show a battery percentage for it, and USB power must not be taken as evidence that USB charging is supported. See the [JC2432W328C hardware guide](DIYMALLS-28.md) before connecting a battery.
 
@@ -245,7 +247,7 @@ The buttons:
 
 **Keeping an eye on a device.** Tap a row in the LOG and pick **WATCH**. It works on any device, even one that matched nothing. When it comes back you get **LOCKED ON**: a radar scope with the signal and whether it's getting CLOSER or FURTHER, and it stays up until you tap it. A watched device always gets through AUTO SNOOZE and the spam filter. Fair warning: many phones and trackers change their Bluetooth address on purpose to defeat exactly this, so it's best on gear that doesn't.
 
-**How to stop watching.** Three ways: STOP WATCH on its card, REMOVE FROM WATCH LIST when it locks on, or the little WATCH button at the top of the main screen, which opens your WATCH LIST (up to eight, kept across restarts). Pick one and tap REMOVE. The same page lets you name it and choose what you hear about: COMES BACK, LEAVES or MOVES CLOSER.
+**How to stop watching.** Three ways: STOP WATCH on its card, REMOVE FROM WATCH LIST when it locks on, or the little WATCH button at the top of the main screen, which opens your WATCH LIST (up to eight, kept across restarts). Pick one and tap REMOVE. The same page lets you name it and choose what you hear about: COMES BACK, LEAVES or MOVES CLOSER. ADD puts a device on it by its address, typed in, even one the board has never heard.
 
 **WATCH isn't what decides if something is following you.** That's automatic, for every tracker, whether you watch it or not: it counts the places you've stopped and which tags were at each one, and the alert says so when one keeps turning up. WATCH is only for "tell me when this one comes back".
 
@@ -257,7 +259,8 @@ They happen, and the confidence grade is there so you can tell a solid match fro
 
 - **High** means the signature has been checked against several independent sources. **Low** means one source, or a signature that other things share. For example, several Flock WiFi prefixes belong to chip makers whose chips are in lots of other gadgets, so those matches are graded Low. If those bother you, set ALERT FILTER to MED+.
 - **Why isn't my phone flagged?** Because phones aren't on the list. It matches specific signatures (a Flock prefix, an AirTag's Find My payload, a body cam's network name), not "anything Apple" or "anything nearby". An ordinary phone doesn't match any of them.
-- **AirPods showing up as AIRTAG?** Known and accepted. A freshly powered AirTag sends the same kind of advert AirPods do, and catching the tag mattered more. [DETECTIONS.md](DETECTIONS.md) has the details.
+- **iPhones showing up as AIRTAG?** Fixed after v1.56.0. iPhones, Macs and AirPods send the same Find My signal a tag does; SquachWatch now reads the part that says which one it is. [DETECTIONS.md](DETECTIONS.md) has the details.
+- **What does NOT SET UP mean on an AirTag?** Nobody has linked it to a phone: it's new, or it was reset. It can't follow anyone until somebody sets it up.
 - **Your own AirTag or doorbell** is a true positive every single time. IGNORE it.
 - **Can I make a tracker beep?** On the S3 and C5 boards, yes: RING on a tracker's alert card, or RING IT on its LOG row. The board connects for a few seconds and asks it to play its sound. Trackers only beep for strangers while they're away from their owner's phone (that's the anti-stalking design), so a tracker next to its owner will usually answer IT SAID NO or NO ANSWER. The CYDs don't have RING; it needs memory they haven't got.
 - Another SquachWatch or an ESP32 Marauder is the same chip as half the smart plugs out there, and neither is flagged as hacking hardware. A nyanBOX is, because it says what it is.
@@ -361,7 +364,7 @@ Yes, on boards with NEWSROOM and a microSD slot: that's **SquachWatch Theater**,
 
 **Is there sound?** On the S3 boards with a speaker (Freenove S3, T-Deck Plus, MeowKit, Wio Tracker), if the film has a `.wav` beside it: Tears of Steel in the HD pack does, the others are silent. **SOUND** on the remote turns it on and off. The classic CYDs and the Tab5 play films without sound.
 
-**It says NO SD CARD or the list is empty.** Cards over 32 GB come formatted exFAT, which the board can't read: format it FAT32 with a tool like Rufus (that erases the card). Check the folder is `theater` at the top of the card, not inside another folder. No NEWSROOM at all on a classic CYD? It's still on the old layout: run MOVE + UPDATE from Settings, one time.
+**It says NO SD CARD or the list is empty.** Cards over 32 GB come formatted exFAT, which the board can't read: format it FAT32 with a tool like Rufus (that erases the card). The `theater` folder belongs at the top of the card. If unzipping put it inside another folder, the board looks one folder down too (the release after v1.56.0); before that, move it up yourself. No NEWSROOM at all on a classic CYD? It's still on the old layout: run MOVE + UPDATE from Settings, one time.
 
 **Can I make my own?** Yes: `tools/theater/` has the scripts that turn a video into a reel, its audio into a soundtrack, and a story into a game. The web emulator has no card, so test on the board. **Stuck in a game?** Tap **TV** on the strip at the bottom for the remote, then NEWSROOM.
 

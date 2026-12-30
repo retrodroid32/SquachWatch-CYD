@@ -373,6 +373,7 @@ static void sysText(TFT_eSPI& t, int x, int y, const char* s, uint16_t col, uint
 }
 static void stampOf(uint16_t minOfUptime, char* out, size_t n) {
     Clock::formatStamp((uint32_t)minOfUptime * 60000u, out, n);
+    Clock::stampAsSet(out, n);
 }
 static void kmText(uint16_t m, char* out, size_t n) {
     if (m >= 1000) snprintf(out, n, "%u.%u KM", (unsigned)(m / 1000), (unsigned)((m % 1000) / 100));
@@ -425,6 +426,7 @@ static void ownerAndMet(Verdict v, char* own, size_t on, bool& away, char* met, 
         else if (mins >= 2) snprintf(own, on, "AWAY %u MIN", (unsigned)mins);
         else snprintf(own, on, "AWAY");
     } else if (s_last.owner == OWNER_WITH) snprintf(own, on, "WITH OWNER");
+    else if (s_last.owner == OWNER_NONE) snprintf(own, on, "NOT SET UP");
     if (v == Verdict::SPAM) snprintf(met, mn, "%u FAKES", (unsigned)s_spamFakes);
     else if (s_nowSure) snprintf(met, mn, "NOW SURE");
     else if (const char* nm = Regulars::nameFor(s_last.mac)) snprintf(met, mn, "%s, %u DAYS", nm, (unsigned)Regulars::daysFor(s_last.mac));
@@ -496,6 +498,8 @@ static void buildCard(AlertSkin::Card& c, Verdict v) {
     else                 Clock::formatStamp(firstSightingMs(s_last), first, sizeof first);   // fork: the first sighting, not this visit
     if ((s_last.active && now - s_last.lastSeen < 5000) || s_preview) snprintf(last, sizeof last, "NOW");
     else Clock::formatStamp(s_last.lastSeen, last, sizeof last);
+    Clock::stampAsSet(first, sizeof first);
+    Clock::stampAsSet(last, sizeof last);
     snprintf(c.seen, sizeof c.seen, "FIRST %s  LAST %s  x%u", first, last, (unsigned)s_last.hits);
     // How sure, and why. The why is the short line the INFO card leads with.
     c.conf = Plain::sureWord(s_last.conf);

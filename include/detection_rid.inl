@@ -17,7 +17,7 @@ inline portMUX_TYPE& sqwRidMux() { static portMUX_TYPE m = portMUX_INITIALIZER_U
 #define SQW_RID_UNLOCK() do {} while (0)
 #endif
 
-inline bool DetectionEngine::mergeRemoteId(const uint8_t* mac, const uint8_t* payload, uint8_t len,
+inline bool DetectionEngine::mergeRemoteId(const uint8_t* mac, const uint8_t* payload, uint16_t len,
                                            RemoteId::Info* decoded) {
     if (!mac || !payload) return false;
     const uint32_t now = millis();
@@ -40,6 +40,22 @@ inline bool DetectionEngine::mergeRemoteIdBeacon(const uint8_t* mac, const uint8
     RemoteId::Info rec;
     SQW_RID_LOCK(); _ridTracker.get(mac, RemoteId::Tracker::WIFI_BEACON, now, rec); SQW_RID_UNLOCK();
     if (!RemoteId::mergeBeacon(ies, len, rec, now)) return false;
+    SQW_RID_LOCK();
+    _ridTracker.store(mac, RemoteId::Tracker::WIFI_BEACON, rec, now);
+    _rid = rec;
+    memcpy(_ridMac, mac, 6);
+    SQW_RID_UNLOCK();
+    if (decoded) *decoded = rec;
+    return true;
+}
+
+inline bool DetectionEngine::mergeRemoteIdNan(const uint8_t* mac, const uint8_t* body, uint16_t len,
+                                              RemoteId::Info* decoded) {
+    if (!mac || !body || !len) return false;
+    const uint32_t now = millis();
+    RemoteId::Info rec;
+    SQW_RID_LOCK(); _ridTracker.get(mac, RemoteId::Tracker::WIFI_BEACON, now, rec); SQW_RID_UNLOCK();
+    if (!RemoteId::mergeNan(body, len, rec, now)) return false;
     SQW_RID_LOCK();
     _ridTracker.store(mac, RemoteId::Tracker::WIFI_BEACON, rec, now);
     _rid = rec;

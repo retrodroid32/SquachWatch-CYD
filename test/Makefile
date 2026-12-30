@@ -23,7 +23,7 @@ CXX      ?= g++
 CXXFLAGS := -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter \
             -I$(SIM) -I$(INC)
 
-TESTS := adventure_test outfit_pack_test notices_test hunt_meter_test sound_kit_test sound_fast_test spectrum_test remote_id_test ibeacon_test signatures_test emitter_roundtrip_test ignore_list_test hacker_test pwnagotchi_test shim_fidelity_test squachmesh_test qwerty_test meshmsg_test device_info_test todo_test security_test emote_script_test blackbox_test bingo_test hunt_test bgretire_test autoquiet_test framepush_test push_panel_test touchfit_test logindex_test dex_test regulars_test show_memory_test spam_test gnss_test sd_row_test wigle_test wardrive_test wardrive_seen_test privacy_test lora_survey_test lora_msgs_test lora_json_test lora_feed_test lora_airtime_test lora_custom_test lora_ident_test lora_enrich_test lora_channels_test lora_nodes_test lora_crypto_test lora_meshtastic_test lora_dm_test lora_mcdm_test lora_meshcore_test lora_lorawan_test lora_opalert_test lora_ham_test lora_names_test lora_myname_test mesh_airtime_test mesh_tx_policy_test mesh_appearance_test mesh_primary_transport_test mesh_visit_appearance_test rawkind_test huntswap_test adfields_test myalerts_test places_test alert_skin_test goblin_test encounters_test wio_keyboard_test news_feed_test musthear_test watchlist_test battlog_test cable_guess_test scansmall_test serial_hello_test save_file_test list_scroll_test say_hi_test fastmem_test alert_rules_test uifit_test fork_layout_test ignore_migrate_dev_test ignore_migrate_macs_test ignore_migrate_fail_test evidence_test rid_tracker_test channel_yield_test sd_io_policy_test sd_pending_test first_seen_test target_roster_test fork_squad_test
+TESTS := theater_find_test store_room_test karma_test adventure_test outfit_pack_test notices_test hunt_meter_test sound_kit_test sound_fast_test spectrum_test remote_id_test ibeacon_test signatures_test emitter_roundtrip_test ignore_list_test hacker_test pwnagotchi_test shim_fidelity_test squachmesh_test qwerty_test meshmsg_test device_info_test todo_test security_test emote_script_test blackbox_test bingo_test hunt_test bgretire_test autoquiet_test framepush_test ws_amoled_test push_panel_test touchfit_test logindex_test dex_test regulars_test show_memory_test spam_test gnss_test sd_row_test wigle_test wardrive_test wardrive_seen_test privacy_test lora_survey_test lora_msgs_test lora_json_test lora_feed_test lora_airtime_test lora_custom_test lora_ident_test lora_enrich_test lora_channels_test lora_nodes_test lora_crypto_test lora_meshtastic_test lora_dm_test lora_mcdm_test lora_meshcore_test lora_lorawan_test lora_opalert_test lora_ham_test lora_names_test lora_myname_test mesh_airtime_test mesh_tx_policy_test mesh_appearance_test mesh_primary_transport_test mesh_visit_appearance_test rawkind_test huntswap_test adfields_test myalerts_test places_test alert_skin_test goblin_test encounters_test wio_keyboard_test news_feed_test musthear_test watchlist_test battlog_test cable_guess_test cell_guess_test scansmall_test serial_hello_test save_file_test list_scroll_test say_hi_test fastmem_test alert_rules_test uifit_test fork_layout_test ignore_migrate_dev_test ignore_migrate_macs_test ignore_migrate_fail_test evidence_test rid_tracker_test channel_yield_test sd_io_policy_test sd_pending_test first_seen_test target_roster_test fork_squad_test
 
 # Only the units under test get linked in. Pulling the whole firmware
 # would drag in TFT_eSPI, NimBLE and the UI, and a test that needs a
@@ -80,6 +80,7 @@ watchlist_test_SRCS          := $(SRC)/watch_list.cpp
 fork_squad_test_SRCS         := $(SRC)/fork_squad.cpp $(SRC)/watch_list.cpp
 battlog_test_SRCS            :=
 cable_guess_test_SRCS        :=
+cell_guess_test_SRCS         :=
 scansmall_test_SRCS          := $(SRC)/scan_small.cpp
 # What SIGNAL MODE remembers, through the Preferences shim.
 show_memory_test_SRCS        := $(SRC)/show_memory.cpp
@@ -110,6 +111,8 @@ shim_fidelity_test_SRCS      :=
 touchfit_test_SRCS           :=
 # The catches that must never be missed: must_hear.h, and the engine's debt.
 musthear_test_SRCS           := $(SIM)/detection_sim.cpp $(SRC)/watch_list.cpp $(SRC)/detection_watch.cpp $(SRC)/remote_id.cpp $(SRC)/places.cpp
+# The 1.75C's geometry and touch report: plain arithmetic in two headers.
+ws_amoled_test_SRCS          :=
 # The flood rules are plain arithmetic in spam_watch.h.
 ignore_migrate_dev_test_SRCS := $(SRC)/ignore_list.cpp
 ignore_migrate_macs_test_SRCS := $(SRC)/ignore_list.cpp
@@ -131,6 +134,8 @@ gnss_test_SRCS               := $(SRC)/gnss.cpp $(SRC)/ubx.cpp
 sd_row_test_SRCS             := $(SRC)/sd_row.cpp
 # The save on the SD card: what may go in it, and its format.
 save_file_test_SRCS          := $(SRC)/save_file.cpp
+store_room_test_SRCS         := $(SRC)/store_room.cpp
+karma_test_SRCS              :=
 wigle_test_SRCS              := $(SRC)/wardrive_fmt.cpp $(SRC)/wifi_auth.cpp
 # Wardrive capture and storage, on the emulator's RAM flash.
 wardrive_test_SRCS           := $(SRC)/wardrive.cpp $(SRC)/gnss.cpp $(SRC)/ubx.cpp
@@ -153,6 +158,7 @@ lora_ham_test_SRCS           := $(SRC)/lora_aprs.cpp $(SRC)/lora_fanet.cpp $(SRC
 # The channel list across a reboot, through the settings store and the
 # Preferences shim's real file. Theme and Clock are stubbed in the test, the
 # way hunt_test does it -- settings.cpp only calls a handful of each.
+lora_channels_test_FLAGS     := -DSQUACH_LORA=1
 lora_channels_test_SRCS      := $(SRC)/lora_channels.cpp $(SRC)/lora_meshcore.cpp $(SRC)/lora_meshtastic.cpp $(SRC)/lora_crypto.cpp $(SRC)/settings.cpp $(SRC)/sound_kit.cpp $(SRC)/lora_myname.cpp $(SRC)/lora_profiles.cpp $(SRC)/lora_pkt.cpp
 # Time on air and the duty ceilings: the profile table's numbers, against the
 # reference values in docs/LORA.md.

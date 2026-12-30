@@ -2,9 +2,11 @@
 #include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — settings screen implementation
 #include "ui_settings.h"
+#include "log_share.h"
 #include "sd_save.h"
 #include "ui_ask.h"
 #include "plain_words.h"
+#include "box_clip.h"
 #include "film_sound.h"
 #include "show_memory.h"
 #include "gnss.h"
@@ -106,7 +108,7 @@ static uint8_t s_dexCaught = 0;
 // has turned off) are filtered out by visibleRows() below rather than
 // removed here, so their SettingsRow values stay stable regardless of
 // which mode is active.
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(ZLX_ESP32_2) || (defined(TAB5) && !defined(CROWPANEL_P4))
+#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(ZLX_ESP32_2) || defined(WS_S3_AMOLED175) || defined(CORES3) || (defined(CARDPUTER_ADV) && !defined(SQUACHSIM)) || defined(NMTECH28) || defined(WAVESHARE_C5) || (defined(TAB5) && !defined(CROWPANEL_P4))
 void boardBatteryLine(char* out, size_t n);    // main.cpp: the divider on GPIO9
 #endif
 #if defined(TWATCH_S3)
@@ -115,7 +117,7 @@ uint8_t twatchGpsState();                      // main.cpp: 0 off, 1 starting, 2
 int  twatchChipC();                            // main.cpp: the chip's temperature, cached
 #endif
 
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(WS_C5_35) || defined(ZLX_ESP32_2) || (defined(TAB5) && !defined(CROWPANEL_P4))
+#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(NMTECH28) || defined(WS_C5_35) || defined(WAVESHARE_C5) || defined(CORES3) || (defined(CARDPUTER_ADV) && !defined(SQUACHSIM)) || defined(WS_S3_AMOLED175) || defined(ZLX_ESP32_2) || (defined(TAB5) && !defined(CROWPANEL_P4))
 #define BATTERY_ROW 1       // BOARD BATTERY is a page of its own on these
 #else
 #define BATTERY_ROW 0
@@ -393,6 +395,9 @@ static const SettingsRow SYSTEM_ROWS[] = {
     SettingsRow::SD_FILES, SettingsRow::SHOW_SD_ICON, SettingsRow::SHOW_WIFI_ICON,
 #if SQW_SD_SAVE
     SettingsRow::SD_SAVE, SettingsRow::SD_LOAD,
+#endif
+#if SQW_LOG_SHARE
+    SettingsRow::SHARE_LOGS,
 #endif
     SettingsRow::RESET_STATS,
     SettingsRow::RESTORE_DEFAULTS,
@@ -2098,8 +2103,8 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             // hardware. Shortened here only; the destination screen
             // keeps the full name in its title bar.
             label = "WHAT TO DETECT";
-            snprintf(valBuf, valBufN, "%u/%u", (unsigned)Settings::enabledTypeCount(),
-                     (unsigned)CATALOGUE_N);
+            snprintf(valBuf, valBufN, "%u/%u", (unsigned)(Settings::enabledTypeCount() + Settings::recordersEnabled()),
+                     (unsigned)CATALOGUE_N + 1);   // voice recorders have a switch of their own on that page
             value = valBuf;
             break;
         case SettingsRow::SNOOZE_MANAGER:
@@ -2139,7 +2144,7 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             snprintf(valBuf, valBufN, "%u", (unsigned)IgnoreList::count());
             value = valBuf;
             break;
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(ZLX_ESP32_2) || (defined(TAB5) && !defined(CROWPANEL_P4))
+#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(ZLX_ESP32_2) || defined(WS_S3_AMOLED175) || defined(CORES3) || (defined(CARDPUTER_ADV) && !defined(SQUACHSIM)) || defined(WAVESHARE_C5) || defined(NMTECH28) || (defined(TAB5) && !defined(CROWPANEL_P4))
         case SettingsRow::BOARD_BATTERY:
             label = "BATTERY"; boardBatteryLine(valBuf, valBufN); value = valBuf;
             break;
@@ -2426,6 +2431,11 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             if (OtaWifi::savedCount()) { snprintf(valBuf, valBufN, "%u SAVED >", (unsigned)OtaWifi::savedCount()); value = valBuf; }
             else value = "NONE >";
             break;
+        case SettingsRow::SHARE_LOGS:
+            // Over the saved network, so it needs one.
+            label = "SHARE LOGS";
+            value = OtaWifi::savedCount() ? "WIFI >" : "NO WIFI >";
+            break;
         case SettingsRow::TIME_ZONE:
             // Two arrows like BRIGHT's minus and plus: the left half of the
             // row steps west, the right half east, so going one past your
@@ -2635,6 +2645,7 @@ static bool rowIsDefault(SettingsRow r) {
         case SettingsRow::PRIVACY:        return !Settings::privacyMode();
         case SettingsRow::SEASONAL:       return Settings::seasonal();
         case SettingsRow::LAVA_LAMP:      return Settings::lavaLamp();
+        case SettingsRow::KEY_LIGHT:      return Settings::keyLight() == 0;
         case SettingsRow::DET_STYLE:      return Settings::detXp() && !Settings::pillWords();
         case SettingsRow::AURA:           return Settings::auraShown();
         case SettingsRow::STAR_LOOK:      return !Settings::starLook();
@@ -2671,6 +2682,7 @@ static void resetRow(SettingsRow r) {
         case SettingsRow::PRIVACY:        if (!rowIsDefault(r)) Settings::togglePrivacyMode(); break;
         case SettingsRow::SEASONAL:       if (!rowIsDefault(r)) Settings::toggleSeasonal(); break;
         case SettingsRow::LAVA_LAMP:      if (!rowIsDefault(r)) Settings::toggleLavaLamp(); break;
+        case SettingsRow::KEY_LIGHT:      while (!rowIsDefault(r) && guard++ < 4) Settings::cycleKeyLight(); break;
         case SettingsRow::DET_STYLE:      while (!rowIsDefault(r) && guard++ < 4) Settings::cycleDetStyle(); break;
         case SettingsRow::AURA:           if (!rowIsDefault(r)) Settings::toggleAura(); break;
         case SettingsRow::STAR_LOOK:      if (!rowIsDefault(r)) Settings::toggleStarLook(); break;

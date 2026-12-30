@@ -15,7 +15,14 @@
 #include <string.h>
 #endif
 #if SQW_PUSH_QSPI
+#if defined(WS_S3_AMOLED175)
+// The round 1.75C's CO5300, on the same QSPI route (co5300_qspi.h).
+#include "co5300_qspi.h"
+#include "ws_s3_amoled175_board.h"
+namespace QspiPanel = Co5300;
+#else
 #include "qspi_display.h"
+#endif
 #elif defined(NM_CYD_C5) || SQW_PUSH_DMA_ONLY
 // The driver's device handle: a global in the processor port the library
 // compiles in, outside any namespace.
@@ -431,7 +438,14 @@ static volatile bool s_pushHolds = false;   // the panel's device holds the driv
 static uint16_t* s_bounce[2] = { nullptr, nullptr };
 static int32_t   s_bounceW  = 0;
 static int8_t    s_dmaState = 0;             // 0 untried, 1 on, -1 not available
+#if defined(NM_CYD_C5)
+// Four on the C5 boards: the two buffers then take 5 KB of internal memory, not
+// 10, and those boards have the least to spare (the radio library that fixed the
+// beacon crash took 4.4 KB of it, 2026-12-29).
+static const int32_t CHUNK_ROWS = 4;
+#else
 static const int32_t CHUNK_ROWS = 8;
+#endif
 
 #if SQW_PUSH_QSPI
 // Panel rows a chunk: 32 x 320 x 2 bytes, 20 KB a buffer. Wider than the SPI
@@ -455,6 +469,43 @@ static bool pushDma(TFT_eSPI&, int32_t) {
     return true;
 }
 
+#if defined(WS_S3_AMOLED175)
+// Logical rows [r0, r1) of the 240x240 frame, scaled up by NUM/DEN and centred
+// on the round panel (ws_s3_amoled175_board.h). Rotation is not a thing here:
+// a square canvas in a round panel stays as it is. The span is whole physical
+// rows, ROW_ALIGN logical rows at a time, so the window starts and ends on
+// even coordinates; each physical row takes the logical row it falls in (and
+// each column likewise through xmap), nearest neighbour, through the same
+// RGB332 -> wire colour table as every other board.
+static void pushSpanQspi(const uint8_t* src, int32_t w, int32_t h, uint8_t rot, int32_t r0, int32_t r1) {
+    (void)h; (void)rot;
+    using namespace WsAmoled;
+    static uint8_t xmap[PHYS];
+    static bool    xmapOk = false;
+    if (!xmapOk) {
+        for (int i = 0; i < PHYS; i++) xmap[i] = (uint8_t)(i * DEN / NUM);
+        xmapOk = true;
+    }
+    const int32_t py0 = logicalToPhys((int)r0), py1 = logicalToPhys((int)r1) - 1;
+    QspiPanel::setWindow((int16_t)ORIGIN, (int16_t)py0, (int16_t)(ORIGIN + PHYS - 1), (int16_t)py1);
+    bool first = true;
+    int  k = 0;
+    for (int32_t py = py0; py <= py1; py += QSPI_CHUNK_ROWS, k++) {
+        const int32_t left = py1 - py + 1;
+        const int32_t n = left < QSPI_CHUNK_ROWS ? left : QSPI_CHUNK_ROWS;
+        uint16_t* b = s_bounce[k & 1];
+        for (int32_t i = 0; i < n; i++) {
+            const int32_t ly = (py + i - ORIGIN) * DEN / NUM;
+            const uint8_t* s = src + (size_t)ly * (size_t)w;
+            uint16_t* d = b + i * PHYS;
+            for (int32_t x = 0; x < PHYS; x++) d[x] = s_lut[s[xmap[x]]];
+        }
+        QspiPanel::queuePixels(b, (size_t)n * (size_t)PHYS, first);
+        first = false;
+    }
+    QspiPanel::wait();
+}
+#else
 // Logical rows [r0, r1) of a w x h frame in rotation `rot`, to the panel.
 // The panel is addressed in its own portrait frame, so a span of logical
 // rows is a band of panel rows in portrait and a band of panel COLUMNS in
@@ -502,7 +553,18 @@ static void filmPatchQspi(uint16_t* b, const uint8_t* src, int32_t w, uint8_t ro
 #endif
 }
 static void pushSpanQspi(const uint8_t* src, int32_t w, int32_t h, uint8_t rot, int32_t r0, int32_t r1) {
+#if defined(WS_S3_35B)
+    // The AXS15231B takes no windows over QSPI: it ignores column and row
+    // addresses and treats memory write as one running stream, so a band, or
+    // in landscape a strip of columns, lands on the wrong rows (the top half
+    // refreshing slowly and echoed into the bottom half, seen on a real
+    // 3.5B). Espressif's driver for it: "continuous full-frame transfers,
+    // one bitmap or consecutive full-width strips, top to bottom". So every
+    // push is the whole frame, whatever span was asked for.
+    r0 = 0; r1 = h;
+#else
     (void)h;
+#endif
     const int32_t W = QspiPanel::PANEL_W, H = QspiPanel::PANEL_H;
     int32_t px0, py0, px1, py1;
     switch (rot & 3) {
@@ -559,6 +621,7 @@ static void pushSpanQspi(const uint8_t* src, int32_t w, int32_t h, uint8_t rot, 
     }
     QspiPanel::wait();
 }
+#endif  // WS_S3_AMOLED175
 #else
 
 static bool pushDma(TFT_eSPI& tft, int32_t w) {
@@ -809,7 +872,13 @@ static bool pushNow(TFT_eSPI& tft, const uint8_t* src, int32_t w, int32_t h, int
     // column wide, or starting on an odd column, came out as a smear across
     // the top of the screen (the title bar's rows, changing every frame).
     // Four rows at a time keeps every window even on both edges.
+#if defined(WS_S3_AMOLED175)
+    // Whole physical rows, even on both edges (ws_s3_amoled175_board.h).
+    const int32_t align = WsAmoled::ROW_ALIGN;
+    if (w != WsAmoled::LOGICAL) return false;
+#else
     const int32_t align = 4;
+#endif
 #else
     const int32_t align = (int32_t)(PX_PER_BURST / gcd32((uint32_t)w, PX_PER_BURST));
 #endif
@@ -852,6 +921,9 @@ static bool pushNow(TFT_eSPI& tft, const uint8_t* src, int32_t w, int32_t h, int
         // for the sizes this is built for) becomes a full push.
         for (int i = 0; i < n; i++)
             if (((uint32_t)(spans[i].r1 - spans[i].r0) * (uint32_t)w) % PX_PER_BURST) { spans[0].r0 = 0; spans[0].r1 = h; n = 1; break; }
+#if defined(WS_S3_35B)
+        if (n > 0) { spans[0].r0 = 0; spans[0].r1 = h; n = 1; }   // one whole frame, never several (see pushSpanQspi)
+#endif
 #if !SQW_PUSH_QSPI
         tft.startWrite();
 #endif
@@ -964,7 +1036,7 @@ static bool pushNow(TFT_eSPI& tft, const uint8_t* src, int32_t w, int32_t h, int
 #endif  // !SQW_PUSH_DMA_ONLY
         }
 #if SQW_PUSH_DMA && !SQW_PUSH_QSPI
-#if !defined(TDECK_PLUS) && !defined(FREENOVE_S3) && !defined(MEOWKIT)   // the MeowKit: two cores, as the Freenove
+#if !defined(TDECK_PLUS) && !defined(FREENOVE_S3) && !defined(MEOWKIT) && !defined(NMTECH28)   // the MeowKit and the NMTech: two cores, as the Freenove
         if (dma) { s_pushHolds = false; spi_device_release_bus(dmaHAL); }
 #endif
 #endif

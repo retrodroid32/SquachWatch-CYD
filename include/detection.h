@@ -376,19 +376,17 @@ public:
     // call for every advert; it returns immediately for anything that is
     // not a Remote ID message.
     //
-    // Only ONE aircraft is kept, the most recent, and it resets whenever a
-    // different MAC starts talking. A drone sends Basic ID, Location and
-    // System as separate adverts, so a single accumulating record is what
-    // turns three partial messages into one useful answer -- and one
-    // record is the right number for a screen this size, where the
-    // question is "what is that thing" rather than "catalogue the sky".
     // Remote ID, one record per aircraft (rid_tracker.h, fork extra). Each
     // merges the message into that aircraft's record and hands back a copy
     // of it in `decoded`; false when there was no Remote ID in it.
-    bool mergeRemoteId(const uint8_t* mac, const uint8_t* payload, uint8_t len,
+    bool mergeRemoteId(const uint8_t* mac, const uint8_t* payload, uint16_t len,
                        RemoteId::Info* decoded = nullptr);
     bool mergeRemoteIdBeacon(const uint8_t* mac, const uint8_t* ies, uint16_t len,
                              RemoteId::Info* decoded = nullptr);
+    // The WiFi NAN form (upstream, Dec 29): `body` is the action frame after
+    // its 24-byte header. Kept with the beacon form's records.
+    bool mergeRemoteIdNan(const uint8_t* mac, const uint8_t* body, uint16_t len,
+                          RemoteId::Info* decoded = nullptr);
     // This address's record, from whichever transport heard it last.
     bool remoteIdFor(const uint8_t* mac, RemoteId::Info& out) const;
     uint8_t remoteIdCount() const;                       // aircraft heard in the last 30 s
@@ -994,6 +992,7 @@ private:
 #endif
     Detection        _sdQ[SD_Q_CAP];
     volatile uint8_t _sdQHead = 0, _sdQTail = 0;
+    volatile uint16_t _sdDropped = 0;
 
     // Sightings owed to the black box. Not the Detection itself: the entry
     // is read back from the log when it is written, a second and a half

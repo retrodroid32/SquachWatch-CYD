@@ -6,7 +6,7 @@
 #include "alert_skin.h"   // which alert card skins this board carries
 #include "lora_myname.h"
 #include "alert_rules.h"
-#if defined(WIO_TRACKER_L2_PRO)
+#if SQUACH_LORA || defined(WIO_TRACKER_L2_PRO)
 #include "lora_profiles.h"
 #endif
 #include <stdio.h>
@@ -52,7 +52,8 @@ static bool        s_pocketNoteShown = false;
 // And on the T-Deck: a keyboard under the screen has exactly one way up.
 // And on the Tab5 for now: the blit turns the frame landscape and has no
 // portrait mapping yet (tab5_board.h).
-#if defined(TWATCH_S3) || defined(CROWPANEL7) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(TAB5)
+// And on the Waveshare 1.75C: a square canvas on a round panel has no rotation.
+#if defined(TWATCH_S3) || defined(CROWPANEL7) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(TAB5) || defined(WS_S3_AMOLED175)
 static const bool DEFAULT_ROTATION_LOCK = true;
 #else
 static const bool DEFAULT_ROTATION_LOCK = false;
@@ -91,7 +92,7 @@ static const uint8_t DEFAULT_ROTATION = 2;
 // Landscape with the joystick on the left is rotation 3 on this panel (the
 // maker's own firmware runs it there).
 static const uint8_t DEFAULT_ROTATION = 3;
-#elif defined(CROWPANEL7) || defined(TAB5)
+#elif defined(CROWPANEL7) || defined(TAB5) || defined(WS_S3_AMOLED175)
 static const uint8_t DEFAULT_ROTATION = 0;   // the panel is landscape as wired (the Tab5: as blitted)
 #else
 static const uint8_t DEFAULT_ROTATION = 1;
@@ -265,6 +266,8 @@ static uint8_t  s_soundMode    = 0;    // 0 OFF, 1 ALERTS, 2 ALL
 static uint8_t  s_huntTick     = 2;    // HUNT's tick: 0 off, 1 on, 2 never touched
 #if defined(WIO_TRACKER_L2_PRO)
 static constexpr uint8_t DEFAULT_SOUND_VOLUME = 85;
+#elif defined(NMTECH28)
+static constexpr uint8_t DEFAULT_SOUND_VOLUME = 12;   // its amplifier is louder still
 #else
 static constexpr uint8_t DEFAULT_SOUND_VOLUME = 25;
 #endif
@@ -587,20 +590,31 @@ void toggleBumperSound() { s_bumpSnd = !s_bumpSnd; s_prefs.putBool("sndBump", s_
 #endif
 uint8_t loraMode()  { return s_loraMode; }
 void cycleLoraMode() { s_loraMode = (uint8_t)((s_loraMode + 1) % 3); s_prefs.putUChar("loraMode", s_loraMode); }
-uint8_t loraListen() { return s_loraListen; }
+static bool taiwanRadioPlan() {
+#if SQUACH_LORA
+    return Lora::region() == Lora::REGION_TW;
+#else
+    return false;
+#endif
+}
+uint8_t loraListen() {
+    return taiwanRadioPlan() && s_loraListen ? 1 : s_loraListen;
+}
 // BOTH, MESHTASTIC, MESHCORE, LORAWAN, OFF, and round. 0-3 are a bit each
 // for the two meshes, which the LORA page reads as such; 4 is neither of
 // them: the radio parked on LoRaWAN's downlink channel, where the meshes are
 // not heard and the LORAWAN detection is.
 void cycleLoraListen() {
     static const uint8_t NEXT[5] = { 3, 2, 4, 1, 0 };
-    s_loraListen = NEXT[s_loraListen <= 4 ? s_loraListen : 0];
+    if (taiwanRadioPlan()) s_loraListen = loraListen() ? 0 : 1;
+    else s_loraListen = NEXT[s_loraListen <= 4 ? s_loraListen : 0];
     s_prefs.putUChar("loraLstn", s_loraListen);
 }
 void setLoraListen(uint8_t v) { s_loraListen = v > 4 ? 3 : v; s_prefs.putUChar("loraLstn", s_loraListen); }
 const char* loraListenName() {
     static const char* const N[5] = { "OFF", "MESHTASTIC", "MESHCORE", "BOTH", "LORAWAN" };
-    return N[s_loraListen <= 4 ? s_loraListen : 3];
+    const uint8_t listen = loraListen();
+    return N[listen <= 4 ? listen : 3];
 }
 uint8_t loraTxDbm() {
 #if defined(WIO_TRACKER_L2_PRO)
@@ -626,7 +640,7 @@ const char* loraTxName() {
     }
 }
 uint8_t loraRegion() { return s_loraRegion; }
-void setLoraRegion(uint8_t r) { s_loraRegion = r > 3 ? 0 : r; s_prefs.putUChar("loraRgn", s_loraRegion); }   // 0 AUTO, 1 EU, 2 US, 3 AU
+void setLoraRegion(uint8_t r) { s_loraRegion = r > LORA_REGION_TW ? 0 : r; s_prefs.putUChar("loraRgn", s_loraRegion); }
 uint8_t loraFocus() { return s_loraFocus; }
 void setLoraFocus(uint8_t ix) { s_loraFocus = ix; s_prefs.putUChar("loraFocus", ix); }
 // Keys: 8, 9, 9 and 9 characters, inside NVS's limit of 15, and none of them is
@@ -954,7 +968,7 @@ void load() {
     if (s_loraListen > 4) s_loraListen = 3;
     s_loraTx = s_prefs.getUChar("loraTx", 0);
     if (s_loraTx != 10 && s_loraTx != 20 && s_loraTx != 22) s_loraTx = 0;   // 22 came with #138 and was lost at every restart
-    if (s_loraRegion > 3) s_loraRegion = 0;
+    if (s_loraRegion > LORA_REGION_TW) s_loraRegion = 0;
     // False, every time, unless somebody has said otherwise on this board.
     s_loraLookups  = s_prefs.getBool("loraLkup", false);
     s_loraLkCall   = s_prefs.getBool("loraLkCal", false);
@@ -1811,7 +1825,7 @@ void restoreDefaults() {
     // Forget the saved values and read them again: load() already knows what
     // each one starts as on this board, so there is no second list to drift.
     static const char* const KEYS[] = {
-        "pal", "bigbtn", "btnlook", "bg", "bglock", "bri", "rotlock", "aura", "detxp", "detwords", "lavalamp", "seasonal", "askin", "amotion", "asunset", "sqsize", "banter", "txtspd",
+        "pal", "bigbtn", "btnlook", "bg", "bglock", "bri", "rotlock", "aura", "detxp", "detwords", "lavalamp", "keylight", "seasonal", "askin", "amotion", "asunset", "sqsize", "banter", "txtspd",
         "deskBg", "clkfont", "clksize", "clkbg", "clk24", "dskabig", "dskafull", "crwdesk", "dskcrwd", "dskvisit",
         "autoquiet", "conf", "boring", "serlook", "serlog", "privacy", "extscr", "qTrack", "wifi5", "updChk", "news", "sdsave",
         "typemask", "typecount", "recorders",

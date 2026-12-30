@@ -3,6 +3,7 @@
 // scrolls, so nothing a finger does can be taken for a scroll. Included at the
 // end of ui_settings.cpp, whose rows, values and help these are.
 #include "ui_settings_icons.h"
+#include "mesh_ui.h"
 // The two screens that take the radio. The picture renderer has neither, and
 // draws both buttons all the same.
 #if !defined(ESP32) && !defined(__EMSCRIPTEN__)
@@ -45,7 +46,8 @@ static const SettingsRow ROWS[] = {
 #endif
     SettingsRow::STAR_LOOK, SettingsRow::AURA, SettingsRow::BACK,
     // SCREEN
-    SettingsRow::BRIGHTNESS, SettingsRow::THEME, SettingsRow::BACKGROUND, SettingsRow::BUTTON_LOOK, SettingsRow::FONTS, SettingsRow::BACKGROUND_LOCK,
+    SettingsRow::BRIGHTNESS,
+    SettingsRow::THEME, SettingsRow::BACKGROUND, SettingsRow::BUTTON_LOOK, SettingsRow::FONTS, SettingsRow::BACKGROUND_LOCK,
     SettingsRow::DET_STYLE, SettingsRow::SEASONAL, SettingsRow::ROTATION_LOCK, SettingsRow::LAVA_LAMP,
     SettingsRow::INVERT, SettingsRow::RGB_SWAP, SettingsRow::CHECK_COLORS,
 #if defined(TDECK_PLUS)
@@ -87,7 +89,11 @@ static const SettingsRow ROWS[] = {
 #if SQW_WIFI_5G
     SettingsRow::WIFI_BANDS,
 #endif
-    SettingsRow::UPDATE_FIRMWARE, SettingsRow::UPDATE_CHECK, SettingsRow::NEWS_FEED, SettingsRow::BACK,
+    SettingsRow::UPDATE_FIRMWARE, SettingsRow::UPDATE_CHECK, SettingsRow::NEWS_FEED,
+#if SQW_LOG_SHARE
+    SettingsRow::SHARE_LOGS,
+#endif
+    SettingsRow::BACK,
     // SYSTEM
     SettingsRow::SECURITY, SettingsRow::PRIVACY, SettingsRow::CALIBRATE, SettingsRow::BIG_BUTTONS, SettingsRow::DIAGNOSTICS,
 #if BATTERY_ROW
@@ -307,7 +313,7 @@ static void choose(SettingsRow r, const char* want) {
 }
 
 // ---- the page as it stands: drawn from, and touched by ----
-static const uint8_t CELLS = 12;
+static const uint8_t CELLS = 20;
 struct Lay {
     Geo g; int16_t w; uint8_t n, per, at, pages; bool help;
     SettingsRow row[CELLS]; uint8_t tile[TILES]; bool step[CELLS];
@@ -323,7 +329,7 @@ static int hitAt(int x, int y) {     // a cell of this page, or one of Hit
     const Geo& g = s_lay.g;
     if (!g.cw) return NOTHING;
     if (y >= g.barY) return x < s_lay.w - qW() - moreW() ? BACK : x < s_lay.w - moreW() ? HELP : x < s_lay.w - moreW() + prevW() ? PREV : ON;
-    if (y < Theme::TITLE_ICON_BAND_H - 4) return NOTHING;                           // the title bar has its own buttons
+    if (y < (s_lay.scroll ? g.top - 6 : Theme::TITLE_ICON_BAND_H - 4)) return NOTHING;     // the title bar has its own buttons
     // The nearest one: a touch between two, or a hair above the first, still counts.
     int c = x / g.cw, r = y < g.top ? 0 : (y - g.top) / g.ch;
     if (c >= g.cols) c = g.cols - 1;
@@ -426,10 +432,10 @@ static void tile(TFT_eSPI& t, uint8_t c, int x, int y, int w, int h, uint32_t no
     if (him && !ser && (c == M_HOME || !Settings::boringMode())) {
         // Himself, in whatever he has on.
         const int cx = ix + is / 2, bot = wide ? y + h - 2 : y + h - bw + 1, top = wide && bot - is - 12 > y + 2 ? bot - is - 12 : y + 2;   // beside the words: no wider than a picture
-        t.setViewport(x + 1, top, w - 2, bot - top, false);
+        const BoxClip::Keep whole = BoxClip::in(t, x + 1, top, w - 2, bot - top);
         const float k = (float)(bot - top) * SQ_K / 100.0f;
         Squachy::drawWaving(t, cx, bot + (int)(SQ_Y * k), now, k);
-        t.resetViewport();
+        BoxClip::out(t, whole);
     } else {
         for (int p = 0; p < 2; p++) for (int j = 0; j < 16; j++) {
             const uint16_t ink = p ? mix(Theme::WHITE, col, 70 - 4 * j) : Theme::BG;
@@ -459,14 +465,15 @@ static void tile(TFT_eSPI& t, uint8_t c, int x, int y, int w, int h, uint32_t no
     t.setTextColor(mix(Theme::WHITE, col, 35));
     t.setCursor(wide ? tx : tx + (tw - t.textWidth(st)) / 2, ty + nameH + 1); t.print(st);
 }
-struct Face { const char* label; const char* value; const char* step; ValueKind kind; bool opens, dim, dot, moving; DetectionType pic; uint16_t col; };
+struct Face { const char* label; const char* value; const char* step; ValueKind kind; bool opens, dim, dot, moving, round; DetectionType pic; uint16_t col; };
 static void cardDraw(TFT_eSPI& t, const Face& f, int x, int y, int w, int h) {
     const uint16_t col = f.col;
     const bool dn = under(x, y, w, h), on = f.kind == ValueKind::SWITCH_ON && !f.dim, sw = f.kind == ValueKind::SWITCH_ON || f.kind == ValueKind::SWITCH_OFF;
     x += 2; y += 2; w -= 4; h -= 4;
-    const uint16_t fill = dn ? mix(col, Theme::TASKBAR, 50) : on ? mix(col, Theme::TASKBAR, 30) : Theme::TASKBAR;
+    const uint16_t base = f.round ? MeshUi::face() : Theme::TASKBAR, fill = dn ? mix(col, base, 50) : on ? mix(col, base, 30) : base;
     s_rowFill = fill;
-    box(t, x, y, w, h, fill, dn ? Theme::WHITE : mix(col, Theme::BG, on ? 90 : 45));
+    if (f.round) t.fillRoundRect(x, y, w, h, 6, fill);
+    else box(t, x, y, w, h, fill, dn ? Theme::WHITE : mix(col, Theme::BG, on ? 90 : 45));
     char v[24]; snprintf(v, sizeof v, "%s", f.value ? f.value : "");
     if (f.kind == ValueKind::PAGE) { size_t n = strlen(v); v[--n] = 0; while (n && v[n - 1] == ' ') v[--n] = 0; }
     int px = x + 6;
@@ -508,7 +515,7 @@ static void card(TFT_eSPI& t, SettingsRow r, int x, int y, int w, int h) {
     const bool page = opensPage(r);
     f.kind = pickable || off || page ? ValueKind::TEXT : valueKind(value);
     f.opens = !off && (page || f.kind == ValueKind::PAGE || f.kind == ValueKind::BADGE || pickable || r == SettingsRow::OUTFIT || r == SettingsRow::WATCH_TARGET);
-    f.dim = off; f.dot = !rowIsDefault(r); f.moving = r == s_animRow; f.pic = DetectionType::COUNT; f.col = pageColor();
+    f.dim = off; f.dot = !rowIsDefault(r); f.moving = r == s_animRow; f.pic = DetectionType::COUNT; f.col = pageColor(); f.round = false;
     cardDraw(t, f, x, y, w, h);
 }
 static void option(TFT_eSPI& t, SettingsRow r, const char* name, bool cur, int x, int y, int w, int h) {
@@ -717,26 +724,42 @@ static void letGo() { s_aim.down = false; s_aim.wait = true; s_px = s_py = -1; }
 }  // namespace Grid
 
 // ---- the pages behind Settings, on the same cards (ui_cards.h) ----
-void uiCardsPage(TFT_eSPI& t, uint32_t now, const char* title, uint16_t col, uint8_t n, UiCardGet get, int& at) {
+void uiCardsPage(TFT_eSPI& t, uint32_t now, const char* title, const char* sub, uint8_t pic, uint16_t col,
+                 uint8_t n, UiCardGet get, int& at, bool wall) {
     using namespace Grid;
     const int w = t.width(), h = t.height();
-    t.fillRect(0, 0, w, h, Theme::BG);
-    Theme::drawTitleBar(t, title); Theme::titleStrip(t, title);
+    MeshUi::page(t, now, MeshUi::headH());
+    MeshUi::header(t, title, sub, pic);
     s_nowMs = now;
     Lay& l = s_lay;
-    l.g = geo(t, w, h, 0, false); l.w = (int16_t)w; l.help = false; l.n = n; l.scroll = &at;
-    l.per = (uint8_t)(l.g.cols * l.g.rows); l.pages = (uint8_t)((n + l.per - 1) / l.per);
+    Geo& g = l.g;
+    g = geo(t, w, h, 0, false); l.w = (int16_t)w; l.help = false; l.n = n; l.scroll = &at;
+    const bool big = Settings::bigButtons();
+    g.top = (int16_t)(MeshUi::headH() + 3);
+    if (wall) g.cols = big ? (w > h ? 3 : 2) : w >= 440 ? 5 : w >= 300 ? 4 : 3;
+    const int body = g.bottom - g.top, least = big ? 78 : wall ? (Theme::large() ? 54 : w < 300 ? 42 : 50) : Theme::large() ? 54 : 38;
+    const int need = (n + g.cols - 1) / g.cols, most = std::min<int>(CELLS / g.cols, wall ? need : 6);     // no taller than they need be
+    g.rows = (int16_t)std::max(1, std::min(body / least, most));
+    g.cw = (int16_t)(w / g.cols); g.ch = (int16_t)(body / g.rows);
+    l.per = (uint8_t)(g.cols * g.rows); l.pages = (uint8_t)((n + l.per - 1) / l.per);
     if (at >= l.pages) at = 0;
     l.at = (uint8_t)at;
     for (int i = 0; i < CELLS; i++) l.step[i] = false;
     for (int i = 0; i < l.per && at * l.per + i < n; i++) {
         UiCard c; c.label = ""; c.value = nullptr; c.dim = false; c.step = false; c.pic = DetectionType::COUNT;
         get((uint8_t)(at * l.per + i), c);
+        int x, y; cell(g, i, x, y);
+        if (wall) {
+            const bool on = c.value && !strcmp(c.value, "ON");
+            MeshUi::device(t, { (int16_t)(x + 2), (int16_t)(y + 2), (int16_t)(g.cw - 4), (int16_t)(g.ch - 4) }, c.pic, c.label, col, on, under(x, y, g.cw, g.ch));
+            if (!on) MeshUi::tag(t, x + g.cw - 5, y + 12, "OFF", Theme::VAPOR_PINK);
+            continue;
+        }
         l.step[i] = c.step;
         Face f; f.label = c.label; f.value = c.step ? nullptr : c.value; f.step = c.step ? c.value : nullptr;
-        f.kind = valueKind(c.value); f.opens = f.kind == ValueKind::PAGE; f.dim = c.dim; f.dot = f.moving = false; f.pic = c.pic; f.col = col;
+        f.kind = valueKind(c.value); f.opens = f.kind == ValueKind::PAGE; f.dim = c.dim; f.dot = f.moving = false; f.pic = c.pic; f.col = col; f.round = true;
         if (f.kind == ValueKind::BADGE) f.kind = ValueKind::TEXT;
-        int x, y; cell(l.g, i, x, y); cardDraw(t, f, x, y, l.g.cw, l.g.ch);
+        cardDraw(t, f, x, y, g.cw, g.ch);
     }
     bar(t, "< BACK");
 }
