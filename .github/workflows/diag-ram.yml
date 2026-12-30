@@ -1,0 +1,28 @@
+name: diag-ram
+on:
+  push:
+    branches: [ 'diag/ram-35-20261230' ]
+jobs:
+  ram:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.13' }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+      - run: pip install --upgrade platformio
+      - run: pio run -e freenove-s3-35
+      - name: symbols
+        run: |
+          NM=$(ls ~/.platformio/packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-nm)
+          SZ=$(ls ~/.platformio/packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-size)
+          $SZ -A .pio/build/freenove-s3-35/firmware.elf | grep -E 'dram|bss|data|noinit|iram'
+          $NM -S --size-sort -t d -C .pio/build/freenove-s3-35/firmware.elf | awk '$3 ~ /^[bBdD]$/' | tail -90
+          grep -E 'BT_NIMBLE|SPIRAM|WIFI.*BUF|LWIP.*MEM|BT_CTRL|BTDM|BLE_' ~/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/*/include/sdkconfig.h 2>/dev/null | head -80 || true
+          ls ~/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/ || true
