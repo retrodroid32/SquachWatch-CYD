@@ -2272,11 +2272,6 @@ static int stickSweepId(int x, int y) {
         case AppState::SAY_HI: { const SayHiHit r = uiSayHiHit(x, y, w, h); return r == SayHiHit::NONE ? -1 : (int)r; }
         case AppState::OUTFIT: return uiOutfitHit(*canvas, x, y);
         case AppState::CRYPTID_GUIDE: { const CryptidHit r = uiCryptidGuideHit(*canvas, x, y); return r == CryptidHit::NONE ? -1 : (int)r; }
-        case AppState::IGNORE_LIST: {
-            int row = 0;
-            const IgnoreHit r = uiIgnoreListHit(*canvas, x, y, &row);
-            return r == IgnoreHit::NONE ? -1 : (int)r * 100 + (r == IgnoreHit::ROW ? row : 0);
-        }
         default: return -1;
     }
 }
@@ -5059,7 +5054,7 @@ static bool stickBackPoint(StickPt& at) {
         case AppState::MESH_MENU:
             return put(w / 2, h - Theme::pinnedBackH(w) / 2);
 #endif
-        case AppState::IGNORE_LIST: return sweep([&](int x, int y) { return uiIgnoreListHit(*canvas, x, y, nullptr) == IgnoreHit::BACK; });
+        case AppState::IGNORE_LIST: return put(w / 2, h - Theme::pinnedBackH(w) / 2);   // fork: DEVICE POLICIES
         case AppState::OUTFIT_UNLOCK:
             return put(w / 2, h / 2);                                  // the card closes on a tap anywhere
         case AppState::WATCH_TARGETS: case AppState::HUNT_TARGETS:   // fork pages: BACK is the bar's first
