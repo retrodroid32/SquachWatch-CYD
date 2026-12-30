@@ -105,6 +105,7 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/signatures.cpp \
             $(SRC)/remote_id.cpp \
             $(SRC)/clock.cpp \
+            $(SRC)/draw_band.cpp \
             $(SRC)/blackbox.cpp \
             $(SRC)/fork_layout.cpp \
             $(SRC)/fastmem.cpp \
@@ -161,6 +162,8 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/ui_wifipass.cpp \
             $(SRC)/ui_sysprops.cpp \
             $(SRC)/ui_wifinets.cpp \
+            $(SRC)/ui_logshare.cpp \
+            $(SRC)/log_share.cpp \
             $(SRC)/ui_myalerts.cpp \
             $(SRC)/ui_alertrules.cpp \
             $(SRC)/my_alerts.cpp \
@@ -173,6 +176,7 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/wardrive_sd.cpp \
             $(SRC)/sd_row.cpp \
             $(SRC)/save_file.cpp \
+            $(SRC)/store_room.cpp \
             $(SRC)/sd_save.cpp \
             $(SIM_DIR)/ota_sim.cpp \
             $(SIM_DIR)/sd_browser_sim.cpp

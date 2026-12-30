@@ -24,6 +24,7 @@
 #include "december.h"
 #include "serious.h"
 #include "sd_save.h"
+#include "store_room.h"
 #include "settings.h"
 #include "squachy.h"
 #include "pet.h"
@@ -52,6 +53,7 @@ extern float g_simHuntAt, g_simHuntRate;
 #include "ui_phone.h"
 #include "qwerty.h"
 #include "ui_meshmenu.h"
+#include "mesh_ui.h"
 #include "ui_bingo.h"
 #include "ui_dex.h"
 #include "dex.h"
@@ -93,12 +95,16 @@ extern float g_simHuntAt, g_simHuntRate;
 #include "ui_squadupdate.h"
 #include "ui_squad.h"
 #include "ui_invite.h"
+#include "ota_wifi.h"
+#include "ota_ble.h"
 #include "ui_update.h"
 #include "ui_wifipass.h"
 #include "ui_outfit_unlock.h"
 #include "ui_sysprops.h"
 #include "ota_core.h"
 #include "ui_wifinets.h"
+#include "ui_logshare.h"
+#include "log_share.h"
 #include "ui_myalerts.h"
 #include "ui_cryptid_guide.h"
 #include "my_alerts.h"
@@ -115,6 +121,7 @@ void simSenseStep(uint32_t now);
 #include "ui_lorasettings.h"
 #include "ui_lorachat.h"
 #include "lora_channels.h"
+#include "draw_band.h"
 #include "lora_sim.h"           // the made-up band the LORA page reads
 #include "news_feed.h"          // SQUACHSIM_NEWS: NEWSROOM's headlines from a file
 
@@ -246,7 +253,7 @@ static void seedDetections(DetectionEngine& eng) {
         eng.postBle(d);
         // The Ring is a regular: seen on three days, so the LOG names it.
         if (seeds[i].type == DetectionType::RING)
-            for (uint32_t day = 20000; day < 20003; day++) Regulars::noteOnDay(d.mac, d.type, day);
+            for (uint32_t k = 0, day = getenv("SQUACHSIM_EPOCH") ? (uint32_t)(strtoul(getenv("SQUACHSIM_EPOCH"), nullptr, 10) / 86400) - 3 : 20000; k < 3; k++) Regulars::noteOnDay(d.mac, d.type, day + k);
     }
 
     // Give the drone an actual Remote ID broadcast to have decoded, through
@@ -645,11 +652,10 @@ int main(int argc, char** argv) {
     // Outfits are gated behind lifetime-detection thresholds, so unlock
     // the lot before walking to the one asked for -- same "use the
     // public mutators rather than reach past the API" approach the
-    // theme/background options above take. A fresh Preferences starts
-    // at index 0 (NONE), so N cycles lands on N.
+    // theme/background options above take.
     if (outfitIdx >= 0) {
         Squachy::unlockAllOutfits();
-        for (int k = 0; k < outfitIdx; k++) Squachy::cycleOutfit();
+        Squachy::wearOutfit((uint8_t)outfitIdx);
         // The master unlock lights the aura too. A render of an outfit is a
         // render of the outfit -- the gallery, the demo clips -- so put it
         // out unless SQUACHSIM_LEGEND asked for it.
@@ -971,7 +977,12 @@ int main(int argc, char** argv) {
     // LORA CHATS from frame 10, so the capture shows forty keys of it typed.
     const uint32_t loraTypeAt = now + (uint32_t)(screen == "lorasettings" ? 30 : screen == "lorachat" ? 10 : frames) * STEP_MS;
     size_t loraTyped = 0;
+    // SQUACHSIM_HALF=1: draw the bottom half the way the 3.5" CYD does, through
+    // the top of the frame with row 0 moved up. The top half of the picture is
+    // then the bottom half of the usual one, to the pixel (sim/halves_check.sh).
+    const bool bottomHalf = getenv("SQUACHSIM_HALF") != nullptr;
     auto tick = [&](uint32_t t) {
+        if (bottomHalf) { DrawBand::set(H / 2, H); frame.setViewport(0, -H / 2, W, H, true); }
         SimClock::nowMs = t;
         if      (screen == "clear")    { Theme::setRedGlyph(!Squachy::th3Unlocked()); uiClearEmoteTick(t); uiClearTick(frame, t, engine, true, false); if (getenv("SQUACHSIM_LISTEN")) uiListenRow(frame, t, t - 2300, t - 200, Theme::computeButtonBar(frame.width(), frame.height()).y - 4);
                                          if (headsUp || simToast || getenv("SQUACHSIM_POWEROFF")) Theme::drawToast(frame, t); }
@@ -1038,6 +1049,10 @@ int main(int argc, char** argv) {
         else if (screen == "light")    uiLightTick(frame, t, engine);
 #if SQW_SD_SAVE
         else if (screen == "saveask")  { frame.fillRect(0, 0, frame.width(), frame.height(), Theme::BG); Ask::draw(frame, SdSave::question(false)); }
+        else if (screen == "storefull") { frame.fillRect(0, 0, frame.width(), frame.height(), Theme::BG); Ask::draw(frame, StoreRoom::question()); }
+#endif
+#if SQW_LOG_SHARE
+        else if (screen == "logshare") { LogShare::tick(now); uiLogShareTick(frame, now); }
 #endif
         else if (screen == "diary")    uiDiaryTick(frame, t, engine);
         else if (screen == "desk")     {
@@ -1108,7 +1123,7 @@ int main(int argc, char** argv) {
             static bool started = false;
             const char* sc = getenv("SQUACHSIM_SPECTRUM"); if (!sc) sc = "wifi";
             static TFT_eSprite* glass = &frame;
-            auto out = [](int y, int w, int n, uint16_t* px) { for (int j = 0; j < n; j++) for (int x = 0; x < w; x++) glass->drawPixel(x, y + j, px[j * w + x]); };
+            auto out = [](int x0, int y, int w, int n, uint16_t* px) { for (int j = 0; j < n; j++) for (int x = 0; x < w; x++) glass->drawPixel(x0 + x, y + j, px[j * w + x]); };
             const bool first = !started;
             if (!started) { SpectrumModel::reset(); SpectrumSigs::reset(); uiSpectrumInit(&frame, frame.width(), frame.height()); frame.setColorDepth(16); started = true; }
             static uint32_t rs = 7; auto rnd = [&](int n) { rs = rs * 1103515245u + 12345u; return (int)((rs >> 16) % (uint32_t)n); };
@@ -1265,7 +1280,13 @@ int main(int argc, char** argv) {
             uiDiagnosticsTick(frame, t, engine, info);
         }
         else if (screen == "boot")     uiBootTick(frame, t);
-        else if (screen == "update")   uiUpdateTick(frame, t);
+        else if (screen == "update") {
+            // SQUACHSIM_UPDATE=wifi|list|bt|ask: how far into it to go, with
+            // --frames for how long; wifi goes on into the download.
+            OtaWifi::tick(t); OtaBle::tick(t);
+            if (OtaWifi::state() == OtaWifi::State::READY && getenv("SQUACHSIM_INSTALL")) OtaWifi::install();
+            uiUpdateTick(frame, t);
+        }
         else if (screen == "nudge")    uiNudgeTick(frame, t, engine);
         else if (screen == "squadupdate") uiSquadUpdateTick(frame, t, engine);
         else if (screen == "invite")   uiInviteTick(frame, t, engine);
@@ -1274,7 +1295,11 @@ int main(int argc, char** argv) {
         else if (screen == "sysprops") uiSysPropsTick(frame, t, engine);
         else if (screen == "wifinets") uiWifiNetsTick(frame, t);
         else if (screen == "myalerts") uiMyAlertsTick(frame, t);
-        else if (screen == "watchlist") uiWatchListTick(frame, t);
+        else if (screen == "watchlist") {
+            for (int i = 0; i < 2 && i < WatchList::count(); i++) { const uint8_t m[6] = { 0x02, 0xAA, 0, 0, 0, (uint8_t)(i + 1) }; WatchList::heard(m, true, -50, t); }
+            WatchList::tick(t);
+            uiWatchListTick(frame, t);
+        }
         else if (screen == "watchtargets" || screen == "hunttargets") uiTargetsTick(frame, t, engine);
         else if (screen == "extras")   uiExtrasTick(frame, t);
         else if (screen == "recap")    uiRecapTick(frame, t);
@@ -1485,6 +1510,10 @@ int main(int argc, char** argv) {
     else if (screen == "detfilter")  { uiDetFilterInit(frame); if (getenv("SQUACHSIM_ASK")) uiDetFilterTap((DetectionType)atoi(getenv("SQUACHSIM_ASK"))); }
 #if SQW_SD_SAVE
     else if (screen == "saveask")    { SdSave::look(); }
+    else if (screen == "storefull")  { setenv("SQUACHSIM_FULL", "7", 0); StoreRoom::wantAsk(); }
+#endif
+#if SQW_LOG_SHARE
+    else if (screen == "logshare")   { LogShare::begin(0); if (!getenv("SQUACHSIM_JOINING")) LogShare::tick(3000); }
 #endif
     else if (screen == "diary")      uiDiaryInit(frame);
     else if (screen == "signal")     {
@@ -1508,6 +1537,9 @@ int main(int argc, char** argv) {
 #endif
         // The board's frame is 8 bits; the emulator's is 565. The tape works
         // on an 8-bit copy, filled before and put back after.
+#if defined(CYD35)
+        uiSignalSetBuffer(nullptr, 0, 0);       // half a frame at a time: no tape look, as on the board
+#else
         static std::vector<uint8_t> shadow; static uint16_t* px = nullptr; static size_t npx = 0;
         npx = (size_t)W * H; shadow.assign(npx, 0); px = (uint16_t*)frame.getPointer();
         uiSignalSetBuffer(shadow.data(), W, H);
@@ -1516,6 +1548,7 @@ int main(int argc, char** argv) {
             [] { static const uint8_t blue[] = {0, 11, 21, 31};
                  for (size_t i = 0; i < npx; i++) { const uint8_t c = shadow[i];
                      px[i] = (uint16_t)(((c & 0xE0) << 8) | ((c & 0xC0) << 5) | ((c & 0x1C) << 6) | ((c & 0x1C) << 3) | blue[c & 3]); } });
+#endif
         uiSignalInit(frame);
     }
     else if (screen == "desk")       {
@@ -1547,7 +1580,12 @@ int main(int argc, char** argv) {
     else if (screen == "ask")        {}
     else if (screen == "icons")      {}
     else if (screen == "boot")       uiBootInit(frame);
-    else if (screen == "update")     { uiUpdateInit(frame); if (getenv("SQUACHSIM_UPDATEQR")) uiUpdateShowQr(true); }   // USB LINK open
+    else if (screen == "update")     { uiUpdateInit(frame); if (getenv("SQUACHSIM_UPDATEQR")) uiUpdateShowQr(true);
+        const char* u = getenv("SQUACHSIM_UPDATE");
+        if (u && !strcmp(u, "wifi")) OtaWifi::begin();
+        if (u && !strcmp(u, "list")) OtaWifi::rescan();
+        if (u && !strcmp(u, "bt"))   OtaBle::begin();
+        if (u && !strcmp(u, "ask"))  uiUpdateAskSwitch(true); }   // USB LINK open
     else if (screen == "nudge")      { const uint8_t v[3] = { 1, 7, 6 }; uiNudgeInit(frame, "BIGFOOT", v, 30, 0); }
     else if (screen == "squadupdate") uiSquadUpdateInit(frame);
     else if (screen == "invite") {
@@ -1636,6 +1674,14 @@ int main(int argc, char** argv) {
             WatchList::add(m, W[i].ble, W[i].nm, W[i].ty, now);
             if (i < 3) WatchList::heard(m, W[i].ble, (int8_t)(-50 - i * 9), now);
         }
+        if (const char* ep = getenv("SQUACHSIM_EPOCH"))        // some of the last two weeks each
+            for (int d = 13; d >= 0; d--) {
+                const uint32_t at = now - (uint32_t)d * 6000;
+                Clock::setEpoch((uint32_t)strtoul(ep, nullptr, 10) - (uint32_t)d * 86400);
+                static const uint16_t BITS[3] = { 0x3FFF, 0x0CDB, 0x2041 };
+                for (int i = 0; i < want && i < 3; i++) if (BITS[i] >> d & 1) { const uint8_t m[6] = { 0x02, 0xAA, 0, 0, 0, (uint8_t)(i + 1) }; WatchList::heard(m, W[i].ble, (int8_t)(-50 - i * 9), at); }
+                WatchList::tick(at);
+            }
         WatchList::tick(now);
         uiWatchListInit(frame);
         if (tabIdx == 1) uiWatchListTap(0);
@@ -1691,6 +1737,7 @@ int main(int argc, char** argv) {
             MyAlerts::add("*-pd-*", "");
         }
         if (screen == "myalerts") uiMyAlertsInit(frame);
+        else if (getenv("SQUACHSIM_ADDR")) uiWifiPassInitText(frame, "ADDRESS, COLONS OPTIONAL", "LIKE A4C138112233", "", 17, false);   // ADD on the WATCH LIST
         else uiWifiPassInitText(frame, "WIFI NAME TO WATCH", "* = anything, ? = one", "veh9*", MyAlerts::PAT_MAX, false);
     }
     else if (screen == "lora") {
@@ -1734,7 +1781,7 @@ int main(int argc, char** argv) {
         simLoraPick(tabIdx ? 1 : 0);
         uiLoraSettingsInit(frame, true);
     }
-    else if (screen == "wifiadd")    uiWifiAddInit(frame);
+    else if (screen == "wifiadd")    { uiWifiAddInit(frame); engine.startRawWifiScan(); }   // SQUACHSIM_SCANMS: how long it looks
     else if (screen == "dex") {
         // Eleven of the seventeen caught, through the engine's own door, with
         // a record for each so the cards have something to say. --pose N
@@ -1771,10 +1818,11 @@ int main(int argc, char** argv) {
         Bingo::tick(1000);
         uiBingoInit(frame);
         // --pose 1: the panel NEW asks first. Tapped through the real hit
-        // test, at the middle of the middle button.
-        if (poseIdx == 1) {
-            const Theme::ButtonBarGeom bar = Theme::computeButtonBar(frame.width(), frame.height());
-            uiBingoHitTest(frame, bar.x[1] + bar.w[1] / 2, bar.y + bar.h / 2, frame.width(), frame.height());
+        // test, at the middle of the last button.
+        // Pose 2: STATS. Pose 3: a square's card.
+        if (poseIdx >= 1) {
+            const MeshUi::Rect b = MeshUi::bar(frame, poseIdx == 1 ? 2 : 1, 3);
+            uiBingoHitTest(frame, b.x + b.w / 2, poseIdx == 3 ? 60 : b.y + b.h / 2, frame.width(), frame.height());
         }
     }
     else if (screen == "meshmenu")   uiMeshMenuInit(frame);
@@ -2020,8 +2068,9 @@ int main(int argc, char** argv) {
                         break;
                     default: break;
                 }
-                // SQUACHSIM_OWNER=0/1/2: the tag's owner state (0 never set up, 1 with, 2 away).
+                // SQUACHSIM_OWNER=1/2/3: the tag's owner state (1 with, 2 away, 3 never set up).
                 if (const char* ow = getenv("SQUACHSIM_OWNER")) row.owner = (uint8_t)atoi(ow);
+                if (row.type == DetectionType::AIRTAG && row.owner == OWNER_NONE) snprintf(row.name, sizeof row.name, "Not set up");
                 row.hits = 7;
                 row.firstSeen = t0;
                 row.lastSeen  = tEnd;

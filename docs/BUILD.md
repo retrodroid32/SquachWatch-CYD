@@ -80,7 +80,10 @@ web flasher offers:
 | `freenove-s3-gps` | The same Freenove 2.8" with a GPS module on its UART port (TX into GPIO44); see [PINOUT](PINOUT.md). Display at 80 MHz |
 | `freenove-s3-gps-40mhz` | The GPS build with the screen at 40 MHz: the flasher's default for the GPS row, as for the plain 2.8" |
 | `freenove-s3-35` | Freenove ESP32-S3 3.5", FNK0104N (BETA) |
+| `waveshare-s3-35` | Waveshare ESP32-S3-Touch-LCD-3.5 / 3.5-C, ST7796: [WAVESHARE-S3-35](WAVESHARE-S3-35.md). On the flasher's test list (?lab=1) |
+| `waveshare-s3-35b` | Waveshare ESP32-S3-Touch-LCD-3.5B / 3.5B-C, AXS15231B: a different board from the 3.5, same doc. On the flasher's test list (?lab=1) |
 | `crowpanel7` | Elecrow CrowPanel Advance 7.0 (BETA) — see below |
+| `ws-s3-amoled175` | Waveshare ESP32-S3-Touch-AMOLED-1.75C, round (community board, `?lab=1`) — see [WAVESHARE-S3-AMOLED-175](WAVESHARE-S3-AMOLED-175.md) |
 | `nm-cyd-c5` | RockBase NM-CYD-C5, ESP32-C5 — see [NM-CYD-C5](NM-CYD-C5.md) |
 | `marauder-v8` | Marauder V8 (justcallmekoko), ESP32-C5 |
 | `tdeck-plus` | LilyGo T-Deck Plus |
@@ -92,8 +95,10 @@ web flasher offers:
 The rest are not on the flasher: `freenove-s3-40` is the Freenove
 ESP32-S3 4.0" (FNK0104S), run on one board so far; `meowkit` is the retail
 MeowKit-S3 (see [MEOWKIT](MEOWKIT.md)); `waveshare-c5-28` is the
-Waveshare ESP32-C5-Touch-LCD-2.8 (see [WAVESHARE-C5-28](WAVESHARE-C5-28.md));
-`cyd-gps`, `cyd-ili9341-gps` and `freenove-s3-35-gps` are
+Waveshare ESP32-C5-Touch-LCD-2.8, and `waveshare-c5-28-gps` adds a wired GPS
+module with WiGLE wardriving (see [WAVESHARE-C5-28](WAVESHARE-C5-28.md));
+`waveshare-s3-35-40mhz` is the Waveshare 3.5 with the screen at 40 MHz;
+`cyd-gps`, `cyd-ili9341-gps`, `freenove-s3-35-gps` and `waveshare-s3-35-gps` are
 the GPS builds for a module you wire on (see [PINOUT](PINOUT.md));
 `rlphantom-r-alt` is for the RL Phantom batch that shows a noise band,
 mirrored text and washed-out colours on `rlphantom-r`; `*-crowd`, `*-flood`,
@@ -114,6 +119,33 @@ For a 2.8" CYD, start with `cyd-fast`; a solid white screen means try
 `cyd`, then `cyd-ili9341`. For a 2.4" 240×320 CYD with an ST7789 and
 resistive touch, use `cyd24-st7789`; its touch controller shares the
 display bus, unlike the 2.8" profile.
+
+## E32R28T
+
+The 2.8" ILI9341 **cyd-e32r28t** build uses GPIO34 for battery monitoring,
+GPIO26 for the speaker and GPIO4 for amplifier shutdown. The red LED is
+on GPIO22. This build does not target the ST7789 panel.
+
+The old two-slot layout is too small for current firmware. This board now
+uses the same 4 MB layout as `cyd-ili9341-next`. **Install both images over
+USB** when moving from the old layout. A plain `-t upload` alone does not
+install the updater, which also holds shared artwork. Back up your settings
+before changing layouts. Build both images from the same checkout (POSIX shell):
+
+```sh
+pio run -e cyd-e32r28t
+SQW_UPDATER=1 PLATFORMIO_BUILD_DIR=.pio/updater pio run -e cyd-e32r28t
+```
+
+For the USB install, follow the classic ESP32 offsets in
+[`flash_next`](../tools/flash_known.py). Use the bootloader at `0x1000`,
+partitions at `0x8000` and firmware at `0x110000` from
+`.pio/build/cyd-e32r28t/`. Use the framework's `boot_app0.bin` at `0xe000`
+and `.pio/updater/cyd-e32r28t/firmware.bin` at `0x10000`.
+
+In **Settings → SOUND**, try the volume preview at 0, 25, 50, 75 and
+100 percent. Device sounds start off. Choose ALERTS or ALL to enable them.
+The serial command `SOUND 0` previews the tracker sound at the current level.
 
 ## Build and flash
 
@@ -247,6 +279,9 @@ with the crash on it. Those are the things to put in a bug report.
   platform (pioarduino, Arduino 3.3) whose installer can break `pio`
   for every other board. Build it with its own `PLATFORMIO_CORE_DIR`.
   The same goes for `marauder-v8` and `tab5`.
+  The C5 boards and the Tab5 pin different releases of it (`platformio.ini`
+  says why), so give those two a folder each or it downloads again at every
+  switch. Run its first install from PowerShell: it refuses Git Bash.
 - **`marauder-v8` and `zlx-esp32-2` are two programs**, like the classic
   boards: SquachWatch at `0x190000` and the updater at `0x10000`
   (`partitions_updater_8mb.csv`). `python tools/flash_known.py COMx` builds

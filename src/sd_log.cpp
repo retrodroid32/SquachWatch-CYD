@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include "sd_log.h"
 #include "sd_save.h"
+#include "log_share.h"
 #include <SPI.h>
 #include "outfit_pack.h"
 #include "frame_push.h"   // busLock(): the card shares the panel's bus
@@ -650,3 +651,8 @@ bool SdLog::wipeAllFiles() {
     Serial.printf("[sd] wipe all: %s\n", _wipeError);
     return ok;
 }
+
+#if SQW_LOG_SHARE
+// SHARE LOGS (upstream, Dec 29) serves the files straight off the card.
+fs::FS* SdLog::card() { return SQW_CARD.cardType() == CARD_NONE ? nullptr : &SQW_CARD; }
+#endif

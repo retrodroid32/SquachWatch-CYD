@@ -43,19 +43,26 @@ class TFT_eSPI;
 // Cardputer stay on pushSprite() until each has been measured on that
 // route. And not the CrowPanel 7, which has no SPI display at all: CrowBlit
 // writes rows into its RGB framebuffer (crowpanel7_blit.h).
-#if defined(ARDUINO_ARCH_ESP32) && (defined(FREENOVE_S3_35) || defined(WIO_TRACKER_L2_PRO))
+#if defined(ARDUINO_ARCH_ESP32) && (defined(FREENOVE_S3_35) || defined(WIO_TRACKER_L2_PRO) || defined(WS_S3_AMOLED175))
+  // The Waveshare 1.75C takes the Freenove 3.5"'s route to a CO5300 instead
+  // (co5300_qspi.h), with the 240x240 canvas scaled onto the round panel as
+  // each chunk converts (ws_s3_amoled175_board.h).
   // The Freenove 3.5": no SPI panel at all. The same hashing, spans and
   // push task, but every span goes to the ST77922 over its four-lane QSPI
   // bus, with the rotation done as each chunk converts (st77922_qspi.h).
   #define SQW_FRAME_PUSH    1
   #define SQW_PUSH_DMA_ONLY 1
   #define SQW_PUSH_QSPI     1
-#elif defined(ARDUINO_ARCH_ESP32) && (defined(FREENOVE_S3) || defined(TDECK_PLUS) || defined(MEOWKIT))
+#elif defined(ARDUINO_ARCH_ESP32) && (defined(FREENOVE_S3) || defined(TDECK_PLUS) || defined(MEOWKIT) || defined(NMTECH28))
   // The T-Deck Plus takes the Freenove S3's route: the same chip, an SPI
   // panel, and pushSprite() cost it 40 of every 48 ms (measured 2026-10-12).
   // The MeowKit too (2026-11-29: push 24 ms -> 2 ms, 30 -> 40 fps). Its
   // first tries here went black because on SPI2 the library's initDMA()
   // rewired the panel's MOSI pin; it is on SPI3 now (meowkit_user_setup.h).
+  // The NMTech 2.8 too, on SPI3 for the same reason (its first DMA tries
+  // went black on SPI2, 2026-10-20). Its chip select is tied low, so there
+  // is no CS to resync it with: main.cpp starts DMA at boot, before the
+  // panel's hardware reset and the init it actually hears.
   #define SQW_FRAME_PUSH    1
   #define SQW_PUSH_DMA_ONLY 1
   #define SQW_PUSH_QSPI     0

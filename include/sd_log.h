@@ -19,6 +19,7 @@
 //  - SD FILES (ui_sd_browser.h) browses the card through the same lock.
 //  - The title bar's SD icon follows all of this (Theme::setSdStatus).
 #pragma once
+namespace fs { class FS; }
 #include <Arduino.h>
 #include "state.h"
 #include "sd_pending.h"
@@ -39,6 +40,13 @@ public:
     bool ready() const { return _ready; }
     bool released() const { return _released; }   // let go for HUMAN SENSING: there, just not mounted
     void logEvent(const Detection& d);
+    // Upstream's batch form (Dec 29). The fork queues every row itself, so
+    // this hands them over one by one and never asks to be called again.
+    bool logEvents(const Detection* ring, uint8_t cap, uint8_t from, uint8_t n) {
+        for (uint8_t i = 0; i < n; i++) logEvent(ring[(from + i) % cap]);
+        return true;
+    }
+    static fs::FS* card();     // the card itself, or nullptr when none is mounted (SHARE LOGS)
     void tick();               // diagnostics and serialized fallback
     void startMonitor();       // called after mesh initialization on low-memory boards
     void noteDropped(uint32_t n=1) { __atomic_fetch_add(&_dropped,n,__ATOMIC_RELAXED); }

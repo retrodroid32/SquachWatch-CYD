@@ -11,7 +11,7 @@
 // The speaker's two rows: on the boards with one, and in the emulator, where
 // they are listed only with SQUACHSIM_SPEAKER set (for the release clip) so
 // the web emulator never offers a sound it cannot make.
-#if SQW_SPEAKER || !defined(ESP32)
+#if SQW_SPEAKER || !defined(ESP32) || defined(CORES3) || defined(WAVESHARE_C5) || defined(M5TOUGH) || defined(NMTECH28)
 #define SQW_SOUND_ROWS 1
 #else
 #define SQW_SOUND_ROWS 0
@@ -127,6 +127,7 @@ enum class SettingsRow : uint8_t {
     FONT_TERMINAL,   // on the FONTS page: TERMINAL MODE's LOG
     TEXT_SPEED,      // on the FONTS page: how long words stay up
     FONT_PREVIEW,    // on the FONTS page: a sample of the last kind moved, at its size
+    SHARE_LOGS,      // on the SYSTEM page (-DSQW_LOG_SHARE=1 builds): the logs to a computer over WiFi
     ALERT_CARD,      // on the APPEARANCE page: opens the ALERT CARD page
     ALERT_STYLE,     // on the ALERT CARD page: opens the style browser (a live card, arrows to step)
     ALERT_MOTION,    // on the ALERT CARD page: OPEN WITH ANIMATION, yes or no

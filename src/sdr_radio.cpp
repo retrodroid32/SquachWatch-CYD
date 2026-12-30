@@ -94,6 +94,14 @@ bool begin() {
     cfg.dynamic_rx_buf_num = 2;
     cfg.ampdu_rx_enable = 0;
     cfg.ampdu_tx_enable = 0;
+    // The default sets eight 1.6 KB buffers aside for sending: 13 KB that a
+    // 3.5" CYD needs for its picture. These are only made when one is used,
+    // which is never. (The cache may not be 0.) Upstream, Dec 29.
+    cfg.tx_buf_type = 1;
+    cfg.static_tx_buf_num = 0;
+    cfg.dynamic_tx_buf_num = 1;
+    cfg.cache_tx_buf_num = 1;
+    cfg.mgmt_sbuf_num = 6;
     {
         // Fork: which error, and how much RAM there was, on the card the
         // board shows when SPECTRUM comes back (all a plain "wifi init" said).

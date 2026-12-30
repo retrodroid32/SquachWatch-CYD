@@ -1552,17 +1552,6 @@ static uint8_t unlockedOutfitCountInternal() {
     return n;
 }
 
-// Next/previous unlocked entry, wrapping. Modulo on the unlocked COUNT
-// only lands correctly when the unlocked set is a prefix; walking the
-// list works whatever shape it has.
-static uint8_t stepOutfit(uint8_t from, int8_t dir) {
-    for (uint8_t k = 1; k <= OUTFITS_N; k++) {
-        uint8_t cand = (uint8_t)((from + OUTFITS_N + dir * (int)k) % OUTFITS_N);
-        if (outfitUnlocked(cand)) return cand;
-    }
-    return 0;                                   // NONE is always unlocked
-}
-
 // Compares what is unlocked now against what has already been announced
 // and queues the difference. Called from every trigger() that can move
 // the lifetime total, and from the two event-driven unlocks.
@@ -3102,20 +3091,6 @@ const char* outfitName() {
     return OUTFITS[(uint8_t)currentOutfit()].name;
 }
 
-void cycleOutfit() {
-    ensurePrefsLoaded();
-    if (jailed()) return;
-    s_outfitIdx = stepOutfit(s_outfitIdx, +1);
-    s_petPrefs.putUChar("outfitIdx", s_outfitIdx);
-}
-
-void cyclePrevOutfit() {
-    ensurePrefsLoaded();
-    if (jailed()) return;
-    s_outfitIdx = stepOutfit(s_outfitIdx, -1);
-    s_petPrefs.putUChar("outfitIdx", s_outfitIdx);
-}
-
 uint8_t unlockedOutfitCount() {
     ensurePrefsLoaded();
     return unlockedOutfitCountInternal();
@@ -3123,6 +3098,23 @@ uint8_t unlockedOutfitCount() {
 
 uint8_t outfitCount() {
     return OUTFITS_N;
+}
+
+uint8_t outfitWorn() {
+    ensurePrefsLoaded();
+    return (uint8_t)currentOutfit();
+}
+bool outfitOwned(uint8_t idx) {
+    ensurePrefsLoaded();
+    return idx < OUTFITS_N && outfitUnlocked(idx);
+}
+uint32_t outfitNeeds(uint8_t idx) {
+    return idx >= OUTFITS_N || OUTFITS[idx].threshold == OUTFIT_BY_EVENT ? 0 : OUTFITS[idx].threshold;
+}
+void wearOutfit(uint8_t idx) {
+    if (jailed() || !outfitOwned(idx) || idx == s_outfitIdx) return;
+    s_outfitIdx = idx;
+    s_petPrefs.putUChar("outfitIdx", s_outfitIdx);
 }
 
 void unlockWolfPelt() {
@@ -3947,7 +3939,11 @@ static const char* const SCAN_FOUND_LINES[] = {
 // one place someone learns there's no compass, just a strength meter
 // you sweep by hand.
 static const char* const HUNT_STARTED_LINE =
+#if defined(CORES3)
+    "Strong here? Note the heading.";      // it has a compass
+#else
     "No compass! Weaker = behind you.";    // one row on the 2.8": two sat on the gauge
+#endif
 static const char* const HUNT_FIRST_SIGNAL_LINES[] = {
     "Oh, there it is!",
     "Got a read. Start walking.",

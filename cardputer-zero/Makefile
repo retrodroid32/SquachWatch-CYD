@@ -224,6 +224,8 @@ UI_SRCS := $(SRC)/theme.cpp \
             $(SRC)/ui_wifipass.cpp \
             $(SRC)/ui_sysprops.cpp \
             $(SRC)/ui_wifinets.cpp \
+            $(SRC)/ui_logshare.cpp \
+            $(SRC)/log_share.cpp \
             $(SRC)/frame_push.cpp \
             $(SRC)/ui_serious.cpp \
             $(SRC)/frame_prof.cpp \
@@ -234,6 +236,7 @@ UI_SRCS := $(SRC)/theme.cpp \
             $(SRC)/wardrive_sd.cpp \
             $(SRC)/sd_row.cpp \
             $(SRC)/save_file.cpp \
+            $(SRC)/store_room.cpp \
             $(SRC)/sd_save.cpp \
             $(SRC)/sound.cpp \
             $(SRC)/my_alerts.cpp \
