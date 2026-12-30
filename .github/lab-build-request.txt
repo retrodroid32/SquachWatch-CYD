@@ -1,2 +1,2 @@
-V151-TRIAL-53
-Upstream Dec 29 merged: SPECTRUM faster, drones over Bluetooth 5 and WiFi NAN, SHARE LOGS, WATCH LIST ADD by address, 12/24h times, phones no longer called trackers, newer look on more screens; WiFi init 13 KB lighter for SPECTRUM
+V151-TRIAL-54
+Freenove 3.5: the Bluetooth library's working memory moved to PSRAM, so the SD card has room to mount (TRIAL-53 showed SDMMC DEFERRED - LOW RAM 5K/5K)
