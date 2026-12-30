@@ -2504,11 +2504,20 @@ var SQW_LAB = {};
   }
   var movieCopyBtn = document.getElementById('movieCopyBtn');
   var movieCopyResult = document.getElementById('movieCopyResult');
+  // Two clicks: the browser lets one click open ONE picker. The first opens
+  // the file picker; the port picker after it, in the same click, was refused
+  // ("Must be handling a user gesture"). The pack waits here for the second.
+  var moviePending = null, movieLabel = movieCopyBtn ? movieCopyBtn.textContent : '';
   async function copyMoviePack() {
     movieCopyBtn.disabled = true;
     movieCopyResult.className = 'identify-result';
     var port = null, reader = null, writer = null;
     try {
+      if (moviePending) {
+        var zip = moviePending.zip, films = moviePending.films, left = moviePending.left;
+        moviePending = null;
+        movieCopyBtn.textContent = movieLabel;
+      } else {
       movieCopyResult.textContent = 'Pick the movie pack .zip you downloaded...';
       var zip = await pickZip();
       var films = [], left = [];
@@ -2522,6 +2531,11 @@ var SQW_LAB = {};
         films.push(e);
       });
       if (!films.length) throw new Error('that zip has no theater folder of films in it. Pick a MOVIE PACK zip');
+      moviePending = { zip: zip, films: films, left: left };
+      movieCopyBtn.textContent = '[ NOW PICK THE BOARD’S PORT ]';
+      movieCopyResult.textContent = films.length + ' file' + (films.length === 1 ? '' : 's') + ' ready to copy. Plug the board in and click the button again to pick its port.';
+      return;
+      }
 
       movieCopyResult.textContent = 'Pick the board’s port...';
       port = await navigator.serial.requestPort();
@@ -2635,6 +2649,8 @@ var SQW_LAB = {};
       var msg = err && err.message ? err.message : 'unknown error';
       if (err && err.name === 'NotFoundError') msg = 'no port picked';
       movieCopyResult.textContent = 'Couldn’t copy it: ' + msg;
+      moviePending = null;
+      movieCopyBtn.textContent = movieLabel;
     } finally {
       try { if (writer) writer.releaseLock(); } catch (e2) {}
       try { if (reader) { await reader.cancel(); reader.releaseLock(); } } catch (e3) {}
