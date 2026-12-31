@@ -244,7 +244,7 @@ void buildMain() {
     }
     {
         Row& r = add(REGION, "REGION");
-        static const char* const N[] = { "AUTO", "EU", "US", "AU", "TW" };
+        static const char* const N[] = { "AUTO", "EU", "US", "AU", "TW", "JP" };
         const uint8_t g = Settings::loraRegion();
         snprintf(r.value, sizeof r.value, "%s", N[g < sizeof(N) / sizeof(N[0]) ? g : 0]);
         if (s_bootRegion >= 0 && g != (uint8_t)s_bootRegion) { snprintf(r.hint, sizeof r.hint, "RESTART TO APPLY"); r.valCol = Theme::AMBER; }
@@ -646,7 +646,7 @@ void tapRow(const Row& r) {
         case PATHHASH: Settings::cycleLoraPathHash(); MeshCore::setFloodHashSize(Settings::loraPathHash()); break;
         case REGION: {
             const uint8_t g = Settings::loraRegion();
-            static const uint8_t NEXT[] = {2, 3, 1, Settings::LORA_REGION_TW, 0};
+            static const uint8_t NEXT[] = {2, 3, 1, Settings::LORA_REGION_TW, Settings::LORA_REGION_JP, 0};
             Settings::setLoraRegion(g < sizeof NEXT ? NEXT[g] : 0);
             break;
         }
