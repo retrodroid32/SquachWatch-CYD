@@ -345,8 +345,15 @@ static bool s_specBoot = false;
 // g_specLive is set for the whole SPECTRUM boot and cleared by its own
 // restart, so finding it set after any other reset means it crashed.
 static const uint32_t SPECLIVE_MAGIC = 0x5BEC71CEu;
-RTC_NOINIT_ATTR static uint32_t g_specLive;
-RTC_NOINIT_ATTR static char g_specWhy[44];
+// Fork notes. The classic ESP32's 8 KB of RTC memory is full (cold_ram.h), so
+// there they sit in ordinary RAM that a restart also leaves alone.
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#define SPEC_NOTE_ATTR __NOINIT_ATTR
+#else
+#define SPEC_NOTE_ATTR RTC_NOINIT_ATTR
+#endif
+SPEC_NOTE_ATTR static uint32_t g_specLive;
+SPEC_NOTE_ATTR static char g_specWhy[44];
 static char s_specWhy[44] = "";
 static void specWhy(const char* why) {
     strncpy(g_specWhy, why ? why : "", sizeof g_specWhy - 1);
@@ -5077,7 +5084,7 @@ static bool stickBackPoint(StickPt& at) {
         case AppState::OUTFIT_UNLOCK:
             return put(w / 2, h / 2);                                  // the card closes on a tap anywhere
         case AppState::WATCH_TARGETS: case AppState::HUNT_TARGETS:   // fork pages: BACK is the bar's first
-        case AppState::FORK_EXTRAS:   case AppState::RECAP:
+        case AppState::FORK_EXTRAS:
         case AppState::SQUAD_MAP:     case AppState::SNAKE: {
             const auto bar = Theme::computeButtonBar(w, h);            // its [ BACK ], bottom left
             return put(bar.x[0] + bar.w[0] / 2, bar.y + bar.h / 2);
