@@ -1,2 +1,2 @@
-V151-TRIAL-56
-TRIAL-55 firmware unchanged; the flasher's COPY MOVIE PACK TO CARD now takes two clicks (the .zip, then the port), as the browser allows one picker per click
+V151-TRIAL-57
+3.5" memory fixes that work (NimBLE switch by its real name, LoRa tables made on first use), classic CYD card write check with a 4 MHz fallback, LORA SETTINGS PATH HASH (MeshCore 1-3 bytes), LORA REGION JP
