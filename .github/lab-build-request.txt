@@ -1,2 +1,2 @@
-V151-TRIAL-57
-3.5" memory fixes that work (NimBLE switch by its real name, LoRa tables made on first use), classic CYD card write check with a 4 MHz fallback, LORA SETTINGS PATH HASH (MeshCore 1-3 bytes), LORA REGION JP
+V151-TRIAL-58
+Upstream Dec 30 merge (82 commits): new LoRa page/chats/settings cards, LORA button on T-Deck, upstream DAILY RECAP; JAPAN and PATH HASH on the new cards

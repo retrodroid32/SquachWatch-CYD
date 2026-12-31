@@ -20,6 +20,8 @@
 #include <string.h>
 #include <stdio.h>
 
+#include "daily_recap.h"
+
 namespace ForkExtras {
 
 static Preferences s_p;
@@ -28,9 +30,7 @@ static bool    s_home   = false;
 static uint8_t s_recap  = 21;
 static bool    s_closer = true;
 static uint8_t s_shuffle = 0;
-static uint32_t s_recapDay = 0;   // the local day the last recap was shown
 
-static const uint8_t RECAP_HOURS[] = { 0, 18, 20, 21, 22 };
 
 // HUNT TARGETS on flash: up to eight rows of address, kind and label.
 struct SavedHunt { uint8_t mac[6]; uint8_t ble; uint8_t rawKind; char label[TargetRoster::Hunt::LABEL]; };
@@ -69,7 +69,6 @@ void begin() {
     s_recap   = s_p.getUChar("recap", 21);
     s_closer  = s_p.getBool("closer", true);
     s_shuffle = s_p.getUChar("shuffle", 0);
-    s_recapDay = s_p.getUInt("recapDay", 0);
     loadHunts();
     ForkSquad::begin();
 }
@@ -87,25 +86,21 @@ bool followAlert() { return s_follow; }
 void toggleFollowAlert() { s_follow = !s_follow; s_p.putBool("follow", s_follow); }
 bool homeQuiet() { return s_home; }
 void toggleHomeQuiet() { s_home = !s_home; s_p.putBool("homeq", s_home); }
-uint8_t recapHour() { return s_recap; }
-void cycleRecapHour() {
-    uint8_t i = 0;
-    while (i < sizeof RECAP_HOURS && RECAP_HOURS[i] != s_recap) i++;
-    s_recap = RECAP_HOURS[(i + 1) % sizeof RECAP_HOURS];
-    s_p.putUChar("recap", s_recap);
+// The recap is upstream's DAILY RECAP now (daily_recap.h); these forward to it.
+uint8_t recapHour() { return DailyRecap::hour(); }
+void cycleRecapHour() { DailyRecap::cycleHour(); }
+// Once: the hour the fork's own recap was set to carries over to upstream's.
+void migrateRecap() {
+    if (s_p.getBool("recapMoved", false)) return;
+    if (s_recap) for (uint8_t i = 0; i < 8 && DailyRecap::hour() != s_recap; i++) DailyRecap::cycleHour();
+    s_p.putBool("recapMoved", true);
 }
 bool closerBuzz() { return s_closer; }
 void toggleCloserBuzz() { s_closer = !s_closer; s_p.putBool("closer", s_closer); }
 uint8_t bgShuffle() { return s_shuffle; }
 void cycleBgShuffle() { s_shuffle = (uint8_t)((s_shuffle + 1) % 3); s_p.putUChar("shuffle", s_shuffle); }
 
-const char* recapLabel() {
-    static char b[8];
-    if (!s_recap) return "OFF";
-    const uint8_t h = s_recap > 12 ? s_recap - 12 : s_recap;
-    snprintf(b, sizeof b, "%u %s", (unsigned)h, s_recap >= 12 ? "PM" : "AM");
-    return b;
-}
+const char* recapLabel() { return DailyRecap::label(); }
 const char* shuffleLabel() { return s_shuffle == 1 ? "HOURLY" : s_shuffle == 2 ? "EACH BOOT" : "OFF"; }
 
 bool atHome() {
@@ -152,16 +147,6 @@ const Detection* newFollower(const DetectionEngine& eng) {
 }
 void followTold(const uint8_t* mac) { if (mac && !told(mac)) tell(mac); }
 
-// ---- DAILY RECAP -------------------------------------------------------------
-bool recapDue() {
-    if (!s_recap || !Clock::isSet()) return false;
-    if (Clock::hour() != s_recap) return false;
-    const uint32_t day = Clock::localDay();
-    if (day == s_recapDay) return false;
-    s_recapDay = day;
-    s_p.putUInt("recapDay", day);
-    return true;
-}
 
 // ---- CLOSER BUZZ ---------------------------------------------------------------
 int closerDue(uint32_t now) {

@@ -113,10 +113,13 @@ The pins an older version of this list called unused are in use:
 | 34 | light sensor |
 | 37, 38 | not on the connectors |
 
-## GPS module (cyd-gps builds)
+## GPS module on a CYD
 
-The `cyd-gps` and `cyd-ili9341-gps` builds read an ATGM336H GPS module at
-9600 baud. Wire it like this:
+Plug one in and the board finds it: no special build and nothing to switch
+on. This is the 2.8" CYD (ESP32-2432S028R) and the 3.5"
+(ESP32-3248S035R and C) on the current layout, which is what the flasher
+installs. Any module that sends NMEA text over a serial wire will do -- an
+ATGM336H, a u-blox NEO-6M or M10, and most others. Wire it like this:
 
 | Module | CYD |
 |---|---|
@@ -125,8 +128,34 @@ The `cyd-gps` and `cyd-ili9341-gps` builds read an ATGM336H GPS module at
 | GND | GND on CN1 |
 | RX  | not connected |
 
-The module's RX is not connected, so the firmware cannot configure the
-module. It runs on the module's defaults.
+The 3.5" board from LCDWiki / Hosyond (E32R35T, "3.5" LCD Display ESP32-32E"
+on the back) has no P3 or CN1. One cable into its **I2C** plug does it:
+
+| Module | I2C plug |
+|---|---|
+| TX  | IO25 (or IO32) |
+| VCC | 3.3V |
+| GND | GND |
+| RX  | not connected |
+
+Its UART plug carries 5V: not that one.
+
+The order of the pins is printed on the board. Go by that and not by the
+colors of the wires: red can turn out to be GND. Power the module
+from 3.3V: the board's pins are not 5 V tolerant. The module's RX is not connected, so
+the firmware cannot configure the module. It runs on the module's defaults.
+
+The board watches those pins. When something on one starts talking, it listens at
+9600, 38400 and 115200 baud: two good sentences and it says GPS FOUND, and
+WARDRIVE appears under Settings > TOOLS. That takes ten to twenty seconds
+after a restart, and works for a module plugged in later too. It needs no view
+of the sky for that, only for the first fix. With nothing there it uses no
+memory and shows nothing about GPS, except one line in DIAGNOSTICS: "none
+heard". (A module's TX and RX labels are its own: TX is the wire
+that talks, and the one to use.)
+
+The old two-slot layout has no room to look for one. There the `cyd-gps` and
+`cyd-ili9341-gps` builds, which you build yourself, do the same job.
 
 To check the build with no module, open the serial console at 2,000,000 baud:
 

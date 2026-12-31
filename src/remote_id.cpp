@@ -170,7 +170,7 @@ bool present(const uint8_t* payload, uint16_t len) {
 // type 0x0D, then a counter and a Message Pack.
 static const uint8_t IE_VENDOR = 221;
 static const uint8_t ASD_OUI[3] = { 0xFA, 0x0B, 0xBC };
-static const uint8_t PARROT_OUI[3] = { 0x90, 0x3A, 0xE6 };   // fork extra: see mergeBeacon
+static const uint8_t PARROT_OUI[3] = { 0x90, 0x3A, 0xE6 };   // Parrot SA: see mergeBeacon
 
 bool mergeBeacon(const uint8_t* ies, uint16_t len, Info& out, uint32_t now) {
     if (!ies) return false;
@@ -180,8 +180,8 @@ bool mergeBeacon(const uint8_t* ies, uint16_t len, Info& out, uint32_t now) {
         const uint8_t* body = ies + i + 2;
         if ((uint32_t)i + 2u + ieLen > len) break;       // runs off the frame: stop
         // OUI (3), OUI type, counter, pack header, message size, count.
-        // Parrot's drones (fork extra) send the same pack under their own
-        // OUI, 90:3A:E6, without ASD-STAN's 0x0D type byte.
+        // Parrot's drones send the same pack under their own OUI,
+        // 90:3A:E6, and without ASD-STAN's 0x0D type byte.
         const bool room   = id == IE_VENDOR && ieLen >= 8;     // asked first: the last element of a frame may hold none of these bytes
         const bool asd    = room && memcmp(body, ASD_OUI, 3) == 0 && body[3] == ODID_APP_CODE;
         const bool parrot = room && memcmp(body, PARROT_OUI, 3) == 0;

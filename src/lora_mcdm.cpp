@@ -1,6 +1,6 @@
 // SquachWatch-CYD — MeshCore direct messages. See include/lora_mcdm.h.
 #include "lora_mcdm.h"
-#include "psram_array.h"   // fork: the tables in PSRAM
+#include "psram_array.h"   // the tables in PSRAM on boards with it
 #include "lora_crypto.h"
 #include <string.h>
 #include <stdio.h>

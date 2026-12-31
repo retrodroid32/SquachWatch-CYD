@@ -1,6 +1,6 @@
 // SquachWatch-CYD — learned Meshtastic names. See include/lora_names.h.
 #include "lora_names.h"
-#include "psram_array.h"   // fork: the tables in PSRAM
+#include "psram_array.h"   // the tables in PSRAM on boards with it
 #include <string.h>
 
 namespace Lora {

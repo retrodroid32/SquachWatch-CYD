@@ -419,10 +419,22 @@ void radioReport(bool withScan) {
     esp_wifi_set_channel(ch ? ch : 1, WIFI_SECOND_CHAN_NONE);
 #endif
 }
-static volatile uint8_t s_windowReq = 0;   // a WINDOW command waiting for the next restart
+// How long one turn of the Bluetooth scan is, in ms. The WiFi sniffer hears in what is left of it.
+//
+// A router says its name every 102.4 ms. The turn used to be 100, near enough to walk in step with
+// that: a router whose beacon fell in Bluetooth's part of the turn stayed there for three seconds
+// at a time, and the sniffer had moved on by then. At 85 each beacon lands 17 ms further along, so
+// the second or third falls in WiFi's part whatever the first did. Measured on a 2.8" CYD on
+// 2026-12-30, the same quarter of the radio's time for WiFi both ways, 14 goes of 8 seconds each:
+// 6.4 different routers heard in 8 s at 100, 14.1 at 85; 10.8 WiFi devices of any kind and 15.6;
+// Bluetooth 7.5 and 7.9. On an ESP32-S3, 9 goes each: 9.6 routers and 14.6, Bluetooth 12.4 and 12.6.
+// 75, 60, 120 and 130 ms did as well. What it must not be is a near neighbor of 102.4 or half of it.
+static const uint8_t SCAN_TURN_MS = 85;
+static uint16_t scanMs(uint8_t percent) { const uint16_t ms = (uint16_t)((SCAN_TURN_MS * percent + 50) / 100); return ms ? ms : 1; }
+static volatile uint8_t s_windowReq = 0;   // a WINDOW command waiting for the next restart, percent of the turn
 static bool             s_windowPending = false;
 void setScanWindow(uint8_t w) { if (w >= 1 && w <= 100) { s_windowReq = w; s_windowPending = true; } }
-static uint8_t s_baseWindow = 75;   // matches the setWindow(75) at init
+static uint8_t s_baseWindow = 75;   // matches the setWindow at init
 static bool    s_boosted    = false;
 void setScanWindowBase(uint8_t w) {
     if (w < 1 || w > 100 || w == s_baseWindow) return;
@@ -434,10 +446,10 @@ void setScanBoost(bool on) {
     setScanWindow(on ? 99 : s_baseWindow);
 }
 // BENCH: INTERVAL N (ms), with the window in the same message; see scanFlushOnHost.
-static volatile uint16_t s_intervalReq = 0;
+static volatile uint16_t s_intervalReq = 0, s_windowMsReq = 0;
 void setScanInterval(uint16_t ms, uint8_t w) {
     if (ms < 20 || ms > 1000 || w < 1 || w > ms) return;
-    s_intervalReq = ms; s_windowReq = w; s_windowPending = true;
+    s_intervalReq = ms; s_windowMsReq = w; s_windowPending = true;
 }
 static volatile uint8_t s_scanPin = 0;   // 0 auto, 1 active, 2 passive -- the bench's say
 void setScanPin(uint8_t pin) { s_scanPin = pin > 2 ? 0 : pin; }
@@ -1163,6 +1175,79 @@ void DetectionEngine::resetLifetime() {
     saveLifetimeByType();
 }
 
+#if !SQW_WIFI_HOSTED
+// The driver on a sniffer's budget (init() says why), with room for rxDyn received packets.
+static esp_err_t slimInit(int rxDyn) {
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    cfg.static_rx_buf_num  = 2;    // the DMA landing zone; 2 is the floor
+    cfg.dynamic_rx_buf_num = rxDyn;
+    cfg.static_tx_buf_num  = 0;
+    cfg.dynamic_tx_buf_num = 8;
+    cfg.tx_buf_type        = 1;
+    cfg.cache_tx_buf_num   = 1;    // cannot be zero with dynamic TX
+    cfg.ampdu_rx_enable    = 0;
+    cfg.ampdu_tx_enable    = 0;
+    cfg.amsdu_tx_enable    = 0;
+#if defined(SENSE_CYD_APP)
+    // HUMAN SENSING reads channel state from this same driver: with
+    // csi_enable 0, esp_wifi_set_csi(true) fails (ESP_FAIL) on every try,
+    // and each try held the loop up for seconds (bench, 2026-11-08).
+    cfg.csi_enable         = 1;
+#else
+    cfg.csi_enable         = 0;
+#endif
+    cfg.mgmt_sbuf_num      = 6;    // the floor
+    cfg.nvs_enable         = 0;
+    return esp_wifi_init(&cfg);
+}
+static void armSniffer() {
+    wifi_promiscuous_filter_t filter;
+    filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
+    esp_wifi_set_promiscuous_filter(&filter);
+    esp_wifi_set_promiscuous_rx_cb([](void* buf, wifi_promiscuous_pkt_type_t) {
+        if (g_sniffMuted) return;   // HUMAN SENSING has the channel (include/detection.h)
+        const wifi_promiscuous_pkt_t* pkt = (const wifi_promiscuous_pkt_t*)buf;
+        onWifiFrame(pkt->payload, pkt->rx_ctrl.sig_len, pkt->rx_ctrl.sig_len, pkt->rx_ctrl.rssi, pkt->rx_ctrl.channel);
+    });
+}
+#if SQW_WIFI_RX_DYN < 16
+// A download needs more than a sniffer's two. The site may have four packets on their way at once, and
+// one lost holds the next ones in the driver's hands until it is sent again: with two, the hands are
+// full, the one that is missing has nowhere to land, and nothing is heard until the board restarts.
+// Proven 2026-12-30: two stopped at 1-20 KB on two networks, sixteen took the whole file.
+static bool s_roomy = false;
+bool DetectionEngine::wifiRoomy() { return s_roomy; }
+void DetectionEngine::wifiRoom(bool more) {
+    if (more == s_roomy) return;
+    bool sniffing = false;
+    esp_wifi_get_promiscuous(&sniffing);
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_stop();
+    esp_wifi_deinit();
+    delay(10);   // as init(): the teardown finishes on its own task
+    const esp_err_t rc = slimInit(more ? 16 : SQW_WIFI_RX_DYN);
+    if (rc == ESP_OK) {
+        esp_netif_t* sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        if (sta) esp_netif_attach_wifi_station(sta);
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_wifi_start();
+        s_roomy = more;
+    }
+    armSniffer();
+    if (sniffing) { esp_wifi_set_promiscuous(true); setSniffChannel(_wifiChannel ? _wifiChannel : 1); }
+    Serial.printf("[wifi] room for %d packets (%d), heap %lu, largest %lu\n", more ? 16 : SQW_WIFI_RX_DYN, (int)rc,
+                  (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+}
+#else
+bool DetectionEngine::wifiRoomy() { return false; }   // these have the sixteen always
+void DetectionEngine::wifiRoom(bool) {}
+#endif
+#else
+bool DetectionEngine::wifiRoomy() { return false; }
+void DetectionEngine::wifiRoom(bool) {}
+#endif
+
 bool DetectionEngine::init() {
     if (g_engine) return true;
     g_engine = this;
@@ -1262,27 +1347,7 @@ bool DetectionEngine::init() {
         // that has settled tears down synchronously. The classic ESP32 never
         // showed it. Ten milliseconds is the margin.
         delay(10);
-        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-        cfg.static_rx_buf_num  = 2;    // the DMA landing zone; 2 is the floor
-        cfg.dynamic_rx_buf_num = SQW_WIFI_RX_DYN;
-        cfg.static_tx_buf_num  = 0;
-        cfg.dynamic_tx_buf_num = 8;
-        cfg.tx_buf_type        = 1;
-        cfg.cache_tx_buf_num   = 1;    // cannot be zero with dynamic TX
-        cfg.ampdu_rx_enable    = 0;
-        cfg.ampdu_tx_enable    = 0;
-        cfg.amsdu_tx_enable    = 0;
-#if defined(SENSE_CYD_APP)
-        // HUMAN SENSING reads channel state from this same driver: with
-        // csi_enable 0, esp_wifi_set_csi(true) fails (ESP_FAIL) on every try,
-        // and each try held the loop up for seconds (bench, 2026-11-08).
-        cfg.csi_enable         = 1;
-#else
-        cfg.csi_enable         = 0;
-#endif
-        cfg.mgmt_sbuf_num      = 6;    // the floor
-        cfg.nvs_enable         = 0;
-        const esp_err_t rc = esp_wifi_init(&cfg);
+        const esp_err_t rc = slimInit(SQW_WIFI_RX_DYN);
         if (rc == ESP_OK) {
             esp_netif_t* sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
             if (sta) esp_netif_attach_wifi_station(sta);
@@ -1316,14 +1381,7 @@ bool DetectionEngine::init() {
                       (int)be, (unsigned)s5Count, s5On ? "on" : "off (BAND 2)");
     }
 #endif
-    wifi_promiscuous_filter_t filter;
-    filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
-    esp_wifi_set_promiscuous_filter(&filter);
-    esp_wifi_set_promiscuous_rx_cb([](void* buf, wifi_promiscuous_pkt_type_t) {
-        if (g_sniffMuted) return;   // HUMAN SENSING has the channel (include/detection.h)
-        const wifi_promiscuous_pkt_t* pkt = (const wifi_promiscuous_pkt_t*)buf;
-        onWifiFrame(pkt->payload, pkt->rx_ctrl.sig_len, pkt->rx_ctrl.sig_len, pkt->rx_ctrl.rssi, pkt->rx_ctrl.channel);
-    });
+    armSniffer();
 
 #endif  // SQW_WIFI_HOSTED
 
@@ -1374,7 +1432,7 @@ bool DetectionEngine::init() {
     // comes once the rate of adverts says the room can afford it -- see
     // scanModeTick() below.
     scan->setActiveScan(false);
-    scan->setInterval(100);
+    scan->setInterval(SCAN_TURN_MS);
     // The Bluetooth scan and the WiFi sniffer share one radio, and the scan
     // window is the share. Measured on the bench 2026-09-15, four minutes each
     // at the same spot: window 99 gave 44 WiFi frames and 2641 adverts, 75 gave
@@ -1382,7 +1440,8 @@ bool DetectionEngine::init() {
     // the sniffer was deaf -- one frame a second in a house with a router
     // beaconing ten times a second -- and 75 buys it twenty times that for a
     // dip in adverts inside run-to-run noise. 50 costs half the adverts.
-    scan->setWindow(75);
+    // (Percent. The turn itself was 100 ms then; see SCAN_TURN_MS.)
+    scan->setWindow(scanMs(75));
     scan->setDuplicateFilter(false);
     // How long an active scan waits for a device's reply before reporting
     // it as it is and letting its record go. The library's default is the
@@ -1835,7 +1894,8 @@ static void scanFlushOnHost(struct ble_npl_event*) {
     const uint32_t nowMs = millis();
     (void)nowMs;
     if (s_intervalReq) { scan->setInterval(s_intervalReq); s_intervalReq = 0; }
-    if (s_windowReq) { scan->setWindow(s_windowReq); s_windowReq = 0; }
+    if (s_windowReq) { scan->setWindow(scanMs(s_windowReq)); s_windowReq = 0; }
+    if (s_windowMsReq) { scan->setWindow(s_windowMsReq); s_windowMsReq = 0; }
     const bool passive = s_wantPassive;
     if (passive != s_passiveNow) { scan->setActiveScan(!passive); s_passiveNow = passive; }
 #if SQW_BT5

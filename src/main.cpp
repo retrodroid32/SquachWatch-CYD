@@ -6,7 +6,7 @@
 #include <Arduino.h>
 #include "cable_guess.h"
 #include "cell_guess.h"
-#if defined(TDECK_PLUS)
+#if defined(TDECK_PLUS) && !defined(SQUACHSIM)
 #include "soc/usb_serial_jtag_struct.h"
 #endif
 #include "serial_drain.h"
@@ -206,6 +206,10 @@ static bool s_senseNoBleBoot = false;   // this boot skipped Bluetooth for it
 #include "ui_diagnostics.h"   // CrashReport, used by the breadcrumb below
 #include "blackbox.h"
 #include "gnss.h"
+#include "gps_find.h"    // gpsHere(): is there a GPS on this board
+#if defined(CYD_GPS_AUTO)
+#include "gps_port.h"
+#endif
 #if defined(CYD_GPS)
 #include "ws_c5_gps.h"   // the 3.5"'s LC76G on I2C (CYD_GPS_I2C); empty elsewhere
 #include "sd_row.h"
@@ -341,8 +345,15 @@ static bool s_specBoot = false;
 // g_specLive is set for the whole SPECTRUM boot and cleared by its own
 // restart, so finding it set after any other reset means it crashed.
 static const uint32_t SPECLIVE_MAGIC = 0x5BEC71CEu;
-RTC_NOINIT_ATTR static uint32_t g_specLive;
-RTC_NOINIT_ATTR static char g_specWhy[44];
+// Fork notes. The classic ESP32's 8 KB of RTC memory is full (cold_ram.h), so
+// there they sit in ordinary RAM that a restart also leaves alone.
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#define SPEC_NOTE_ATTR __NOINIT_ATTR
+#else
+#define SPEC_NOTE_ATTR RTC_NOINIT_ATTR
+#endif
+SPEC_NOTE_ATTR static uint32_t g_specLive;
+SPEC_NOTE_ATTR static char g_specWhy[44];
 static char s_specWhy[44] = "";
 static void specWhy(const char* why) {
     strncpy(g_specWhy, why ? why : "", sizeof g_specWhy - 1);
@@ -554,6 +565,7 @@ static void drawCrashCard(TFT_eSPI& t) {
 #include "ui_wifinets.h"
 #include "log_share.h"
 #include "ui_logshare.h"
+#include "daily_recap.h"
 // SHARE LOGS holds the WiFi radio the way an update does: nothing else may
 // rest it, scan with it or call it deaf while it is serving.
 static inline bool logShareActive() {
@@ -1511,6 +1523,12 @@ static void extPush() {
 #else
 #define SQW_KEYCURSOR 0
 #endif
+#if defined(ESP32) && !defined(TWATCH_S3)
+static bool chargeModeOn();                 // below, with CHARGE MODE
+#else
+__attribute__((unused)) static bool chargeModeOn() { return false; }   // no CHARGE MODE (the watch, the emulator)
+#endif
+
 #if SQW_KEYCURSOR
 // ---- the StickS3's two buttons, standing in for a finger -------------------
 // No touch panel, so the buttons drive the same tap handling every screen
@@ -2270,6 +2288,7 @@ static int stickSweepId(int x, int y) {
             return r == BeaconWarnHit::NONE ? -1 : (int)r;
         }
         case AppState::SAY_HI: { const SayHiHit r = uiSayHiHit(x, y, w, h); return r == SayHiHit::NONE ? -1 : (int)r; }
+        case AppState::RECAP: { DetectionType k = DetectionType::UNKNOWN; const RecapHit r = uiRecapHit(*canvas, x, y, k); return r == RecapHit::NONE ? -1 : r == RecapHit::KIND ? 16 + (int)k : (int)r; }
         case AppState::OUTFIT: return uiOutfitHit(*canvas, x, y);
         case AppState::CRYPTID_GUIDE: { const CryptidHit r = uiCryptidGuideHit(*canvas, x, y); return r == CryptidHit::NONE ? -1 : (int)r; }
         default: return -1;
@@ -2404,8 +2423,9 @@ static uint8_t stickStopsBuild(StickPt* out, uint8_t cap) {
         auto addR = [&](int x, int y, int rw, int rh) {
             if (n < cap) { s_stickRect[n] = { (int16_t)x, (int16_t)y, (int16_t)rw, (int16_t)rh }; add(x + rw / 2, y + rh / 2); }
         };
-        const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
-        for (int b = 0; b < 3; b++) addR(bar.x[b], bar.y, bar.w[b], bar.h);   // SCAN, LOG, DESK
+        int barN;
+        const Theme::StripGeom bar = Theme::computeHomeBar(w, h, barN);
+        for (int b = 0; b < barN; b++) addR(bar.x[b], bar.y, bar.w[b], bar.h);   // SCAN, LOG, LORA where there is one, MODE
         if (n < cap) s_stickRect[n] = { 0, 0, 0, 0 };   // the menu: a frame round it, not lit
         add(13, 11);
         int16_t rx[STICK_STOPS_MAX], ry[STICK_STOPS_MAX], rw[STICK_STOPS_MAX], rh[STICK_STOPS_MAX];
@@ -2418,9 +2438,9 @@ static uint8_t stickStopsBuild(StickPt* out, uint8_t cap) {
         // The bar first, left to right, then the menu, the tiles, and any
         // card that is up. Squachy and his pet are not stops on these boards:
         // a cursor parked on him is clutter, and he gets poked by a shake.
-        add(w / 6 + 2, h - 16);         // SCAN
-        add(w / 2, h - 16);             // LOG
-        add(w * 5 / 6 - 4, h - 16);     // DESK
+        int barN;                       // SCAN, LOG, LORA where there is one, MODE
+        const Theme::StripGeom hb = Theme::computeHomeBar(w, h, barN);
+        for (int b = 0; b < barN; b++) add(hb.x[b] + hb.w[b] / 2, h - 16);
         add(13, 11);                    // the menu
 #if defined(CORES3)
         if (!Settings::rotationLocked()) add(w - 13, 11);
@@ -2704,11 +2724,6 @@ static int stickDirStop(const StickPt* pts, uint8_t n, uint8_t from, uint8_t dir
 
 static bool stickBackPoint(StickPt& at);   // below, after the scan picker's flag
 static bool screenIsDimmed();               // below, with the backlight
-#if defined(ESP32) && !defined(TWATCH_S3)
-static bool chargeModeOn();                 // below, with CHARGE MODE
-#else
-static bool chargeModeOn() { return false; }   // no CHARGE MODE (the watch, the emulator)
-#endif
 
 // ---- lists that scroll under the cursor -------------------------------------
 // The rows on screen are the stops. A step off the last row scrolls the list
@@ -3255,7 +3270,12 @@ static int stickRegionId(int x, int y) {
     const int w = tft.width(), h = tft.height();
     // HUNT is not one: its BACK and STOP are a centred pair of their own.
     const bool barScreen = state == AppState::CLEAR || state == AppState::DIAGNOSTICS;
-    if (barScreen) {
+    if (state == AppState::CLEAR) {
+        int barN;
+        const Theme::StripGeom bar = Theme::computeHomeBar(w, h, barN);
+        for (int b = 0; b < barN; b++)
+            if (x >= bar.x[b] && x < bar.x[b] + bar.w[b] && y >= bar.y && y < bar.y + bar.h) return 9100 + b;
+    } else if (barScreen) {
         const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
         for (int b = 0; b < 3; b++)
             if (x >= bar.x[b] && x < bar.x[b] + bar.w[b] && y >= bar.y && y < bar.y + bar.h) return 9100 + b;
@@ -3945,7 +3965,7 @@ static void tdeckKey(char c, uint32_t now) {
 #endif
 #if SQUACH_LORA
     else if (state == AppState::LORA_CHAT) uiLoraChatKey(c, now);
-    else if (state == AppState::LORA_HOME) uiLoraHomeKey(c, now);
+    else if (state == AppState::LORA_HOME) uiLoraChatKey(c, now);   // the same typing as in the chats
     else if (state == AppState::LORA_SETTINGS) uiLoraSettingsKey(c, now);
     // Enter on the home screen opens the LORA page, when the radio is on: the
     // keyboard is the reason to own a T-Deck (asked for 2026-10-15).
@@ -3990,15 +4010,21 @@ static bool screenIsDimmed() { return s_screenDimmed; }
 // screen off or on, a long one starts CHARGE MODE. The S3 boards and the
 // CrowPanel are left out until somebody has pressed theirs -- except the two
 // Freenoves, whose one button is GPIO0 like a CYD's (held, it is POWER OFF:
-// SQW_BOOT_POWEROFF). Not the ES3N28P, which steers its cursor with it.
+// SQW_BOOT_POWEROFF). The 3.5" is FREENOVE_S3_35 and NOT also FREENOVE_S3:
+// both are named here, and for a week of December 2026 they were not. Not the
+// ES3N28P, which steers its cursor with it.
 // Not the Waveshare C5: its BOOT is GPIO28, and GPIO0 is the I2C bus's SDA --
 // every byte of touch traffic would read as a press.
 // SQUACHSIM_BOOT is the browser emulator's drawn BOOT button (simBootPress
 // below); no board defines it.
-#if (defined(ESP32) && (!defined(SQW_S3) || (defined(FREENOVE_S3) && !defined(ES3N28P)) || defined(WIO_TRACKER_L2_PRO)) && !defined(CROWPANEL7) && !defined(TAB5) && !defined(WAVESHARE_C5) && !defined(ZLX_ESP32_2)) || defined(SQUACHSIM_BOOT) || defined(WS_S3_AMOLED175) || defined(M5TOUGH)
+#if (defined(ESP32) && (!defined(SQW_S3) || (defined(FREENOVE_S3) && !defined(ES3N28P)) || defined(FREENOVE_S3_35) || defined(WIO_TRACKER_L2_PRO)) && !defined(CROWPANEL7) && !defined(TAB5) && !defined(WAVESHARE_C5) && !defined(ZLX_ESP32_2)) || defined(SQUACHSIM_BOOT) || defined(WS_S3_AMOLED175) || defined(M5TOUGH)
 #define SQW_BOOT_BTN 1
 #else
 #define SQW_BOOT_BTN 0
+#endif
+// A board that powers off by holding BOOT has to be looking at BOOT.
+#if SQW_BOOT_POWEROFF && !SQW_BOOT_BTN && !defined(TDECK_PLUS)
+#error "this board can power off with BOOT, but SQW_BOOT_BTN leaves it out"
 #endif
 #if SQW_BOOT_BTN
 #if defined(WS_C5_35)
@@ -5058,7 +5084,7 @@ static bool stickBackPoint(StickPt& at) {
         case AppState::OUTFIT_UNLOCK:
             return put(w / 2, h / 2);                                  // the card closes on a tap anywhere
         case AppState::WATCH_TARGETS: case AppState::HUNT_TARGETS:   // fork pages: BACK is the bar's first
-        case AppState::FORK_EXTRAS:   case AppState::RECAP:
+        case AppState::FORK_EXTRAS:
         case AppState::SQUAD_MAP:     case AppState::SNAKE: {
             const auto bar = Theme::computeButtonBar(w, h);            // its [ BACK ], bottom left
             return put(bar.x[0] + bar.w[0] / 2, bar.y + bar.h / 2);
@@ -5081,6 +5107,7 @@ static bool stickBackPoint(StickPt& at) {
 #endif
         case AppState::OUTFIT:      return sweep([&](int x, int y) { return uiOutfitHit(*canvas, x, y) == OUTFIT_BACK; });
         case AppState::DIARY:       return put(w / 2, h / 2);   // anywhere
+        case AppState::RECAP:       return sweep([&](int x, int y) { DetectionType k; return uiRecapHit(*canvas, x, y, k) == RecapHit::BACK; });
         // Screens whose BACK is only found by a test that answers without
         // acting. The choice on a question screen is the safe one.
 #if SQW_LOG_SHARE
@@ -5537,7 +5564,7 @@ static void enterAlert(const Detection& d) {
     // NEARBY shows no place, because the board may have moved since.
     {
         const uint32_t nowMs = millis();
-        if (Gnss::fresh(nowMs) && !d.restored && nowMs - d.lastSeen <= Gnss::FRESH_MS)
+        if (gpsHere() && Gnss::fresh(nowMs) && !d.restored && nowMs - d.lastSeen <= Gnss::FRESH_MS)
             uiAlertSetPlace(true, Gnss::fix().lat7, Gnss::fix().lon7, Gnss::faked());
     }
 #endif
@@ -5688,8 +5715,8 @@ static bool readingScreen() {
         case AppState::SQUAD:       case AppState::STATUS_LIGHT:     case AppState::WIFI_NETS:
         case AppState::BINGO:       case AppState::DEX:              case AppState::CRYPTID_GUIDE:
         case AppState::WATCH_TARGETS: case AppState::HUNT_TARGETS: case AppState::FORK_EXTRAS:   // fork
-        case AppState::RECAP:       case AppState::SQUAD_MAP:
-        case AppState::SAY_HI:
+        case AppState::SQUAD_MAP:
+        case AppState::SAY_HI:      case AppState::RECAP:
             return true;
         default:
             return false;
@@ -5698,6 +5725,27 @@ static bool readingScreen() {
 // Leaving the card by any route that acknowledges it: Squachy hears about
 // it, and the next waiting catch takes the screen, or the main screen does.
 static void enterLog(bool back = false);   // further down; a card opened from LOG goes back to it
+// DAILY RECAP (daily_recap.h): its page, at the hour picked, on the home
+// screen, the desk or in the NEWSROOM only -- never over a menu, another card,
+// a film or a game, nor under a finger.
+static bool s_recapDiary = false, s_logFromRecap = false;   // where its BACK goes, and the LOG's
+static void enterRecap(uint32_t now, bool fromDiary) {
+    state = AppState::RECAP;
+    transitionStart = now;
+    s_recapDiary = fromDiary;
+    uiRecapInit(*canvas, engine, now);
+}
+static void recapLoop(uint32_t now) {
+    static uint32_t lastLook = 0;
+    if (now - lastLook < 4000) return;
+    lastLook = now;
+    if (state != AppState::CLEAR && state != AppState::DESK && state != AppState::SIGNAL) return;
+    if (Security::locked() || Squachy::isHeld() || now - lastTouch < 5000) return;
+#if !defined(SQW_STEPPING_STONE)
+    if (state == AppState::SIGNAL && uiSignalFilmOn()) return;
+#endif
+    if (DailyRecap::due()) enterRecap(now, false);
+}
 static void backToRawScan();   // ...and one opened from SCAN's list, to that
 // The category list a card was opened from (UNKNOWN: the full LOG, or not
 // from LOG at all), so closing the card lands back on that same list.
@@ -5751,11 +5799,13 @@ static void leaveAlert() {
     }
     if (cardReturn()) return;
     enterClear();
+#if !defined(SQW_STEPPING_STONE)
     if (story && state == AppState::SIGNAL)   // back in NEWSROOM: now it is the top story
         for (uint8_t i = 0; i < engine.logCount(); i++) {
             const Detection* d = engine.logAt(i);
             if (d && d->type == lastAlertType && !memcmp(d->mac, s_alertMac, 6)) { uiSignalBreaking(*d, millis()); break; }
         }
+#endif
     alertHeldToast();
 }
 
@@ -5928,11 +5978,6 @@ static bool noticeTap(int x, int y, uint32_t now) {
 static bool forkQuietScreen() {
     return state == AppState::CLEAR || state == AppState::DESK || state == AppState::SIGNAL;
 }
-static void enterRecap(uint32_t now) {
-    state = AppState::RECAP;
-    transitionStart = now;
-    uiRecapInit(*canvas, engine, now);
-}
 static void forkExtrasLoop(uint32_t now) {
     ForkExtras::tick(now);
     ForkSquad::tick(now);
@@ -5952,7 +5997,6 @@ static void forkExtrasLoop(uint32_t now) {
         Theme::showToast("IT'S FOLLOWING YOU", "With you at every stop", Theme::RED, 4000);
         return;
     }
-    if (ForkExtras::recapDue()) { enterRecap(now); return; }
     const int c = ForkExtras::closerDue(now);
     if (c >= 0) {
         Sound::play(Sound::Id::WATCH_HIT);
@@ -5968,6 +6012,7 @@ static void enterLog(bool back) {
     s_logClearArmedAt = 0;          // a SURE? left armed elsewhere must not clear on one tap
     uiLogArmClear(false);
     s_infoPending    = false;
+    if (!back) s_logFromRecap = false;
     uiLogInit(*canvas, back);
 }
 
@@ -6545,6 +6590,7 @@ bool consoleRestoreFrame() { restoreFrameBuffer(); return frameBufferOk; }
 static bool beginWifiUpdate() {
     lendFrameToDownload();
     engine.startUpdateRadio();
+    engine.wifiRoom(true);
     if (OtaWifi::begin()) return true;
     engine.stopUpdateRadio();
     restoreFrameBuffer();
@@ -7300,12 +7346,30 @@ static void enterLoraHome() {
 #endif
 }
 #if SQW_LORA_PAGES
+static AppState s_loraSetFrom = AppState::LORA_HOME;   // where BACK goes
 static void enterLoraSettings(bool fresh) {
     loraTurnIn();
+    if (fresh) s_loraSetFrom = AppState::LORA_HOME;
     s_backToLora = AppState::CLEAR;
     state = AppState::LORA_SETTINGS;
     transitionStart = millis();
     uiLoraSettingsInit(*canvas, fresh);
+}
+
+// LORA SETTINGS straight at the page a button needs, and back to the button.
+static void openLoraSettingsAt(LoraSetDoor d) {
+    const AppState from = state;
+    enterLoraSettings(true);
+    s_loraSetFrom = from;
+    uiLoraSettingsOpenAt(d, millis());
+}
+// The channel button: the next one, or where to get another.
+static void loraChannelPressed(uint32_t now) {
+    if (!uiLoraChatStepChannel(now)) openLoraSettingsAt(uiLoraChatTab() == 1 ? LoraSetDoor::OPEN_MESHCORE : LoraSetDoor::CHANNELS);
+}
+static void leaveLoraSettings() {
+    if (s_loraSetFrom == AppState::LORA_CHAT) enterLoraChat();
+    else enterLoraHome();
 }
 
 #if SQW_LORA_TOUCH
@@ -7313,21 +7377,30 @@ static AppState s_loraTextFrom;
 static void openLoraText() {
     s_loraTextFrom = state;
     if (state == AppState::LORA_SETTINGS) uiLoraSettingsEditText(*canvas);
-    else if (state == AppState::LORA_CHAT) uiLoraChatEditText(*canvas);
-    else uiLoraHomeEditText(*canvas);
+    else uiLoraChatEditText(*canvas);
     state = AppState::LORA_TEXT;
 }
 
 static void finishLoraText(bool save, uint32_t now) {
     state = s_loraTextFrom;
     if (state == AppState::LORA_SETTINGS) uiLoraSettingsFinishText(save, now);
-    else if (state == AppState::LORA_CHAT) uiLoraChatFinishText(save, now);
-    else uiLoraHomeFinishText(save, now);
+    else uiLoraChatFinishText(save, now);
     uiWifiPassClear();
     if (state == AppState::LORA_SETTINGS && uiLoraSettingsEditing()) openLoraText();
     else if (state == AppState::LORA_CHAT) uiLoraChatInit(*canvas);
 }
 #endif
+// SEND, on the LORA page and in the chats: ENTER where there are keys, the
+// keyboard where there are none. With sending off, the page that turns it on.
+static void loraSendPressed(uint32_t now) {
+    if (!Settings::loraTxDbm()) { openLoraSettingsAt(LoraSetDoor::SENDING); return; }
+#if defined(WIO_TRACKER_L2_PRO)
+    (void)now;
+    openLoraText();
+#else
+    uiLoraChatKey('\n', now);
+#endif
+}
 
 // SQUACHWATCH DETECTIONS on LORA SETTINGS: OFF ON LORA PAGE rests WiFi and
 // Bluetooth scanning while a LoRa page is up and wakes them on the way out;
@@ -7490,7 +7563,7 @@ void boardBatteryLine(char* out, size_t n) {
 // The SYSTEM page's BATTERY row, from the AXP173 (meowkit_board.cpp).
 void boardBatteryLine(char* out, size_t n) { MeowKit::batteryLine(out, n); }
 #endif
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(E32R28T) || defined(ZLX_ESP32_2) || defined(WAVESHARE_C5) || (defined(CARDPUTER_ADV) && !defined(SQUACHSIM))   // SQUACHSIM: the Zero borrows the ADV's flag, not its cell
+#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(E32R28T) || defined(CYD40) || defined(ZLX_ESP32_2) || defined(WAVESHARE_C5) || (defined(CARDPUTER_ADV) && !defined(SQUACHSIM))   // SQUACHSIM: the Zero borrows the ADV's flag, not its cell
 // The Freenove S3's battery: a 1-cell LiPo on its JST, a TP4054 charging it
 // from USB, and a 200K/200K divider from the cell to GPIO9 (ADC1, so WiFi does
 // not take it away) -- GPIO8 on the 3.5", per Freenove's battery sketch. The
@@ -7505,7 +7578,7 @@ void boardBatteryLine(char* out, size_t n) { MeowKit::batteryLine(out, n); }
 #define BOARD_BAT_ADC 4
 #elif defined(CARDPUTER_ADV)
 #define BOARD_BAT_ADC 10
-#elif defined(E32R28T)
+#elif defined(E32R28T) || defined(CYD40)   // the 4.0in's divider is on GPIO34 too (LCDWiki E32R40T spec)
 #define BOARD_BAT_ADC 34
 #elif defined(ZLX_ESP32_2)
 #define BOARD_BAT_ADC 1
@@ -7535,9 +7608,11 @@ static uint16_t boardBatteryMv() {
 #endif
 }
 static uint8_t boardBatteryPct(uint16_t mv) { return BattLog::cellPct(mv); }
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35)
+#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(CYD40)
 // An empty socket reads 4.16 V here (cell_guess.h). The look at it takes an
-// eighth of a second, so it has a task of its own, gone when it is done.
+// eighth of a second, so it has a task of its own, gone when it is done. The
+// 4.0" CYD has the same charger, and no room to waste: without 2.5 KB for the
+// task the pin is believed.
 #define CELL_LOOK 1
 static CellGuess         s_cell;
 static uint16_t          s_cellV[CellGuess::N];
@@ -7563,7 +7638,7 @@ static bool boardHasCell(uint32_t now, uint16_t mv) {
     }
     if (!s_cellLook && s_cell.sample(now, mv)) {
         s_cellLook = 1;
-        if (xTaskCreatePinnedToCore(cellLookTask, "cell", 2560, nullptr, 2, nullptr, 0) != pdPASS) s_cellLook = 0;
+        if (xTaskCreatePinnedToCore(cellLookTask, "cell", 2560, nullptr, 2, nullptr, 0) != pdPASS) { s_cellLook = 0; s_cell.heard(now, 0); }
     }
     return s_cell.is == CellGuess::CELL;
 }
@@ -7602,7 +7677,6 @@ static LampSample s_lampLog[LAMP_LOG_N];
 static uint8_t    s_lampLogAt = 0, s_lampLogN = 0;
 // What we are asking of the cell. When one of these changes the voltage moves
 // with it, and nobody has touched the cable.
-static bool chargeModeOn();
 static uint16_t boardLoadKey() {
     uint16_t k = (uint16_t)(Settings::brightness() | (s_screenDimmed ? 0x100 : 0) | (engine.radiosResting() ? 0x400 : 0) | (chargeModeOn() ? 0x800 : 0));
 #if SQW_POCKET
@@ -7626,7 +7700,7 @@ static bool boardBatteryState(uint8_t& pct, bool& charging) {
             { const int gp = Ws35::batteryPercent(); if (gp >= 0 && gp <= 100) p = (uint8_t)gp; }   // the chip's own gauge
 #endif
             const bool wasChg = chg;
-#if defined(TDECK_PLUS)
+#if defined(TDECK_PLUS) && !defined(SQUACHSIM)
             // A computer on the other end sends the USB a frame every millisecond.
             static uint32_t frame = 0;
             const uint32_t f = USB_SERIAL_JTAG.fram_num.sof_frame_index;
@@ -8906,9 +8980,59 @@ static void tab5RadioUpdatePrompt(const char* wants = nullptr) {   // the screen
 }
 #endif
 
+#if SQW_PUSH_BEAM
+// Which line the panel is refreshing, along its long side, then a few that are
+// not seen. (Measured on the 3.5", 2026-12-29: 484 lines, 17.15 ms, and 36 us to
+// ask at 16 MHz. At 6 MHz the answer comes back wrong. The day after, 324 lines:
+// the 2.8" Freenove S3 11.82 ms, the Marauder V8 8.76.)
+static int panelLine() {
+    SPIClass& bus = tft.getSPIinstance();
+    bus.beginTransaction(SPISettings(16000000, MSBFIRST, SPI_MODE0));
+    digitalWrite(TFT_CS, LOW);
+    digitalWrite(TFT_DC, LOW);  bus.transfer(0x45);
+    digitalWrite(TFT_DC, HIGH);
+    uint32_t v = 0; for (int i = 0; i < 3; i++) v = v << 8 | bus.transfer(0);
+    digitalWrite(TFT_CS, HIGH);
+    bus.endTransaction();
+    return (int)(v >> 7 & 511);
+}
+#endif
 #if SQW_SPECTRUM
 // SPECTRUM's picture, a strip of rows at a time, straight to the glass.
-#if defined(FREENOVE_S3_35)
+#if defined(FREENOVE_S3_35) || defined(WIO_TRACKER_L2_PRO) || defined(WS_S3_AMOLED175)
+#define SPEC_QSPI 1        // four-lane panels, sent to by their own drivers
+#else
+#define SPEC_QSPI 0
+#endif
+#if defined(WS_S3_AMOLED175)
+// The round one: a 240 x 240 picture shown at 4/3, in whole steps of ROW_ALIGN
+// dots each way (ws_s3_amoled175_board.h). A strip starts and ends anywhere, so
+// the picture is kept, and what a strip touches goes out from that.
+static uint16_t* s_specDma = nullptr;
+static uint16_t* s_specAll = nullptr;
+static void spectrumStrip(int x, int y, int w, int n, uint16_t* px) {
+    using namespace WsAmoled;
+    if (!s_specAll) s_specAll = (uint16_t*)heap_caps_calloc(LOGICAL * LOGICAL, 2, MALLOC_CAP_SPIRAM);
+    if (!s_specDma || !s_specAll || x < 0 || y < 0 || x + w > LOGICAL || y + n > LOGICAL) return;
+    for (int j = 0; j < n; j++) memcpy(s_specAll + (y + j) * LOGICAL + x, px + j * w, w * 2);
+    auto up = [](int v) { v = (v + ROW_ALIGN - 1) / ROW_ALIGN * ROW_ALIGN; return v < LOGICAL ? v : LOGICAL; };
+    const int x0 = logicalToPhys(x / ROW_ALIGN * ROW_ALIGN), x1 = logicalToPhys(up(x + w)) - 1;
+    const int y0 = logicalToPhys(y / ROW_ALIGN * ROW_ALIGN), y1 = logicalToPhys(up(y + n)) - 1;
+    const int across = x1 - x0 + 1;
+    Co5300::wait();
+    Co5300::setWindow(x0, y0, x1, y1);
+    for (int top = y0; top <= y1; top += 16) {
+        const int rows = y1 - top + 1 < 16 ? y1 - top + 1 : 16;
+        uint16_t* d = s_specDma;
+        for (int r = top; r < top + rows; r++) {
+            const uint16_t* s = s_specAll + (r - ORIGIN) * DEN / NUM * LOGICAL;
+            for (int c = x0; c <= x1; c++) *d++ = s[(c - ORIGIN) * DEN / NUM];
+        }
+        Co5300::queuePixels(s_specDma, (size_t)rows * across, top == y0);
+        Co5300::wait();
+    }
+}
+#elif SPEC_QSPI
 static uint16_t* s_specDma = nullptr;
 static size_t    s_specDmaPx = 0;   // fork: how many pixels it holds; a strip goes over in pieces that fit
 static void spectrumStrip1(int x, int y, int w, int n, uint16_t* px);
@@ -8927,7 +9051,7 @@ static void spectrumStrip1(int x, int y, int w, int n, uint16_t* px) {
     const uint8_t rot = tft.getRotation() & 3;
     int32_t x0, y0, pw, ph;
     QspiTFT::toPanel(rot, x, y, w, n, x0, y0, pw, ph);
-    St77922::wait();
+    QspiPanel::wait();
     uint16_t* d = s_specDma;
     if (rot == 0)      memcpy(d, px, all * 2);
     else if (rot == 2) for (size_t i = 0; i < all; i++) d[i] = px[all - 1 - i];
@@ -8936,8 +9060,8 @@ static void spectrumStrip1(int x, int y, int w, int n, uint16_t* px) {
         const int step = rot == 1 ? -w : w;
         for (int c = 0; c < n; c++, s += step) *d++ = *s;
     }
-    St77922::setWindow(x0, y0, x0 + pw - 1, y0 + ph - 1);
-    St77922::queuePixels(s_specDma, all, true);
+    QspiPanel::setWindow(x0, y0, x0 + pw - 1, y0 + ph - 1);
+    QspiPanel::queuePixels(s_specDma, all, true);
 }
 #elif defined(TAB5)
 static void spectrumStrip(int, int y, int w, int n, uint16_t* px) { Tab5Blit::strip565(y, w, n, px); }
@@ -8948,6 +9072,106 @@ static void spectrumStrip(int, int y, int w, int n, uint16_t* px) { Tab5Blit::st
 static uint16_t* s_specDma = nullptr;
 static const size_t SPEC_DMA_PX = 480 * 22;
 #endif
+#if defined(CYD35)
+// The panel's port fetches a strip by itself while the next one is painted:
+// waiting for it was 23 ms of a 60 ms frame. By the chip's own registers, as the
+// library's way (initDMA()) wants 3 KB, and there are not 3 KB to be had.
+#include <rom/lldesc.h>
+#include <soc/dport_reg.h>
+#include <soc/spi_reg.h>
+static bool s_specGoing = false;
+constexpr int SPEC_REFRESH = 17150;           // one refresh of the panel, us
+// How the part of a page that is being sent keeps clear of the refresh, and how
+// each part did: `early` and `late` say where the refresh has to be at its start.
+static struct { int16_t early[8], late[8]; int8_t part; int at, earlyNow, lateNow; uint32_t began, parts, torn; } s_beam = { {}, {}, -1, 0, 0, 0, 0, 0, 0 };
+static void spectrumWait() { while (READ_PERI_REG(SPI_CMD_REG(SPI_PORT)) & SPI_USR) {} }
+static void spectrumFlush() {                 // before anything else uses the bus: the touch chip is on it too
+    if (!s_specGoing) return;
+    spectrumWait();
+    WRITE_PERI_REG(SPI_DMA_OUT_LINK_REG(SPI_PORT), 0);
+    tft.endWrite();
+    s_specGoing = false;
+}
+static void spectrumStrip(int x, int y, int w, int n, uint16_t* px) {
+    static lldesc_t list[6];
+    const uint32_t PARTS = SPI_OUT_RST | SPI_IN_RST | SPI_AHBM_RST | SPI_AHBM_FIFO_RST;
+    if (!s_specGoing) {
+        DPORT_SET_PERI_REG_MASK(DPORT_PERIP_CLK_EN_REG, DPORT_SPI_DMA_CLK_EN);
+        DPORT_CLEAR_PERI_REG_MASK(DPORT_PERIP_RST_EN_REG, DPORT_SPI_DMA_RST);
+        DPORT_SET_PERI_REG_BITS(DPORT_SPI_DMA_CHAN_SEL_REG, 3, 2, (SPI_PORT - 1) * 2);
+        tft.startWrite();
+        s_specGoing = true;
+    }
+    spectrumWait();
+    WRITE_PERI_REG(SPI_DMA_OUT_LINK_REG(SPI_PORT), 0);
+    if (s_beam.part >= 0) {
+        const bool lie = tft.width() > tft.height(); int a = lie ? x : y, e = a + (lie ? w : n);
+        if (tft.getRotation() >= 2) { const int was = a; a = 480 - e; e = 480 - was; }
+        const int now = (int)(micros() - s_beam.began), gone = now + w * n * 16 / (SPI_FREQUENCY / 1000000) + 40;
+        const int late = gone - a * SPEC_REFRESH / 484, early = e * SPEC_REFRESH / 484 - now;
+        if (late > s_beam.lateNow) s_beam.lateNow = late;
+        if (early > s_beam.earlyNow) s_beam.earlyNow = early;
+    }
+    tft.setAddrWindow(x, y, w, n);
+    int left = w * n * 2, k = 0; uint8_t* p = (uint8_t*)px;
+    for (; left > 0 && k < 6; k++) {
+        lldesc_t& d = list[k]; const int m = left > 4092 ? 4092 : left;
+        d.size = d.length = m; d.offset = 0; d.sosf = 0; d.eof = left <= m; d.owner = 1; d.buf = p; d.qe.stqe_next = left <= m ? nullptr : &list[k + 1];
+        p += m; left -= m;
+    }
+    spectrumWait();
+    SET_PERI_REG_MASK(SPI_DMA_CONF_REG(SPI_PORT), PARTS);
+    CLEAR_PERI_REG_MASK(SPI_DMA_CONF_REG(SPI_PORT), PARTS);
+    SET_PERI_REG_MASK(SPI_DMA_CONF_REG(SPI_PORT), SPI_OUT_DATA_BURST_EN | SPI_OUTDSCR_BURST_EN);
+    WRITE_PERI_REG(SPI_DMA_OUT_LINK_REG(SPI_PORT), ((uint32_t)list & SPI_OUTLINK_ADDR) | SPI_OUTLINK_START);
+    WRITE_PERI_REG(SPI_MOSI_DLEN_REG(SPI_PORT), (uint32_t)w * n * 16 - 1);
+    // Not before the first of it is here (bit 30: its 64 bytes are full). The wire
+    // does not wait, and what comes late lands a few dots to the side: one dot in
+    // three was in the wrong place, 2026-12-29, read back from the panel.
+    for (int i = 0; i < 400 && !(READ_PERI_REG(SPI_DMA_RSTATUS_REG(SPI_PORT)) & 1u << 30); i++) {}
+    SET_PERI_REG_MASK(SPI_CMD_REG(SPI_PORT), SPI_USR);
+}
+// Each part of a page is begun where the refresh that is running stays ahead of
+// it to the end and the next one does not catch up: then none of them ever shows
+// half of one frame and half of another. How each part gets on is noted as it is
+// sent (spectrumStrip()), so where that is comes from the last few times.
+static int beamAt() { return panelLine() * SPEC_REFRESH / 484; }
+static int beamUntil(int p) {
+    spectrumFlush();
+    int from = s_beam.early[p] + 400, to = SPEC_REFRESH - s_beam.late[p] - 400; if (from < 0) from = 0;
+    if (to < from) return 0;                             // too much for two refreshes: nothing to wait for
+    const int at = beamAt();
+    return at < from ? from - at : at > to ? SPEC_REFRESH - at + from : 0;
+}
+static bool beamStart(int p) {
+    const int wait = beamUntil(p); const uint32_t t0 = micros();
+    if (wait > 2000) delay(wait / 1000 - 1);
+    while ((int)(micros() - t0) < wait) {}
+    s_beam.at = beamAt(); s_beam.began = micros(); s_beam.part = (int8_t)p; s_beam.lateNow = s_beam.earlyNow = -SPEC_REFRESH;
+    return tft.getRotation() >= 2;                       // upside down, the refresh runs from the far end
+}
+static void beamStop() {
+    spectrumFlush();
+    auto learn = [](int16_t& was, int now) { was = (int16_t)(now > was ? now : was + (now - was) / 32); };     // up at once, down slowly
+    if (s_beam.lateNow > -SPEC_REFRESH) {                // (nothing had changed: nothing to learn)
+        s_beam.parts++; if (s_beam.at < s_beam.earlyNow || s_beam.at > SPEC_REFRESH - s_beam.lateNow) s_beam.torn++;
+        learn(s_beam.late[s_beam.part], s_beam.lateNow); learn(s_beam.early[s_beam.part], s_beam.earlyNow);
+    }
+    s_beam.part = -1;
+}
+static const SpectrumBeam SPEC_BEAM = { beamUntil, beamStart, beamStop };
+static const SpectrumBeam* const spectrumBeam = &SPEC_BEAM;
+#else
+static void spectrumFlush() {
+#if defined(NM_CYD_C5)
+    FramePush::stripWait(tft);
+#endif
+}
+static constexpr const SpectrumBeam* spectrumBeam = nullptr;
+#if defined(CORES3)
+// M5Stack's library has the panel, and TFT_eSPI's own bus goes nowhere.
+static void spectrumStrip(int x, int y, int w, int n, uint16_t* px) { tft.pushStrip(x, y, w, n, px); }
+#else
 static void spectrumStrip(int x, int y, int w, int n, uint16_t* px) {
 #if defined(FREENOVE_S3)
     if (s_specDma && (size_t)w * n <= SPEC_DMA_PX) {
@@ -8958,6 +9182,9 @@ static void spectrumStrip(int x, int y, int w, int n, uint16_t* px) {
         return;
     }
 #endif
+#if defined(NM_CYD_C5)
+    if (FramePush::stripSend(tft, x, y, w, n, px)) return;
+#endif
     const bool sw = tft.getSwapBytes();
     tft.setSwapBytes(false);                 // they come in wire order
     tft.startWrite();
@@ -8966,6 +9193,8 @@ static void spectrumStrip(int x, int y, int w, int n, uint16_t* px) {
     tft.endWrite();
     tft.setSwapBytes(sw);
 }
+#endif
+#endif
 #endif
 // The same strips down the console: SHOT, for a screen with no frame to read.
 static void spectrumShot(int, int y, int w, int n, uint16_t* px) {
@@ -9093,7 +9322,12 @@ static bool spectrumListen() {
 #if defined(TAB5)
         uiSpectrumDraw(spectrumStrip, millis(), true);      // strip565() finds what changed by itself, and has to see it all
 #else
+#if !SPEC_QSPI
+        uiSpectrumDraw(spectrumStrip, millis(), false, spectrumBeam);
+        spectrumFlush();
+#else
         uiSpectrumDraw(spectrumStrip, millis());
+#endif
 #endif
         const uint32_t t1 = micros();
         shown++;
@@ -9105,6 +9339,9 @@ static bool spectrumListen() {
                           shown * 1000.0f / (millis() - said), (unsigned)SpectrumEngine::sweepUs, (unsigned)SpectrumEngine::tuneUs,
                           (unsigned)(t1 - t0), SpectrumEngine::floorDb, (unsigned)SpectrumEngine::lost,
                           (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), a, b);
+#if defined(CYD35)
+            Serial.printf(" TORN %u of %u |", (unsigned)s_beam.torn, (unsigned)s_beam.parts); s_beam.torn = s_beam.parts = 0;
+#endif
             for (int i = 0; i < SpectrumSigs::count(); i++) {
                 const auto& q = SpectrumSigs::at(i);
                 SpectrumSigs::name(q, b, sizeof b);
@@ -9362,7 +9599,7 @@ void setup() {
     pinMode(23, OUTPUT); digitalWrite(23, HIGH);   // the WT32-SC01's backlight
 #endif
     pinMode(27, OUTPUT); digitalWrite(27, HIGH);
-#if !defined(FREENOVE32) && !defined(CROWPANEL28) && !defined(CYD32C) && !defined(CYD35C)   // not a spare pin on the Freenove, and the 2432S032C's touch SCL; both light 27 alone
+#if !defined(FREENOVE32) && !defined(CROWPANEL28) && !defined(CYD32C) && !defined(CYD35)   // not a spare pin on the Freenove, the 2432S032C's touch SCL, and on the 3.5" LCDWiki's I2C plug, where a GPS may be; they light 27 alone
     pinMode(32, OUTPUT); digitalWrite(32, HIGH);  // AWOK's real BL pin; unused GPIO on the other two boards
 #endif
 #endif
@@ -9546,7 +9783,7 @@ void setup() {
 #endif
     ledcSetup(BL_CH_CAP, 5000, 8);
     ledcAttachPin(BL_PIN_CAP, BL_CH_CAP);
-#if !defined(FREENOVE32) && !defined(CROWPANEL28) && !defined(CYD32C) && !defined(CYD35C)   // see the pinMode(32) above; a channel with no pin is harmless to write
+#if !defined(FREENOVE32) && !defined(CROWPANEL28) && !defined(CYD32C) && !defined(CYD35)   // see the pinMode(32) above; a channel with no pin is harmless to write
     ledcSetup(BL_CH_AWOK, 5000, 8);
     ledcAttachPin(BL_PIN_AWOK, BL_CH_AWOK);
 #endif
@@ -9821,6 +10058,9 @@ void setup() {
     // Builds a 512-byte lookup table and nothing else; it touches no bus
     // and can go anywhere after the display is up.
     FramePush::begin();
+#if SQW_PUSH_BEAM
+    FramePush::beamBegin(panelLine);
+#endif
 #if SQW_LOOK_TABLE && !SQW_FRAME_PUSH
     FramePush::relook();      // the panel came up before the settings did
 #endif
@@ -10106,6 +10346,10 @@ void setup() {
     boardBatteryPrintLog();
     uiClearSetBatterySource(boardBatteryState);
 #endif
+#if defined(CYD40)
+    { char b[16]; boardBatteryLine(b, sizeof b); Serial.printf("[batt] %s (raw GPIO%d %u mV)\n", b, BOARD_BAT_ADC, (unsigned)analogReadMilliVolts(BOARD_BAT_ADC)); }
+    uiClearSetBatterySource(boardBatteryState);
+#endif
 #if defined(MARAUDER_V8)
     gaugeBegin();
     { char b[20]; boardBatteryLine(b, sizeof b); Serial.printf("[batt] %s\n", b); }
@@ -10174,7 +10418,8 @@ void setup() {
 
     // Seed the PRNG so the digital rain starts in a fresh-looking state
     // on every boot.
-#if defined(SQW_S3) || defined(CROWPANEL7) || defined(NM_CYD_C5) || defined(TAB5) || defined(ZLX_ESP32_2)
+#if defined(SQW_S3) || defined(CROWPANEL7) || defined(NM_CYD_C5) || defined(TAB5) || defined(ZLX_ESP32_2) || defined(CYD40) || defined(E32R28T)
+    // (On the 4.0" CYD and the E32R28T it is the battery, which hardly moves.)
     // GPIO34 is not an ADC pin on an S3 (it is an octal PSRAM line on these
     // boards, the CrowPanel's N16R8 module included): analogRead() refuses
     // it and the seed was a constant. The hardware RNG instead -- before WiFi
@@ -10318,6 +10563,8 @@ void setup() {
     Places::begin();
     Places::setHomeCheck([](const char* ssid) { return OtaWifi::savedIndexOf(ssid) >= 0; });
     MyAlerts::begin();
+    DailyRecap::begin();
+    ForkExtras::migrateRecap();   // fork: the old recap hour, once
     Squachy::setIdleProvider([]() { return Notices::idleLine(engine); });
     Squachy::setNearProvider([](int8_t& rssi) -> const char* {
         const Detection* best = nullptr;
@@ -10698,7 +10945,13 @@ bool consoleCardAway() {
 // it into a PNG and the screen can be checked without a camera.
 void consoleFrameShot() {
     if (!frameBufferOk || frame.getColorDepth() != 8 || !frame.getPointer()) { Serial.println("[sense] shot: no 8-bit frame"); return; }
-    const uint8_t* px = (const uint8_t*)frame.getPointer();
+    const uint8_t* px = frame.buf() ? frame.buf() : (const uint8_t*)frame.getPointer();   // the emulator has no buf()
+#if SQW_PUSH_ASYNC
+    // The boards that push in the background swap two buffers, and the console
+    // is read before the next frame is drawn: what the panel shows is in the
+    // other one. (getPointer() was the older picture every second time.)
+    if (s_frameB && FramePush::asyncOn()) px = s_frameB;
+#endif
     const int w = frame.width(), h = frame.height();
 #if defined(SQW_S3) || (defined(TAB5) && !defined(CROWPANEL_P4)) || defined(WAVESHARE_C5)
     // Native USB drops what the host has not read yet (setup()); a shot is
@@ -10717,12 +10970,12 @@ void consoleFrameShot() {
         for (int x = 0; x < w && n < cap - 3; x++) { const uint8_t v = px[y * w + x]; line[n++] = HX[v >> 4]; line[n++] = HX[v & 15]; }
         line[n] = 0;
         Serial.println(line);
-        Serial.flush();   // a row at a time: at 2 Mbaud whole rows went missing on the PC
+        serialFlush();   // a row at a time: at 2 Mbaud whole rows went missing on the PC
     }
     free(line);
     Serial.println("#SHOT END");
 #if defined(SQW_S3) || (defined(TAB5) && !defined(CROWPANEL_P4)) || defined(WAVESHARE_C5)
-    Serial.flush();
+    serialFlush();
     Serial.setTxTimeoutMs(0);
 #endif
 }
@@ -10839,15 +11092,19 @@ static int16_t s_loraBadgeX = -1, s_loraBadgeY = 0, s_loraBadgeW = 0, s_loraBadg
 void twatchLoraBadge(TFT_eSPI& t) {
     s_loraBadgeX = -1;
     const uint16_t u = uiLoraChatUnread();
-    if (Settings::loraListen() == 0 || !loraFitted()) return;   // no pill for an add-on that is not there
-#if SQW_LORA_PAGES
-    // Up whenever the radio is on, not only with something unread: with
-    // nothing new the chats were three taps away through Settings, and the
-    // keyboard is right there (asked for 2026-10-15). The watch keeps the
-    // pill for unread only; its bar is already full.
+#if SQW_LORA_BUTTON
+    // Not a pill there but a button of its own beside LOG, up for as long as
+    // the radio is on: the pill was too small to hit and pushed the counters
+    // down into Squachy's hair (upstream, 2026-12-30).
+    (void)t;
+    Theme::setLoraButton(Settings::loraListen() == 0 ? -1 : (int)u);
 #else
-    if (!u) return;
+    if (Settings::loraListen() == 0 || !loraFitted()) return;   // no pill for an add-on that is not there
+#if !SQW_LORA_PAGES
+    if (!u) return;                     // the watch: unread only, its bar is full
 #endif
+    // Fork: on the Freenove with the LoRa add-on the pill is up whenever the
+    // radio is on (asked for 2026-10-15).
     char txt[20];
     if (u) snprintf(txt, sizeof txt, "LORA %u NEW", (unsigned)u);
     else   snprintf(txt, sizeof txt, "LORA");
@@ -10857,9 +11114,6 @@ void twatchLoraBadge(TFT_eSPI& t) {
 #if defined(TWATCH_S3)
     const int y = s_gpsOn ? 4 + h + 3 : 4;   // under the watch's GPS counter
 #else
-    // The T-Deck's GPS is the small label at the right end of the bar, not a
-    // counter up here, so a fix no longer pushes the pill down (it did, on the
-    // TERMINAL screen too, until 2026-11-22).
     const int y = 4;
 #endif
     t.fillRoundRect(x, y, w, h, 4, Theme::BG);
@@ -10868,6 +11122,7 @@ void twatchLoraBadge(TFT_eSPI& t) {
     t.setCursor(x + 5, y + 3);
     t.print(txt);
     s_loraBadgeX = (int16_t)x; s_loraBadgeY = (int16_t)y; s_loraBadgeW = (int16_t)w; s_loraBadgeH = (int16_t)h;
+#endif
 }
 #if SQW_LORA_PAGES
 // The T-Deck has a speaker and no buzzer: the squad's ding-dong for a new
@@ -11145,9 +11400,11 @@ static void wardriveBegin() {
 static bool     s_cydGpsClockSet = false;   // set from GPS once this boot
 // Raw bytes off the wire, before the parser: tells "nothing on the pin" apart
 // from "something there the parser does not take" (GPS STATUS prints both).
+#if !defined(CYD_GPS_AUTO)
 static uint32_t s_cydGpsBytes = 0;
 static char     s_cydGpsRaw[48] = {};
 static uint32_t s_cydGpsRawAt = 0;
+#endif
 static uint32_t s_cydGpsFirstFixMs = 0;     // millis() of the first real fix, 0 until then
 
 // The module's baud is a guess until a sentence arrives. The CYD's ATGM336H
@@ -11170,6 +11427,42 @@ static int8_t         s_cydGpsPin = kGpsPins[0];
 #else
 static int8_t         s_cydGpsPin = CYD_GPS_RX;
 #endif
+#if defined(CYD_GPS_AUTO)
+// The plain CYD builds: a module may be on P3 or may not (gps_find.h says how
+// it is told). The port is open only while listening for one and once one has
+// been heard; its memory is the heap's again otherwise.
+static GpsFind s_gpsFind;
+#if defined(CYD35) && !defined(CYD35C) && !defined(CYD40)
+static const uint8_t kGpsWatch[] = { CYD_GPS_RX, 25, 32 };   // and the I2C plug of the 3.5" LCDWiki board
+#else
+static const uint8_t kGpsWatch[] = { CYD_GPS_RX };
+#endif
+static_assert(sizeof kGpsWatch <= GpsFind::PINS, "more pins than GpsFind watches");
+// Pulled down where the chip can, so an empty pin rests low (35 cannot be).
+static void gpsPinsQuiet() { for (uint8_t p : kGpsWatch) pinMode(p, p < 34 ? INPUT_PULLDOWN : INPUT); }
+static uint8_t gpsPinsHigh() {
+    uint8_t m = 0;
+    for (uint8_t i = 0; i < sizeof kGpsWatch; i++) if (digitalRead(kGpsWatch[i])) m |= (uint8_t)(1u << i);
+    return m;
+}
+bool gpsHere() { return s_gpsFind.at == GpsFind::At::HERE || Gnss::faked(); }
+static void gpsPort(uint32_t baud) {          // 0 closes it
+    GpsPort::close();
+    gpsPinsQuiet();
+    if (!baud) return;
+    s_cydGpsBaud = baud;
+    s_cydGpsPin = (int8_t)kGpsWatch[s_gpsFind.pin];
+    // Half a kilobyte is most of a second's sentences at any speed, and it is
+    // held for as long as there is a module. What overruns it in a long wait
+    // fails its checksum, and the next second says it all again.
+    GpsPort::open(baud, s_cydGpsPin, baud > 38400 ? 1024 : 512);
+}
+static void cydGpsStart() {
+    Gnss::reset();
+    gpsPinsQuiet();
+    Wardrive::sdBegin();
+}
+#else
 static void cydGpsStart() {
     Gnss::reset();
     // TX -1: the module's RX is not wired. The core fills in its default
@@ -11196,9 +11489,41 @@ static void cydGpsStart() {
     Wardrive::sdBegin();
 #endif
 }
+#endif  // CYD_GPS_AUTO
 static void cydGpsBaudTick(uint32_t now) {
 #if defined(CYD_GPS_I2C)
     (void)now;   // no pin or speed to search on I2C
+#elif defined(CYD_GPS_AUTO)
+    if (s_gpsFind.at == GpsFind::At::HERE) return;
+    // The port asks for 1 KB at the most, and not when that would be felt.
+    // Once it has it, what is left is not held against it.
+    bool room = GpsPort::isOpen() ||
+                (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= 2560 &&
+                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= 5120);
+#if defined(SENSE_CYD_APP)
+    room = room && !senseCydRunning();
+#endif
+    switch (s_gpsFind.step(now, Gnss::good(), gpsPinsHigh(), room)) {
+        case GpsFind::Do::NOTHING: break;
+        case GpsFind::Do::OPEN:    gpsPort(s_gpsFind.baud()); break;
+        case GpsFind::Do::CLOSE:
+            gpsPort(0);
+            Serial.printf("[gps] no module on GPIO%d\n", (int)s_cydGpsPin);
+            break;
+        case GpsFind::Do::FOUND: {
+            Serial.printf("[gps] a module on GPIO%d at %lu baud\n", (int)s_cydGpsPin, (unsigned long)s_cydGpsBaud);
+            // Said on the screen the first time this board ever meets one.
+            Preferences p;
+            if (p.begin("wardrive", false)) {
+                if (!p.getBool("gps", false)) {
+                    p.putBool("gps", true);
+                    Theme::showToast("GPS FOUND", "WARDRIVE is in Settings, TOOLS", Theme::GREEN, 6000);
+                }
+                p.end();
+            }
+            break;
+        }
+    }
 #elif defined(CYD_GPS_RX_SEARCH)
     if (Gnss::good() || now - s_cydGpsBaudAt < 6000) return;
     const uint8_t pins = sizeof kGpsPins / sizeof kGpsPins[0];
@@ -11405,6 +11730,14 @@ static void cydGpsTick(uint32_t now) {
     else if (cmd == 3) {
         const Gnss::Sky k = Gnss::sky();
         const Gnss::Fix& f = Gnss::fix();
+#if defined(CYD_GPS_AUTO)
+        static const char* const AT[] = { "no module heard, watching", "listening for a module now", "a module is here" };
+        Serial.printf("[gps] %s:", AT[(uint8_t)s_gpsFind.at]);
+        for (uint8_t p : kGpsWatch) Serial.printf(" GPIO%d %s", (int)p, digitalRead(p) ? "high" : "low");
+        Serial.printf("\n[gps] %lu baud; %lu good, %lu bad; in view %u, heard %u, used %u; %s; it says \"%s\"\n", (unsigned long)s_cydGpsBaud,
+                      (unsigned long)Gnss::good(), (unsigned long)Gnss::bad(), k.view, k.heard, f.used,
+                      Gnss::faked() ? "bench fix" : Gnss::fresh(now) ? "fixed" : "no fix", Gnss::text(nullptr));
+#else   // the whole story, on the boards with the room for it
 #if defined(CYD_GPS_I2C)
         Serial.printf("[gps] status: I2C 0x50, %lu reads, %lu with no answer; sentences %lu good, %lu bad; in view %u, heard %u, used %u; ",
                       (unsigned long)WsGps::cycles(), (unsigned long)WsGps::fails(),
@@ -11434,6 +11767,7 @@ static void cydGpsTick(uint32_t now) {
         } else {
             Serial.println("no position");
         }
+#endif  // CYD_GPS_AUTO
 #if defined(WD_FLASH)
         Serial.printf("[wardrive] %s; %lu rows kept of %lu in flash; this boot %lu written, %lu skipped as repeats, %lu dropped\n",
                       cydWardriveStateName(Wardrive::sdState(now)),
@@ -11450,6 +11784,9 @@ static void cydGpsTick(uint32_t now) {
     }
     else if (cmd == 4) {
         Gnss::fake(g_consoleFakeLat7, g_consoleFakeLon7, Clock::isSet() ? Clock::nowEpoch() : 0, now);
+#if defined(CYD_GPS_AUTO)
+        Serial.println("[gps] BENCH FIX: rows say FAKE");
+#else
         char la[16], lo[16];
         SdRow::degreesText(la, sizeof la, g_consoleFakeLat7, 7);
         SdRow::degreesText(lo, sizeof lo, g_consoleFakeLon7, 7);
@@ -11460,6 +11797,7 @@ static void cydGpsTick(uint32_t now) {
         Serial.printf("[gps] BENCH FIX at %s,%s: SD rows written now carry FAKE, and the clock is left alone\n",
                       la, lo);
 #endif
+#endif  // CYD_GPS_AUTO
     }
     else if (cmd == 5) {
         Wardrive::setEnabled(true);
@@ -11517,6 +11855,9 @@ static void cydGpsTick(uint32_t now) {
         Gnss::feed(c, at);
     }, now);
 #else
+#if defined(CYD_GPS_AUTO)
+    for (int c; (c = GpsPort::read()) >= 0; ) Gnss::feed((char)c, now);
+#else
     while (CYD_GPS_SERIAL.available()) {
         const char c = (char)CYD_GPS_SERIAL.read();
         s_cydGpsBytes++;
@@ -11524,7 +11865,16 @@ static void cydGpsTick(uint32_t now) {
         Gnss::feed(c, now);
     }
 #endif
+#endif
     cydGpsBaudTick(now);
+#if defined(CYD_GPS_AUTO)
+    // No GPS, no wardriving: not the memory for it either, whatever the
+    // switch was left at. Once there has been one, it is ticked for good, so
+    // the buffers are always given back.
+    static bool s_had = false;
+    s_had = s_had || gpsHere();
+    if (!s_had) return;
+#endif
 #if defined(WD_FLASH)
     Wardrive::tick(now);
 #else
@@ -12120,6 +12470,7 @@ void loop() {
         s_specWhy[0] = 0;
     }
 #endif
+    recapLoop(millis());   // DAILY RECAP (daily_recap.h)
     if (state != AppState::DESK && state != AppState::BOOT) {
         const uint8_t t = uiDeskTimerTick(millis(), false);
         if (t) Theme::showToast(t == 1 ? "FOCUS DONE" : "BREAK OVER", t == 1 ? "Five minutes off" : "Back to it", Theme::GREEN, 5000);
@@ -12755,6 +13106,15 @@ void loop() {
                       (unsigned long)s_loopHeapFree, (unsigned long)s_loopHeapLargest);
     }
     crashCrumbTick(now, engine.lifetimeTotal(), (uint8_t)state);
+    // An update that did not end in a restart: WiFi back to a sniffer's budget, with the frame home first.
+    if (engine.wifiRoomy() && !s_frameLent && OtaWifi::idle() && !engine.detectionPaused()) engine.wifiRoom(false);
+#if SQW_SERIOUS
+    {   // CHECK COLORS asks what this glass makes of red, green and blue: never through NIGHT RED or DAYLIGHT.
+        static bool s_plainNow = false;
+        const bool plain = state == AppState::COLOR_CHECK;
+        if (plain != s_plainNow) { s_plainNow = plain; Serious::plain(plain); FramePush::relook(); FramePush::invalidate(); }
+    }
+#endif
     // Confirms a probationary image once it has run long enough, and drives a
     // Bluetooth update's flash work -- the BLE callbacks only hand it jobs.
     OtaCore::tick(now);
@@ -12950,7 +13310,7 @@ void loop() {
             Serial.printf("[sdcat] %s %lu bytes\n", g_devSdPath, (unsigned long)fl.size());
             uint8_t b[256];
             int got;
-            while ((got = fl.read(b, sizeof b)) > 0) { Serial.write(b, got); Serial.flush(); }
+            while ((got = fl.read(b, sizeof b)) > 0) { Serial.write(b, got); serialFlush(); }
             fl.close();
             Serial.println("\n[sdcat] end");
         }
@@ -13853,7 +14213,9 @@ void loop() {
     if (Theme::consumePetUnlock())      Squachy::unlockPet();
 
             bool boring = Settings::boringMode();
-            ButtonId barBtn = tp.valid ? Theme::hitTestButtonBar(tp.x, tp.y, tft.width(), tft.height()) : ButtonId::NONE;
+            ButtonId barBtn = tp.valid ? Theme::hitTestButtonBar(tp.x, tp.y, tft.width(), tft.height(),
+                                                                 s_scanPickerOpen ? Theme::ButtonBarMode::SCAN_PICKER : Theme::ButtonBarMode::MAIN)
+                                       : ButtonId::NONE;
 
             // Left/right 10% slivers of the screen (excluding the button
             // bar row itself, so its own leftmost/rightmost buttons still
@@ -14251,6 +14613,9 @@ void loop() {
                     if (barAimAt == ButtonId::SCAN || barAimAt == ButtonId::LOG) enterRawScan(barAimAt == ButtonId::SCAN);
                 } else if (barAimAt == ButtonId::LOG) { Squachy::trigger(Squachy::Event::LOG_OPENED); enterLog(); }
                 else if (barAimAt == ButtonId::SCAN)  pressScan();
+#if SQW_LORA_BUTTON
+                else if (barAimAt == ButtonId::LORA)  { sqActive = false; enterLoraHome(); }
+#endif
             }
             if (touchJustUp && clrHoldActive) {
                 clrHoldActive = false;
@@ -14731,7 +15096,7 @@ void loop() {
             // Pages, drags and the buttons on top are uiLogTouch()'s own.
             int row = -1;
             switch (uiLogTouch(engine, tft.width(), tft.height(), tp.x, tp.y, tp.valid, touchJustDown, touchJustUp, now, row)) {
-                case LogTap::BACK: enterClear(); break;
+                case LogTap::BACK: if (s_logFromRecap) enterRecap(now, s_recapDiary); else enterClear(); break;
                 // CLR asks first. It sits where MODE sits on the home
                 // screen, so a home-screen habit wiped the whole log in
                 // one tap. First tap arms it (SURE?), a second within
@@ -15318,7 +15683,11 @@ void loop() {
                         case SettingsRow::WD_LAST: break;
 #else
                         case SettingsRow::WD_WEB:
+#if defined(CYD_GPS) && !defined(WD_FLASH)
+                            Theme::showToast("UPLOAD TO WIGLE", "Put the card in a computer", Theme::CYAN);
+#else
                             Theme::showToast("UPLOAD TO WIGLE", "Plug in at the flasher site", Theme::CYAN);
+#endif
                             break;
 #endif
 #endif
@@ -15342,6 +15711,7 @@ void loop() {
                             }
                             break;
                         }
+                        case SettingsRow::DAILY_RECAP:      DailyRecap::cycleHour(); break;
 #if SQUACH_MESH
                         case SettingsRow::SQUACHMESH:
                             // Asked once. After that the row opens the menu
@@ -15787,6 +16157,22 @@ void loop() {
             }
             break;
         }
+        case AppState::RECAP: {
+            drawTwoBand([&](TFT_eSPI& t, bool) { uiRecapTick(t, now); Theme::drawToast(t, now); });
+            if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
+                DetectionType k = DetectionType::UNKNOWN;
+                const RecapHit h = uiRecapHit(*canvas, tp.x, tp.y, k);
+                if (h != RecapHit::NONE) lastTouch = now;
+                if (h == RecapHit::BACK) { if (s_recapDiary) enterDiary(); else enterClear(); }
+                else if (h == RecapHit::MORE) uiRecapMore();
+                else if (h == RecapHit::KIND || h == RecapHit::LOG) {
+                    enterLog();
+                    if (h == RecapHit::KIND) uiLogSetType(k);
+                    s_logFromRecap = true;
+                }
+            }
+            break;
+        }
 #if SQW_LOG_SHARE
         case AppState::LOG_SHARE: {
             // Sharing owns the screen, as an update does: no dimming and no
@@ -15900,7 +16286,7 @@ void loop() {
                         Theme::showToast("HOME IS A SAVED WIFI", "Add it in WIFI NETWORKS", Theme::AMBER, 3000);
                     break;
                 case ExtrasRow::RECAP_HOUR: ForkExtras::cycleRecapHour(); break;
-                case ExtrasRow::RECAP_NOW:  enterRecap(now); break;
+                case ExtrasRow::RECAP_NOW:  enterRecap(now, false); break;
                 case ExtrasRow::CLOSER:     ForkExtras::toggleCloserBuzz(); break;
                 case ExtrasRow::SHUFFLE:    ForkExtras::cycleBgShuffle(); break;
                 case ExtrasRow::SQUAD_MAP:  state = AppState::SQUAD_MAP; transitionStart = now; uiSquadMapInit(*canvas); break;
@@ -15913,17 +16299,6 @@ void loop() {
                 }
                 case ExtrasRow::SNAKE: state = AppState::SNAKE; transitionStart = now; uiSnakeInit(*canvas, now); break;
                 default: break;
-            }
-            break;
-        }
-        case AppState::RECAP: {
-            drawTwoBand([&](TFT_eSPI& t, bool) { uiRecapTick(t, now); Theme::drawToast(t, now); });
-            if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
-                DetectionType k = DetectionType::UNKNOWN;
-                const RecapHit h = uiRecapHit(*canvas, tp.x, tp.y, k);
-                if (h != RecapHit::NONE) lastTouch = now;
-                if (h == RecapHit::BACK) enterClear();
-                else if (h == RecapHit::KIND) { enterLog(); uiLogSetType(k); }
             }
             break;
         }
@@ -16722,7 +17097,7 @@ void loop() {
                 const int dy = tp.y - lastY;
                 if (abs(dy) > 24) {
                     gestureMoved = true;
-                    uiLoraChatScroll(dy > 0 ? -1 : 1);   // drag down: newer
+                    uiLoraChatScroll(dy > 0 ? -1 : 1);   // the page follows the finger
                     lastY = tp.y;
                 }
             }
@@ -16730,26 +17105,23 @@ void loop() {
                 gestureActive = false;
                 if (!gestureMoved && now - gestureDownMs <= TAP_MAX_MS) {
                     lastTouch = now;
-                    if (Theme::pinnedBackHit(gestureStartX, gestureStartY, tft.width(), tft.height())) {
-                        // Not back to the settings page the chats were opened
-                        // from (asked for 2026-10-13): the LORA page on the
-                        // T-Deck, which is where the chats open from now; home
-                        // on a watch.
-#if SQW_LORA_PAGES
-                        enterLoraHome();
-#else
-                        enterClear();
-#endif
-                        break;
-                    }
+                    // Not back to the settings page the chats were opened
+                    // from (asked for 2026-10-13): the LORA page on the
+                    // T-Deck, which is where the chats open from now; home
+                    // on a watch.
                     const LoraChatHit hit = uiLoraChatHit(*canvas, gestureStartX, gestureStartY);
-#if SQW_LORA_TOUCH
-                    if (hit == LoraChatHit::COMPOSE) { openLoraText(); break; }
+#if SQW_LORA_PAGES
+                    if (hit == LoraChatHit::BACK) { if (!uiLoraChatBack()) enterLoraHome(); break; }
+#else
+                    if (Theme::pinnedBackHit(gestureStartX, gestureStartY, tft.width(), tft.height())) { enterClear(); break; }
+#endif
+#if SQW_LORA_PAGES
+                    if (hit == LoraChatHit::COMPOSE) { loraSendPressed(now); break; }
+                    if (hit == LoraChatHit::CHANNEL) { loraChannelPressed(now); break; }
 #endif
                     if (hit == LoraChatHit::TAB_MESHTASTIC) uiLoraChatSelect(0);
                     else if (hit == LoraChatHit::TAB_MESHCORE) uiLoraChatSelect(1);
                     else if (hit == LoraChatHit::TAB_DMS) uiLoraChatSelect(2);
-                    else if (hit == LoraChatHit::CHANNEL) uiLoraChatStepChannel(now);
                     else uiLoraChatTap(gestureStartX, gestureStartY, now);
                 }
             }
@@ -16768,28 +17140,19 @@ void loop() {
                 if (now - gestureDownMs <= TAP_MAX_MS) {
                     lastTouch = now;
                     switch (uiLoraHomeHit(*canvas, gestureStartX, gestureStartY)) {
-#if SQW_LORA_TOUCH
-                        case LoraHomeHit::COMPOSE:         openLoraText(); break;
-#endif
                         case LoraHomeHit::BACK:            enterClear(); break;
-                        case LoraHomeHit::CHATS:           uiLoraChatSelect(uiLoraHomeNet()); enterLoraChat(); break;
-                        case LoraHomeHit::CHAT_MESHTASTIC: uiLoraChatSelect(0); enterLoraChat(); break;
-                        case LoraHomeHit::CHAT_MESHCORE:   uiLoraChatSelect(1); enterLoraChat(); break;
-                        case LoraHomeHit::SWITCH:          uiLoraHomeToggleNet(); break;
-                        case LoraHomeHit::TAB_MESHTASTIC:  uiLoraHomeSetNet(0); break;
-                        case LoraHomeHit::TAB_MESHCORE:    uiLoraHomeSetNet(1); break;
-                        case LoraHomeHit::TAB_DMS:         uiLoraHomeShowDms(); break;
+                        case LoraHomeHit::SETTINGS:        enterLoraSettings(true); break;
+                        case LoraHomeHit::CHANNEL:         loraChannelPressed(now); break;
+                        case LoraHomeHit::COMPOSE:         loraSendPressed(now); break;
+                        case LoraHomeHit::TAB_MESHTASTIC:  uiLoraHomeSetTab(0); break;
+                        case LoraHomeHit::TAB_MESHCORE:    uiLoraHomeSetTab(1); break;
+                        case LoraHomeHit::TAB_DMS:         uiLoraHomeSetTab(2); break;
                         case LoraHomeHit::RADAR_DOT:       uiLoraChatOpenDm(uiLoraHomeTappedPeer(), uiLoraHomeTappedProto()); enterLoraChat(); break;
-                        case LoraHomeHit::CHAT_DMS: {
-                            // A conversation: open it; the empty part of the window: the list.
-                            Lora::Proto pp = Lora::Proto::MESHTASTIC;
-                            const uint32_t peer = uiLoraHomeDmPeerAt(gestureStartY, &pp);
-                            if (peer) uiLoraChatOpenDm(peer, pp); else uiLoraChatSelect(2);
+                        // A line: the chats. In PRIVATE, the conversation it is.
+                        case LoraHomeHit::CHAT:
+                            if (uiLoraChatTab() == 2) uiLoraChatTap(gestureStartX, gestureStartY, now);
                             enterLoraChat();
                             break;
-                        }
-                        case LoraHomeHit::SETTINGS:        enterLoraSettings(true); break;
-                        case LoraHomeHit::CHANNEL:         uiLoraHomeStepChannel(now); break;
                         default: break;
                     }
                 }
@@ -16823,7 +17186,7 @@ void loop() {
                 gestureActive = false;
                 if (!gestureMoved && now - gestureDownMs <= TAP_MAX_MS) {
                     lastTouch = now;
-                    if (uiLoraSettingsTap(gestureStartX, gestureStartY, now) == LoraSetHit::BACK) enterLoraHome();
+                    if (uiLoraSettingsTap(gestureStartX, gestureStartY, now) == LoraSetHit::BACK) leaveLoraSettings();
 #if SQW_LORA_TOUCH
                     else if (uiLoraSettingsEditing()) openLoraText();
 #endif
@@ -17458,10 +17821,11 @@ void loop() {
         case AppState::DIARY: {
             drawTwoBand([&](TFT_eSPI& t, bool) { uiDiaryTick(t, now, engine); });
             // Simple read-only info panel — any tap takes you back,
-            // no button bar or scroll needed.
+            // but for the one button that goes on to today.
             if (touchJustDown && (now - lastTouch) > TOUCH_DEBOUNCE_MS) {
                 lastTouch = now;
-                if (s_settingsTrip) enterSettings();   // back to the list it was opened from
+                if (uiDiaryTodayHit(tp.x, tp.y, tft.width(), tft.height())) enterRecap(now, true);
+                else if (s_settingsTrip) enterSettings();   // back to the list it was opened from
                 else                goHome();
             }
             break;

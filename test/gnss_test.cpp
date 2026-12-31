@@ -5,6 +5,7 @@
 // So the coordinates are checked to the last digit the format carries, and
 // the date arithmetic against dates worked out by hand.
 #include "gnss.h"
+#include "decimal_text.h"
 #include "test_util.h"
 #include <vector>
 #include <cstdio>
@@ -191,6 +192,11 @@ int main() {
     uart(packet(0x01,0x07,pvt),10000);
     ck("UBX quality reported as no fix", !Gnss::fix().valid);
     ck("UBX frame itself accepted", Gnss::ubxGood()==1);
+    suite("Decimals without the C library");
+    ck("a southern latitude, exactly", decimalText("-33.857", 7) == -338570000);
+    ck("stops at the space, and at places it was not asked for", decimalText("40.71280009 -74.0", 7) == 407128000);
+    ck("the far east, which fills the number", decimalText("179.9999999", 7) == 1799999999);
+    ck("no dot, no digits, nothing", decimalText("7", 3) == 7000 && decimalText("0.9", 3) == 900 && decimalText("", 3) == 0 && decimalText("-.5", 1) == -5);
 
     return report();
 }

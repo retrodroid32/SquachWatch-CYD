@@ -3,6 +3,7 @@
 #include "due.h"
 #include "ui_clear.h"
 #include "ui_log.h"     // a category CLR restarts its pill (fork extra)
+#include "batt_log.h"      // SQW_BATTERY: is there a cell to show
 #if SQW_LORA_PAGES
 #include "ui_lorachat.h"   // the LORA n NEW pill: the tiles drop under it while it is up
 #endif
@@ -33,6 +34,7 @@
 #include "alley/alley_mode.h"   // ALLEY CAT: her cat and her alley, when she is the pet
 #include <esp_system.h>
 #include "crowd_bench.h"
+#include "gps_find.h"
 #if defined(CYD_GPS)
 #include "gnss.h"       // the GPS label in the top bar
 #if defined(CYD_GPS)
@@ -2245,7 +2247,7 @@ static void wardriveTag(char* buf, size_t n, uint16_t& col) {
 }
 #else
 static int gpsLabelW() { return GPS_LABEL_W_PLAIN; }
-static bool gpsLabelShown() { return Gnss::fresh(millis()) || Gnss::faked(); }
+static bool gpsLabelShown() { return gpsHere() && (Gnss::fresh(millis()) || Gnss::faked()); }
 #endif
 static int16_t drawGpsLabel(TFT_eSPI& t, int w) {
     if (!gpsLabelShown()) return -1;
@@ -3078,12 +3080,24 @@ static const Goblin::Visitor* goblinHere(uint32_t now) {
     return g;
 }
 
+// A die is out, or whoever it rolled has only just come: nobody walks in on
+// that. The dice only ever start on an empty screen, but with a squad board in
+// the room a real one could be at the door while the die was still rolling --
+// and went first, so the visitor it had rolled never came. A visit already
+// under way is left to finish, and after a quarter of a minute a real one goes
+// first again.
+static bool encHasFloor(uint32_t now) {
+    if (s_vp != VisitPhase::GONE && !encGuestHere()) return false;
+    return s_die != Die::NONE || ((s_encPeerOn || s_encGobOn) && now - s_encAt < 15000);
+}
+
 // Whoever WOULD be visiting right now, before the visit machine has decided
 // what to do about it. Not what gets drawn -- see visitHosting().
 static const SquachMesh::Peer* rawGuest(uint32_t now) {
     // The tutorial's DEMO visitor comes first: while it runs, it is the
     // lesson, and a real peer turning up must not walk onto the stage.
     if (const SquachMesh::Peer* d = MeshTutor::guest()) return d;
+    if (encHasFloor(now)) return s_encPeerOn ? &s_encPeer : s_encGobOn && goblinHere(now) ? &s_goblinPeer : nullptr;
     if (s_guest) return s_guest;          // the emulator's --peer, when set
     // CROWD NONE: nobody in range visits. The dice's visitors are not in
     // range, they are the board's own, and they have a switch of their own
@@ -3115,8 +3129,9 @@ static const SquachMesh::Peer* rawGuest(uint32_t now) {
 static uint32_t rawGuestId(uint32_t now) {
     s_rawGoblin = nullptr;
     if (MeshTutor::guest()) return 0x7070u;
-    if (s_guest) return 0x5111u;
-    if (Settings::meshCrowd() == 0) {     // the dice's own still come: see rawGuest()
+    const bool ours = encHasFloor(now);
+    if (s_guest && !ours) return 0x5111u;
+    if (ours || Settings::meshCrowd() == 0) {     // the dice's own still come: see rawGuest()
         if (s_encPeerOn) return 0xE6C00000u | (s_encSeq & 0xFFFFu);
         if (s_encGobOn) if (const Goblin::Visitor* g = goblinHere(now)) {
             s_rawGoblin = g;
@@ -3160,6 +3175,9 @@ static TFT_eSprite* s_petLayer = nullptr;
 // drawn in (every colour in their code checked, 2026-10-09). It was 0x2125
 // first -- which is C1iPPY's outline, so he came out with none.
 static const uint16_t PET_KEY16 = 0x06C0;
+// The layer's rows with something on them, from the last time: all that has to
+// be wiped before the next. Everything, for a new layer.
+static int s_petRowA = 0, s_petRowB = 0;
 
 static bool petLayerFor(TFT_eSPI& t, int w, int h) {
     if (!Theme::large()) return false;
@@ -3174,6 +3192,7 @@ static bool petLayerFor(TFT_eSPI& t, int w, int h) {
     }
     if (!s_petLayer) {
         s_petLayer = new TFT_eSprite(&t);
+        s_petLayer->setTextFont(1);          // see FastSprite
         s_petLayer->setColorDepth(8);
 #if defined(ESP_PLATFORM)
         s_petLayer->setAttribute(PSRAM_ENABLE, true);
@@ -3183,6 +3202,7 @@ static bool petLayerFor(TFT_eSPI& t, int w, int h) {
             s_petLayer = nullptr;
             return false;
         }
+        s_petRowA = 0; s_petRowB = lh;
     }
     return true;
 }
@@ -3198,10 +3218,11 @@ static void drawPets(TFT_eSPI& t, uint32_t now, int w, int h, int bandTop, int p
     }
     Pet::setZoom(2);
     TFT_eSprite& L = *s_petLayer;
-    L.fillRect(0, 0, L.width(), L.height(), PET_KEY16);   // fillSprite, which the emulator lacks
+    if (s_petRowB > s_petRowA) L.fillRect(0, s_petRowA, L.width(), s_petRowB - s_petRowA, PET_KEY16);   // fillSprite, which the emulator lacks
 #if defined(ESP_PLATFORM)
     // The key as the layer stores it, whatever 8 bits the 16 came down to.
-    const uint8_t PET_KEY8 = L.getPointer() ? ((const uint8_t*)L.getPointer())[0] : 0;
+    static uint8_t PET_KEY8 = 0;
+    if (s_petRowA == 0 && s_petRowB == L.height() && L.getPointer()) PET_KEY8 = ((const uint8_t*)L.getPointer())[0];
 #endif
     // ...and as the layer reads it back, which is not always the 16 bits
     // that went in: the sprite stores fewer, and gives back what it kept.
@@ -3209,20 +3230,33 @@ static void drawPets(TFT_eSPI& t, uint32_t now, int w, int h, int bandTop, int p
     Pet::tick(L, now, w / 2, bandTop / 2, petFloor / 2);
     const int lw = L.width(), lh = L.height();
 #if defined(ESP_PLATFORM)
-    // The layer's own bytes on a board: 38,400 of them, a run at a time.
+    // The layer's own bytes on a board: 38,400 of them, a run at a time, and
+    // four at a time where there is nobody, which is nearly everywhere.
     const uint8_t* buf = (const uint8_t*)L.getPointer();
     if (buf && L.getColorDepth() == 8) {
+        typedef uint32_t __attribute__((may_alias)) Four;
+        const uint8_t key = PET_KEY8; const uint32_t key4 = key * 0x01010101u;
+        int a = lh, b = 0;
         for (int y = 0; y < lh; y++) {
-            const uint8_t* row = buf + (size_t)y * lw;
+            const uint8_t* const row = buf + (size_t)y * lw;
             int x = 0;
             while (x < lw) {
                 const uint8_t c = row[x];
                 int e = x + 1;
+                if (c == key) {
+                    while (e < lw && ((uintptr_t)(row + e) & 3) && row[e] == c) e++;
+                    if (!((uintptr_t)(row + e) & 3)) while (e + 4 <= lw && *(const Four*)(row + e) == key4) e += 4;
+                }
                 while (e < lw && row[e] == c) e++;
-                if (c != PET_KEY8) t.fillRect(x * 2, y * 2, (e - x) * 2, 2, L.color8to16(c));
+                if (c != key) {
+                    t.fillRect(x * 2, y * 2, (e - x) * 2, 2, L.color8to16(c));
+                    if (y < a) a = y;
+                    b = y + 1;
+                }
                 x = e;
             }
         }
+        s_petRowA = a < b ? a : 0; s_petRowB = b;
         Pet::drawHeldBalloons(t);
         return;
     }
@@ -3954,6 +3988,7 @@ void encStart(Kind k, uint32_t now) {
     if (Encounters::activeShiny()) {
         if (k == Kind::DRIFTER || k == Kind::TWIN) s_encPeer.aura = true;
         if (k == Kind::GOBLIN) s_encGob.hue = 30;
+        Squachy::announce("It's a SHINY one!");     // in words: the sparkles alone went by unnoticed
     }
     s_encGR = 0;
     for (auto& sp : s_trail) sp.at = 0;
@@ -4611,7 +4646,11 @@ void drawElderBody(TFT_eSPI& t, int cx, int feetY, int H, uint16_t col, bool wav
     elderBox(t, cx + R(4),  y0 + R(80), R(14), R(20), R(4), col, cut);
 }
 void drawElder(TFT_eSPI& t, int cx, int feetY, int H, bool waving, float eyes, bool flare, uint32_t now, int cut = 32767) {
-    const uint16_t BODY = 0x1044, RIM = 0xFB65, GLOW = 0xFDA0, CORE = 0xFF75;
+    // A shiny one is gold all through.
+    const bool gold = Encounters::activeShiny();
+    // A dark shape against the sunset; on the black skies that is no shape at
+    // all, so there he is dusk purple.
+    const uint16_t BODY = gold ? 0x9320 : ridge() ? 0x1044 : 0x39AB, RIM = gold ? 0xFFE0 : 0xFB65, GLOW = gold ? Theme::WHITE : 0xFDA0, CORE = 0xFF75;
     drawElderBody(t, cx, feetY, H, RIM, waving, -1, -1, cut);     // the rim first, a pixel up and left
     drawElderBody(t, cx, feetY, H, BODY, waving, 0, 0, cut);
     if (eyes <= 0.0f) return;
@@ -4835,7 +4874,7 @@ static void encounterBack(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
             const int bob = (int)(2 * u * sinf(ms / 260.0f));
             // The ground in front of him, kept and put back over his lower half.
             const bool cut = ridge() && stripSave(t, x - 16 * scale, hz, 32 * scale, 6 * scale + 3 * u);
-            Pet::drawMothman(t, x, hz - 2 * scale + bob, scale, now, false);
+            Pet::drawMothman(t, x, hz - 2 * scale + bob, scale, now, shiny ? 2 : 0);
             if (cut) stripRestore(t);
             if (shiny) shinyAt(t, x, hz - 6 * scale, 15 * scale, now, u);
             reachUp(0, 1200, now);

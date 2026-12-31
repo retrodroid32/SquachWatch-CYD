@@ -99,6 +99,7 @@ extern float g_simHuntAt, g_simHuntRate;
 #include "ota_ble.h"
 #include "ui_update.h"
 #include "ui_wifipass.h"
+#include "daily_recap.h"
 #include "ui_outfit_unlock.h"
 #include "ui_sysprops.h"
 #include "ota_core.h"
@@ -171,6 +172,23 @@ static void seedKept(uint32_t epoch, int more) {
         old.mac[0] = (uint8_t)(k >> 8); old.mac[1] = (uint8_t)k;
         old.type = o.t; old.rssi = o.r; old.hits = 4; snprintf(old.name, sizeof old.name, "%s", o.n);
         BlackBox::noteDetection(old, false);
+    }
+    Clock::setEpoch(epoch);
+}
+// SQUACHSIM_DAY=n for the DAILY RECAP: n more, met through the 24 hours before
+// now, as somebody who drives to work and back meets them.
+static void seedToday(uint32_t epoch, int n) {
+    static const uint8_t WHEN[24] = { 1, 1, 0, 0, 0, 0, 1, 2, 9, 16, 5, 4, 5, 11, 7, 4, 5, 9, 22, 14, 6, 4, 3, 2 };   // oldest hour first
+    static const struct { DetectionType t; uint8_t in; } W[] = { { DetectionType::RING, 30 }, { DetectionType::CAMERA, 22 }, { DetectionType::IBEACON, 16 },
+        { DetectionType::AIRTAG, 9 }, { DetectionType::FLOCK, 8 }, { DetectionType::TILE, 6 }, { DetectionType::SAMSUNG_TAG, 4 }, { DetectionType::META, 3 }, { DetectionType::DRONE, 2 } };
+    int sum = 0; for (uint8_t v : WHEN) sum += v;
+    for (int k = 0; k < n; k++) {
+        int at = (int)((long)k * sum / n), h = 0; while (at >= WHEN[h]) at -= WHEN[h++];
+        Clock::setEpoch(epoch - (uint32_t)(23 - h) * 3600u - 1800u + (uint32_t)(at * 1700 / WHEN[h]));
+        int w = (k * 37 + k / 7) % 100, i = 0; while (w >= W[i].in) w -= W[i++].in;
+        Detection d{};
+        d.mac[0] = 0xC0; d.mac[4] = (uint8_t)(k >> 8); d.mac[5] = (uint8_t)k; d.type = W[i].t; d.rssi = -70; d.hits = 3;
+        BlackBox::noteDetection(d, false);
     }
     Clock::setEpoch(epoch);
 }
@@ -1120,10 +1138,14 @@ int main(int argc, char** argv) {
         else if (screen == "spectrum") {
             // SQUACHSIM_SPECTRUM=quiet|wifi|camera|jammer: a made-up band.
             // SQUACHSIM_SPECMARK=MHz puts the marker on.
+            // SQUACHSIM_BEAM=1 sends a page in the parts the 3.5" CYD does, in columns when it lies down; 2 from the far end.
             static bool started = false;
             const char* sc = getenv("SQUACHSIM_SPECTRUM"); if (!sc) sc = "wifi";
             static TFT_eSprite* glass = &frame;
             auto out = [](int x0, int y, int w, int n, uint16_t* px) { for (int j = 0; j < n; j++) for (int x = 0; x < w; x++) glass->drawPixel(x0 + x, y + j, px[j * w + x]); };
+            static const char* const bm = getenv("SQUACHSIM_BEAM");
+            static const SpectrumBeam BM = { [](int) { return 0; }, [](int) { return *bm == '2'; }, []() {} };
+            const SpectrumBeam* const beam = bm ? &BM : nullptr;
             const bool first = !started;
             if (!started) { SpectrumModel::reset(); SpectrumSigs::reset(); uiSpectrumInit(&frame, frame.width(), frame.height()); frame.setColorDepth(16); started = true; }
             static uint32_t rs = 7; auto rnd = [&](int n) { rs = rs * 1103515245u + 12345u; return (int)((rs >> 16) % (uint32_t)n); };
@@ -1158,10 +1180,10 @@ int main(int argc, char** argv) {
             // SQUACHSIM_SPECKEYS: uiSpectrumKey()'s letters, pressed 40 frames before the end.
             // SQUACHSIM_SPECTAP=x,y: a tap 10 frames before it.
             const char* tapAt = getenv("SQUACHSIM_SPECTAP"); int tx = 0, ty = 0;
-            if (first && getenv("SQUACHSIM_SPECMARK")) { uiSpectrumDraw(out, n * 60); const int mx = (int)((atof(getenv("SQUACHSIM_SPECMARK")) - 2402) / 80 * frame.width()); uiSpectrumTouch(true, mx, frame.height() / 4, 0); uiSpectrumTouch(false, 0, 0, 60); }
+            if (first && getenv("SQUACHSIM_SPECMARK")) { uiSpectrumDraw(out, n * 60, false, beam); const int mx = (int)((atof(getenv("SQUACHSIM_SPECMARK")) - 2402) / 80 * frame.width()); uiSpectrumTouch(true, mx, frame.height() / 4, 0); uiSpectrumTouch(false, 0, 0, 60); }
             if (n == 460) for (const char* k = getenv("SQUACHSIM_SPECKEYS"); k && *k; k++) uiSpectrumKey(*k);
             if (tapAt && sscanf(tapAt, "%d,%d", &tx, &ty) == 2 && (n == 490 || n == 491)) uiSpectrumTouch(n == 490, tx, ty, n * 60);
-            uiSpectrumDraw(out, n * 60);
+            uiSpectrumDraw(out, n * 60, false, beam);
         }
         else if (screen == "hunt")     { if (poseIdx == 12) huntFilm(engine, t); engine.loop(); if (getenv("SQUACHSIM_OFFER")) { static Detection od; simMakeDetection(od, (DetectionType)atoi(getenv("SQUACHSIM_OFFER")), t); uiHuntSetOffer(&od); } uiHuntTick(frame, t, engine); }
         // SQUACHSIM_SCANMS=ms: each half of the sweep, from its start (none: over at
@@ -1295,6 +1317,7 @@ int main(int argc, char** argv) {
         else if (screen == "sysprops") uiSysPropsTick(frame, t, engine);
         else if (screen == "wifinets") uiWifiNetsTick(frame, t);
         else if (screen == "myalerts") uiMyAlertsTick(frame, t);
+        else if (screen == "recap")    uiRecapTick(frame, t);
         else if (screen == "watchlist") {
             for (int i = 0; i < 2 && i < WatchList::count(); i++) { const uint8_t m[6] = { 0x02, 0xAA, 0, 0, 0, (uint8_t)(i + 1) }; WatchList::heard(m, true, -50, t); }
             WatchList::tick(t);
@@ -1313,7 +1336,7 @@ int main(int argc, char** argv) {
             if (loraType && t >= loraTypeAt) {
                 const size_t want = (t - loraTypeAt) / (2 * STEP_MS) + 1, len = strlen(loraType);
                 for (; loraTyped < want && loraTyped <= len; loraTyped++)
-                    uiLoraHomeKey(loraTyped < len ? loraType[loraTyped] : '\n', t);
+                    uiLoraChatKey(loraTyped < len ? loraType[loraTyped] : '\n', t);
             }
             uiLoraHomeTick(frame, t);
         }
@@ -1576,7 +1599,7 @@ int main(int argc, char** argv) {
         // SQUACHSIM_DIAGPAGE=N: the report's page N+1 (the first frame lays
         // out the page count, so the turn is taken on every frame after it).
     }
-    else if (screen == "colorcheck") uiColorCheckInit(frame);
+    else if (screen == "colorcheck") { Serious::plain(true); uiColorCheckInit(frame); }   // as main.cpp does
     else if (screen == "ask")        {}
     else if (screen == "icons")      {}
     else if (screen == "boot")       uiBootInit(frame);
@@ -1600,6 +1623,12 @@ int main(int argc, char** argv) {
     }
     else if (screen == "wifipass")   uiWifiPassInit(frame, "SquachNet");
     else if (screen == "petunlock")  uiPetUnlockInit(frame);
+    else if (screen == "recap") {
+        BlackBox::begin();
+        const char* ep = getenv("SQUACHSIM_EPOCH"); const char* day = getenv("SQUACHSIM_DAY");
+        if (day) seedToday(ep ? (uint32_t)strtoul(ep, nullptr, 10) : 1797447600u, atoi(day));
+        uiRecapInit(frame, engine, now);
+    }
     else if (screen == "unlock")     uiOutfitUnlockInit(frame, (uint8_t)(outfitIdx < 0 ? 2 : outfitIdx));
     else if (screen == "sysprops") {
         // The real path: a version arrives, then the release's own lines if
@@ -1752,8 +1781,8 @@ int main(int argc, char** argv) {
         SimLora::begin(lc);
         simLoraPick(lc.net);
         uiLoraHomeInit(frame);
-        uiLoraHomeSetNet(lc.net);
-        if (tabIdx == 2) uiLoraHomeShowDms();     // --tab 2: the DMs tab
+        uiLoraHomeSetTab(lc.net);
+        if (tabIdx == 2) uiLoraHomeSetTab(2);     // --tab 2: the DMs tab
     }
     else if (screen == "lorachat") {
         SimLora::Config lc;
@@ -2252,6 +2281,7 @@ int main(int argc, char** argv) {
                     else if (line.rfind("@MISS", 0) == 0) Encounters::forceMiss((uint8_t)atoi(line.c_str() + 5));
                     else if (line.rfind("@ENC", 0) == 0) Encounters::force((Encounters::Kind)atoi(line.c_str() + 4), line.find("SHINY") != std::string::npos);
                     else if (line == "@FREE") Encounters::setFree(true);
+                    else if (line == "@PEER") { static SquachMesh::Peer walkIn; walkIn.outfit = 3; uiClearSetGuest(&walkIn); }   // somebody real, at this frame
                     else if (line == "@ROLL") uiClearFreeRoll();
                     else if (line == "@PLAY") uiClearDiePlayNow();   // the waiting die goes over to be booted
                     // "@POSE n ms": he holds VisitPose n for ms milliseconds.
