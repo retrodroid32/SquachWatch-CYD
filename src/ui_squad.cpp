@@ -136,6 +136,13 @@ int bubble(TFT_eSPI& t, int x, int yb, int maxW, const char* text, bool mine, ui
     for (uint8_t k = 0; k < n; k++) { t.setCursor(bx + 6, top + 3 + k * lh); t.print(r[k]); }
     return top;
 }
+int bubbleH(TFT_eSPI& t, int maxW, const char* text, uint8_t rows) {
+    char r[7][48];
+    const int fh = t.fontHeight(), lh = fh < 12 ? fh + 1 : fh;
+    int in = maxW - 12;
+    if (in > 47 * t.textWidth("M")) in = 47 * t.textWidth("M");
+    return Theme::wrapText(t, text, in, r, rows) * lh + 5;
+}
 int words(TFT_eSPI& t, int cx, int y, int w, const char* s, uint16_t col, uint8_t rows) {
     char r[6][48];
     const int lh = t.fontHeight() + (t.fontHeight() < 12 ? 2 : 0);

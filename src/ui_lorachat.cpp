@@ -401,28 +401,35 @@ void drawTyped(TFT_eSPI& t, uint32_t now) {
 void note(uint8_t k, int top, int bot) { if (k < KEEP) { s_rowTop[k] = top; s_rowBot[k] = bot; s_rowsDrawn = k + 1; } }
 
 // Everybody's bubbles, the newest at the bottom.
+// Fork: the newest at the top and older ones under it, as the fork's list
+// always was (upstream's chat puts the newest at the bottom; asked for
+// 2026-12-31). s_scroll is how many of the newest are scrolled past.
 void drawTalk(TFT_eSPI& t, uint32_t now, int top, int foot) {
-    int yb = foot - 4;
+    int y = top + 2;
     uint8_t k = 0;
-    for (int i = s_scroll; i < s_viewN && yb > top + 8; i++, k++) {
+    const int maxW = t.width() - 52;
+    for (int i = s_scroll; i < s_viewN; i++, k++) {
         const Row* rp = rowAt(i);
         if (!rp) break;
         const Row& r = *rp;
+        MeshUi::textOn(t);
+        const int bh = MeshUi::bubbleH(t, maxW, r.text, 6);
+        if (y + 10 + bh + 3 > foot && k) break;   // the next one would not fit (the first always shows)
         const bool mine = r.mine || !strcmp(r.sender, "YOU"), fresh = !mine && !r.saved && now - r.ms < FRESH_MS;
         const uint16_t net = s_tab == 2 ? netCol(r.proto) : tabCol(s_tab);
-        MeshUi::textOn(t);
-        const int up = MeshUi::bubble(t, mine ? t.width() - 10 : 10, yb, t.width() - 52, r.text, mine,
-                                      fresh ? net : mine ? Theme::blend(Theme::BG, Theme::GREEN, 110) : Theme::blend(Theme::BG, net, 70), 6);
         t.setTextFont(1);
         char ago[8], pv[40], head[72];
         age(now, r.ms, ago, sizeof ago, r.saved);
         snprintf(head, sizeof head, "%s  %s%s%s", mine ? "YOU" : Privacy::name(r.sender, pv, sizeof pv), ago, r.chan[0] ? "  " : "", r.chan);
         const int x = mine ? t.width() - 12 - t.textWidth(head) : 12;
         t.setTextColor(mine ? Theme::GREEN : net);
-        t.setCursor(x, up - 9); t.print(head);
-        if (r.mine) drawMark(t, x - 15, up - 10, r.dmState);
-        note(k, up - 10, yb);
-        yb = up - 15;
+        t.setCursor(x, y); t.print(head);
+        if (r.mine) drawMark(t, x - 15, y - 1, r.dmState);
+        MeshUi::textOn(t);
+        MeshUi::bubble(t, mine ? t.width() - 10 : 10, -(y + 10), maxW, r.text, mine,
+                       fresh ? net : mine ? Theme::blend(Theme::BG, Theme::GREEN, 110) : Theme::blend(Theme::BG, net, 70), 6);
+        note(k, y - 1, y + 10 + bh);
+        y += 10 + bh + 7;
     }
 }
 
@@ -493,9 +500,6 @@ uint16_t uiLoraChatDmUnread() {
 }
 
 void uiLoraChatScroll(int delta) {
-#if LORACHAT_COMPOSE
-    if (s_tab != 2 || s_peer) delta = -delta;      // the newest is at the bottom there
-#endif
     s_scroll += delta;
     if (s_scroll > (int)s_viewN - 1) s_scroll = (int)s_viewN - 1;
     if (s_scroll < 0) s_scroll = 0;
@@ -536,7 +540,7 @@ void uiLoraChatTick(TFT_eSPI& t, uint32_t now) {
     if (talk && s_scroll) {                                 // looking back: how far
         char b[20];
         snprintf(b, sizeof b, "%d NEWER", s_scroll);
-        MeshUi::tag(t, t.width() / 2 + 34, foot - 8, b, Theme::VAPOR_YELLOW);
+        MeshUi::tag(t, t.width() - 6, top + 6, b, Theme::VAPOR_YELLOW);   // fork: the newer ones are above
     }
     t.fillRect(0, MeshUi::headH(), t.width(), TABS_H + 5, Theme::BG);
     drawTabs(t, tabTop(), TABS_H);

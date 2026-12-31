@@ -1352,7 +1352,7 @@ int main(int argc, char** argv) {
             if (!scrolled && t >= now + 2 * STEP_MS) {
                 scrolled = true;
                 if (const char* sc = getenv("SQUACHSIM_LORASCROLL"))
-                    for (int k = atoi(sc); k > 0; k--) { uiLoraChatTick(frame, t); uiLoraChatScroll(-1); }
+                    for (int k = atoi(sc); k > 0; k--) { uiLoraChatTick(frame, t); uiLoraChatScroll(1); }
             }
             uiLoraChatTick(frame, t);
         }
