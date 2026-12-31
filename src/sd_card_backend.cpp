@@ -20,6 +20,33 @@ void sdBusRestore() { (void)g_ownBus; }
 #else
 void sdBusRestore() { if (g_ownBus) spiAttachMISO(SPI.bus(), 19); }
 #endif
+#if !defined(SQUACHSIM) && defined(ARDUINO_ARCH_ESP32)
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <unistd.h>
+// Does the card take a write and give it back? Opening it only proves a read
+// or two. Some cards open at 20 MHz and then lose every write (upstream issue
+// #237: "cannot write to the card (is one in?)" with the card mounted), and
+// nothing ever tried them slower. A full card is not a slow one. 24 ms at
+// mount. (Upstream 6cfdfeff, for this fork's mount.)
+[[maybe_unused]] static bool cardKeeps() {
+    static const char P[] = "/sd/sqwtest.tmp";
+    uint8_t out[64], in[64];
+    for (uint8_t i = 0; i < sizeof out; i++) out[i] = (uint8_t)(i * 37 + millis());
+    int fd = ::open(P, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    bool ok = fd >= 0 && ::write(fd, out, sizeof out) == (ssize_t)sizeof out;
+    const bool full = !ok && errno == ENOSPC;
+    if (fd >= 0 && ::close(fd) != 0) ok = false;
+    if (ok) {
+        fd = ::open(P, O_RDONLY);
+        ok = fd >= 0 && ::read(fd, in, sizeof in) == (ssize_t)sizeof in && !memcmp(in, out, sizeof in);
+        if (fd >= 0) ::close(fd);
+    }
+    ::unlink(P);
+    return ok || full;
+}
+#endif
 namespace SdCardBackend {
 bool mount(uint8_t files) {
 #if defined(TWATCH_S3) || defined(CROWPANEL7) || (defined(SQW_SMALL) && !defined(CARDPUTER_ADV))
@@ -65,7 +92,14 @@ bool mount(uint8_t files) {
     // 4 MHz that was most of a frame and she crawled on the 2.8" CYD
     // (TRIAL-30). A card that will not run that fast is mounted at 4 MHz,
     // as this fork always did.
-    if (SD.begin(CS, SPI, 20000000, "/sd", files)) return true;
+    if (SD.begin(CS, SPI, 20000000, "/sd", files)) {
+        if (cardKeeps()) return true;
+        // Mounted, but a write did not come back: try it at 4 MHz.
+        SD.end();
+        const bool slow = SD.begin(CS, SPI, 4000000, "/sd", files);
+        if (slow) Serial.printf("[sd] the card lost a write at 20 MHz; at 4 it %s\n", cardKeeps() ? "keeps them" : "does too: locked?");
+        return slow;
+    }
     SD.end();
     const bool slow = SD.begin(CS, SPI, 4000000, "/sd", files);
     if (slow) Serial.println("[sd] the card would not run at 20 MHz; mounted at 4");

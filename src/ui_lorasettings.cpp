@@ -1,5 +1,6 @@
 #if defined(ESP32)
 #include <esp_heap_caps.h>
+#include "lora_meshcore.h"
 #endif
 #include <stdlib.h>
 #include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
@@ -39,7 +40,7 @@ const int BACK_X = W - 64, MORE_X = W - 126, HEAD_BTN_W = 60;
 enum Id : uint8_t {
     NONE = 0,
     // the main list
-    LISTEN, PRESET, CUSTOMFREQ, TX, HOPS, REGION, CHANNELS,
+    LISTEN, PRESET, CUSTOMFREQ, TX, HOPS, PATHHASH, REGION, CHANNELS,
     NAME, SHORTNAME, ANNOUNCE,
     MSGSOUND, SAVECHATS, LOOK,
     DETECT, ONSCREEN,
@@ -233,8 +234,17 @@ void buildMain() {
         snprintf(r.hint, sizeof r.hint, "MESHTASTIC HOP LIMIT (3 = STOCK)");
     }
     {
+        // MeshCore's path hash mode (#255): how many bytes of its key each
+        // repeater adds to a flood this board starts.
+        Row& r = add(PATHHASH, "PATH HASH");
+        const uint8_t n = Settings::loraPathHash();
+        snprintf(r.value, sizeof r.value, "%u BYTE%s", (unsigned)n, n == 1 ? "" : "S");
+        r.valCol = n == 1 ? dim(Theme::WHITE, 150) : Theme::AMBER;
+        snprintf(r.hint, sizeof r.hint, n == 1 ? "MESHCORE FLOODS (1 = STOCK)" : "MESHCORE: NEEDS NEWER REPEATERS");
+    }
+    {
         Row& r = add(REGION, "REGION");
-        static const char* const N[] = { "AUTO", "EU", "US", "AU", "TW" };
+        static const char* const N[] = { "AUTO", "EU", "US", "AU", "TW", "JP" };
         const uint8_t g = Settings::loraRegion();
         snprintf(r.value, sizeof r.value, "%s", N[g < sizeof(N) / sizeof(N[0]) ? g : 0]);
         if (s_bootRegion >= 0 && g != (uint8_t)s_bootRegion) { snprintf(r.hint, sizeof r.hint, "RESTART TO APPLY"); r.valCol = Theme::AMBER; }
@@ -633,9 +643,10 @@ void tapRow(const Row& r) {
         case CUSTOMFREQ: startEdit(Edit::CUSTOM, Settings::loraCustom()); break;
         case TX:       Settings::cycleLoraTx(); break;
         case HOPS:     Settings::cycleLoraHops(); break;
+        case PATHHASH: Settings::cycleLoraPathHash(); MeshCore::setFloodHashSize(Settings::loraPathHash()); break;
         case REGION: {
             const uint8_t g = Settings::loraRegion();
-            static const uint8_t NEXT[] = {2, 3, 1, Settings::LORA_REGION_TW, 0};
+            static const uint8_t NEXT[] = {2, 3, 1, Settings::LORA_REGION_TW, Settings::LORA_REGION_JP, 0};
             Settings::setLoraRegion(g < sizeof NEXT ? NEXT[g] : 0);
             break;
         }

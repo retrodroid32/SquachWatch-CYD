@@ -541,8 +541,9 @@ namespace Settings {
     uint8_t     loraTxDbm();
     void        cycleLoraTx();         // OFF -> 10 dBm -> 20 dBm -> 22 dBm -> OFF
     const char* loraTxName();
-    // Saved band plan at boot: 0 AUTO (time zone), 1 EU, 2 US, 3 AU, 4 TW.
+    // Saved band plan at boot: 0 AUTO (time zone), 1 EU, 2 US, 3 AU, 4 TW, 5 JP.
     constexpr uint8_t LORA_REGION_TW = 4;
+    constexpr uint8_t LORA_REGION_JP = 5;
     uint8_t     loraRegion();
     void        setLoraRegion(uint8_t r);
     uint8_t     loraFocus();
@@ -600,6 +601,11 @@ namespace Settings {
     // HOPS: the hop limit (and hop start) on every Meshtastic frame this board
     // sends, texts and the NodeInfo. 1-7, 3 by default. Key "loraHops".
     uint8_t     loraHops();
+    // MeshCore PATH HASH: bytes of its key each repeater adds to a flood this
+    // board starts, 1-3 (MeshCore's path hash mode + 1). 1 by default, which
+    // every repeater reads; 2-3 need newer ones. Key "loraPathHash". #255.
+    uint8_t     loraPathHash();
+    void        cycleLoraPathHash();
     void        cycleLoraHops();                 // 3 -> 4 ... 7 -> 1 ... 3
     // MESSAGE SOUND: the ding (T-Deck) or buzz (watch) for a new LoRa chat
     // message. ON by default. Key "loraMsgSnd".
