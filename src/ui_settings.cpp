@@ -2,6 +2,7 @@
 #include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — settings screen implementation
 #include "ui_settings.h"
+#include "daily_recap.h"
 #include "log_share.h"
 #include "sd_save.h"
 #include "ui_ask.h"
@@ -14,6 +15,7 @@
 #include <stdlib.h>     // getenv: the emulator's SQUACHSIM_SPEAKER
 #endif
 #include "wardrive.h"
+#include "gps_find.h"
 #if SQUACH_LORA
 #include "ui_lorachat.h"
 #endif
@@ -108,7 +110,7 @@ static uint8_t s_dexCaught = 0;
 // has turned off) are filtered out by visibleRows() below rather than
 // removed here, so their SettingsRow values stay stable regardless of
 // which mode is active.
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(ZLX_ESP32_2) || defined(WS_S3_AMOLED175) || defined(CORES3) || (defined(CARDPUTER_ADV) && !defined(SQUACHSIM)) || defined(NMTECH28) || defined(WAVESHARE_C5) || (defined(TAB5) && !defined(CROWPANEL_P4))
+#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(ZLX_ESP32_2) || defined(CYD40) || defined(WS_S3_AMOLED175) || defined(CORES3) || (defined(CARDPUTER_ADV) && !defined(SQUACHSIM)) || defined(NMTECH28) || defined(WAVESHARE_C5) || (defined(TAB5) && !defined(CROWPANEL_P4))
 void boardBatteryLine(char* out, size_t n);    // main.cpp: the divider on GPIO9
 #endif
 #if defined(TWATCH_S3)
@@ -160,6 +162,7 @@ static const SettingsRow ALL_ROWS[] = {
     // The owner's own WiFi names, between what the board filters out and
     // what it has been told to ignore.
     SettingsRow::MY_ALERTS,
+    SettingsRow::DAILY_RECAP,
     SettingsRow::IGNORED_DEVICES,
     SettingsRow::SNOOZE_MANAGER,
 #if defined(SENSE_CYD_APP)
@@ -766,6 +769,8 @@ static bool rowHere(SettingsRow r) {
 #if !SQW_STAR
     if (r == SettingsRow::STAR_LOOK) return false;
 #endif
+    // A CYD with no GPS wired to it (gps_find.h).
+    if (r == SettingsRow::WARDRIVE_PAGE && !gpsHere()) return false;
     // No battery to show, no lamp to switch.
     if (r == SettingsRow::LAVA_LAMP && !uiClearHasBattery()) return false;
     // The flip clock and the tubes come in cases of their own.
@@ -2135,6 +2140,10 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             snprintf(valBuf, valBufN, "%u", (unsigned)MyAlerts::count());
             value = valBuf;
             break;
+        case SettingsRow::DAILY_RECAP:
+            label = "DAILY RECAP";
+            value = DailyRecap::label();
+            break;
         case SettingsRow::IGNORED_DEVICES:
             // "IGNORED DEVICES" is the destination screen's title; the row
             // itself is shortened for the same reason TYPE FILTER above is
@@ -2144,7 +2153,7 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             snprintf(valBuf, valBufN, "%u", (unsigned)IgnoreList::count());
             value = valBuf;
             break;
-#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(ZLX_ESP32_2) || defined(WS_S3_AMOLED175) || defined(CORES3) || (defined(CARDPUTER_ADV) && !defined(SQUACHSIM)) || defined(WAVESHARE_C5) || defined(NMTECH28) || (defined(TAB5) && !defined(CROWPANEL_P4))
+#if defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MARAUDER_V8) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO) || defined(MEOWKIT) || defined(ZLX_ESP32_2) || defined(CYD40) || defined(WS_S3_AMOLED175) || defined(CORES3) || (defined(CARDPUTER_ADV) && !defined(SQUACHSIM)) || defined(WAVESHARE_C5) || defined(NMTECH28) || (defined(TAB5) && !defined(CROWPANEL_P4))
         case SettingsRow::BOARD_BATTERY:
             label = "BATTERY"; boardBatteryLine(valBuf, valBufN); value = valBuf;
             break;
@@ -2215,12 +2224,8 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
                 case Wardrive::SdState::OFF:             value = "OFF"; break;
                 case Wardrive::SdState::NO_CARD:         value = "NO CARD"; break;
                 case Wardrive::SdState::LOW_MEMORY:      value = "LOW MEMORY"; break;
-#if defined(CARDPUTER_ADV)
                 // Why it is waiting: NO GPS, FINDING 3 SATS.
                 case Wardrive::SdState::WAITING_FOR_FIX: value = Gnss::status(millis(), valBuf, valBufN); break;
-#else
-                case Wardrive::SdState::WAITING_FOR_FIX: value = "WAITING FOR FIX"; break;
-#endif
                 case Wardrive::SdState::LOGGING:
                     snprintf(valBuf, valBufN, "ON  %lu", (unsigned long)Wardrive::written());
                     value = valBuf;
@@ -2658,6 +2663,7 @@ static bool rowIsDefault(SettingsRow r) {
         case SettingsRow::UPDATE_CHECK:   return Settings::updateCheck();
         case SettingsRow::SD_SAVE:        return Settings::sdSave();
         case SettingsRow::NEWS_FEED:      return !Settings::newsFeed();
+        case SettingsRow::DAILY_RECAP:    return DailyRecap::hour() == 0;
         case SettingsRow::WATCH_QUIET_TAGS: return Settings::quietTrackers();
 #if SQW_SOUND_ROWS
         case SettingsRow::SOUND_MODE:     return Settings::soundMode() == 0;
@@ -2695,6 +2701,7 @@ static void resetRow(SettingsRow r) {
         case SettingsRow::UPDATE_CHECK:   if (!rowIsDefault(r)) Settings::toggleUpdateCheck(); break;
         case SettingsRow::SD_SAVE:        if (!rowIsDefault(r)) Settings::toggleSdSave(); break;
         case SettingsRow::NEWS_FEED:      if (!rowIsDefault(r)) Settings::toggleNewsFeed(); break;
+        case SettingsRow::DAILY_RECAP:    while (!rowIsDefault(r) && guard++ < 8) DailyRecap::cycleHour(); break;
         case SettingsRow::WATCH_QUIET_TAGS: if (!rowIsDefault(r)) Settings::toggleQuietTrackers(); break;
 #if SQW_SOUND_ROWS
         case SettingsRow::SOUND_MODE:     while (!rowIsDefault(r) && guard++ < 4) Settings::cycleSoundMode(); break;

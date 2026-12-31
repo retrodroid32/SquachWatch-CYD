@@ -93,10 +93,22 @@ class TFT_eSPI;
 // pixels instead of whole rows. A row that changed in one place used to go out
 // all 320 pixels wide; measured on real frames, a third to two thirds of what
 // the home screens sent was pixels the panel already had.
-#if SQW_FRAME_PUSH && !SQW_PUSH_DMA_ONLY && !defined(NM_CYD_C5) && defined(CONFIG_IDF_TARGET_ESP32)
+// The 2.8" Freenove S3 and the Marauder V8 do the same by DMA, from the push
+// task (-DSQW_TILE_DMA=1 in platformio.ini).
+#ifndef SQW_TILE_DMA
+#define SQW_TILE_DMA 0
+#endif
+#if SQW_FRAME_PUSH && (SQW_TILE_DMA || (!SQW_PUSH_DMA_ONLY && !defined(NM_CYD_C5) && defined(CONFIG_IDF_TARGET_ESP32)))
   #define SQW_PUSH_TILES 1
 #else
   #define SQW_PUSH_TILES 0
+#endif
+// The 3.5" and 4" screens say which line they are refreshing, and so do the two
+// above: the squares go out round it (beamBegin(), below).
+#if SQW_PUSH_TILES && (defined(CYD35) || SQW_TILE_DMA || defined(SQW_PUSH_PANEL_TEST))
+  #define SQW_PUSH_BEAM 1
+#else
+  #define SQW_PUSH_BEAM 0
 #endif
 #if defined(NM_CYD_C5) || SQW_PUSH_DMA_ONLY
   #define SQW_PUSH_ASYNC 1
@@ -217,6 +229,14 @@ bool available();
 void setEnabled(bool on);
 bool enabled();
 
+#if SQW_PUSH_BEAM
+// No tearing: from here on nothing that moves is sent while the refresh is
+// going through it. `line` asks the panel which line it is on, along its
+// long side. False, and nothing changes, if the answers make no sense: a
+// panel that does not say, or whose data line back is not connected.
+bool beamBegin(int (*line)());
+#endif
+
 // Forget what the panel shows, so the next push sends every row. Call it
 // after anything that could have drawn on the panel without going through
 // push(): a rotation, a fall-back to the ordinary push.
@@ -277,5 +297,15 @@ void busUnlock();
 // flight, the radio let in between its chunks). A caller that needs that hold
 // for a register-fed transfer takes one only when this is false.
 bool pushHoldsBus();
+
+#if defined(NM_CYD_C5)
+// SPECTRUM's strips, which are not a frame: the strip is on its way when
+// stripSend() returns, so leave it alone until the next one or stripWait().
+// False: the driver would not start, send it some other way. stripWait() gives
+// the bus back too, so call it before anything else uses that: touch, or the
+// radio's capture, which takes the memory the strip is in.
+bool stripSend(TFT_eSPI& tft, int32_t x, int32_t y, int32_t w, int32_t n, const uint16_t* px);
+void stripWait(TFT_eSPI& tft);
+#endif
 
 }  // namespace FramePush

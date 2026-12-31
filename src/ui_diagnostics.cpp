@@ -17,6 +17,7 @@
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "unknown"
 #endif
+#include "gps_find.h"
 #if defined(CYD_GPS)
 #include "sd_row.h"   // degreesText() for the FIX line
 #endif
@@ -143,7 +144,9 @@ void uiDiagnosticsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, co
                      pct, used, total);
     }
 #if defined(CYD_GPS)
-    if (info.gpsShown) {
+    // One line for whoever is wiring one up and wondering.
+    if (info.gpsShown && !gpsHere()) y = drawLine(t, y, Theme::CYAN, "GPS:", "none heard");
+    else if (info.gpsShown) {
         if (info.gpsGood == 0)
             y = drawLine(t, y, Theme::CYAN, "GPS:", "no data from the module");
         else

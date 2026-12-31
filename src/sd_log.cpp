@@ -11,6 +11,7 @@
 #include "clock.h"
 #include "alley_bg.h"
 #include "pack_shelf.h"
+#include "gps_find.h"
 #if defined(CYD_GPS)
 #include "gnss.h"
 #endif

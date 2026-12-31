@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "detection.h"
 
-// Fork: the LOG on one kind only (a home-screen pill); uiLogInit() without
+// The LOG on one kind only (DAILY RECAP's rows); uiLogInit() without
 // back clears it.
 void uiLogSetType(DetectionType t);
 void uiLogInit(TFT_eSPI& t, bool back = false);   // back: from a row's card, the list where it was

@@ -1,4 +1,5 @@
 // SquachWatch-CYD -- HEAP PROBE. See include/heap_probe.h.
+#include "serial_flush.h"
 #include "heap_probe.h"
 #if SQW_HEAP_PROBE
 #include <Arduino.h>
@@ -48,7 +49,7 @@ static void dumpAround(const char* why, const char* where) {
         for (int i = 0; i < 16; i++) Serial.printf(" %02x", p[row * 16 + i]);
         Serial.println();
     }
-    Serial.flush();
+    serialFlush();
 }
 
 static bool sane(uint32_t v) { return (v & ~3u) >= 12 && (v & ~3u) < 0x800000; }
@@ -107,7 +108,7 @@ void at(const char* where) {
         } else if (!s_watching && ++s_still >= 400) {
             s_watching = true;
             Serial.printf("[heap] still for 400 checks: hardware watch on %p, both cores\n", (void*)s_hdr3);
-            Serial.flush();
+            serialFlush();
             watchBothCores((void*)s_hdr3);
         }
     }
@@ -121,7 +122,7 @@ void at(const char* where) {
                   ext ? "" : "PSRAM ", in ? "" : "internal", where, s_lastOk);
     if (!ext) heap_caps_check_integrity(MALLOC_CAP_SPIRAM, true);
     if (!in)  heap_caps_check_integrity(MALLOC_CAP_INTERNAL, true);
-    Serial.flush();
+    serialFlush();
 }
 
 void noteAlloc(const char* what, const void* p, unsigned size) {

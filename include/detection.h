@@ -225,7 +225,7 @@ extern char g_bootRadioLine[192];     // how the radios started this boot
 extern volatile bool g_sniffMuted;
 uint32_t advertsSeen();      // adverts the radio has handed over since boot, seatbelt or not
 const volatile uint32_t* advertKinds();   // [ind, direct, scan, nonconn, other] since boot
-// The scan window, 1..100 of the 100 ms interval, changed live: WINDOW N on
+// The scan window, a percent of the scan's turn (SCAN_TURN_MS), changed live: WINDOW N on
 // the console. For pricing the WiFi/Bluetooth radio-time trade on the bench.
 void     setScanWindow(uint8_t w);
 // The window the scan runs at when nothing special is going on, and the
@@ -462,6 +462,10 @@ public:
     bool     detectionPaused() const;
     void     startUpdateRadio();
     void     stopUpdateRadio();
+    // More received packets at once, for a download on a board that keeps to two (detection.cpp). Between
+    // startUpdateRadio() and the join; back to two once the download is over and the frame is home.
+    void     wifiRoom(bool more);
+    static bool wifiRoomy();
     // The watch's duty cycle: WiFi off (and BLE scanning too, if asked)
     // until wakeRadios(). False when something else owns the radio.
     bool     restRadios(bool bleToo);

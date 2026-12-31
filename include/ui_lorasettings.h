@@ -1,30 +1,24 @@
 #include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
-// SquachWatch-CYD — LORA SETTINGS, the T-Deck's LoRa settings page.
+// SquachWatch-CYD — LORA SETTINGS, on the T-Deck and the L2 Pro.
 //
-// Reached ONLY from the LORA page (the menu icon in its top-left corner, where
-// the main screen keeps its settings button), and BACK returns there. The main
-// Settings keeps its own LoRa rows as they were. Asked for 2026-10-21: "a
-// settings page for the LoRa dashboard so we can set everything".
+// Reached only from SETTINGS on the LORA page, and BACK returns there. The
+// main Settings keeps its own LoRa rows as they were.
 //
-// One scrolling list, 320x240, in the LORA page's 6x8 font, by section:
-//   NETWORK     LISTEN, MESHTASTIC PRESET, CUSTOM (a frequency of your own,
-//               typed: "915.0" or "915.0 250 11 5"), TX POWER, HOPS, REGION,
-//               CHANNELS >
-//   NAME        NAME, SHORT NAME (typed on the keyboard), ANNOUNCE NAME
-//   CHATS       MESSAGE SOUND
-//   DETECTIONS  SQUACHWATCH DETECTIONS (ON / OFF ON LORA PAGE / OFF),
-//               ON-SCREEN DETECTIONS
-//   LOOKUPS     ONLINE LOOKUPS and its three switches
-//   CLEAN UP    CLEAR CHATS, FORGET NAMES (a second tap on CONFIRM? does it)
-// CHANNELS opens a second list of the decoders' channel keys: add one (name,
-// then key, on the keyboard) or remove one of the user's; a saved key is only
-// ever shown as its first and last four characters.
+// Six cards, each opening a page of its own that fits without scrolling:
+//   RADIO     LISTEN TO, PRESET, REGION, OWN FREQUENCY (typed: "915.0" or
+//             "915.0 250 11 5")
+//   SENDING   POWER, HOPS, YOUR NAME, SHORT NAME, SAY YOUR NAME
+//   CHANNELS  the decoders' channel keys: a list, and a page for each one.
+//             A saved key is only ever shown as its first and last four
+//             characters
+//   CHATS     MESSAGE SOUND, KEEP CHATS, CLEAR CHATS, FORGET NAMES
+//   SCREEN    LOOK, ALERTS HERE, DETECTIONS
+//   LOOKUPS   ONLINE LOOKUPS and its three switches
+// ON and OFF flip where they are; a card with more answers opens a page with
+// all of them as buttons. What is typed has a page too, with CANCEL and SAVE:
+// Enter saves, and an empty line means the default.
 //
-// Scrolls by a finger's drag, or by W and S on the keyboard. A NAME row
-// tapped turns into an edit line: Enter saves, Backspace deletes, an empty
-// line means the default, and a tap anywhere else cancels.
-//
-// Built with SQUACH_LORA on the T-Deck, and in the emulator (SQUACH_LORA_FAKE).
+// Built with SQUACH_LORA on those two, and in the emulator (SQUACH_LORA_FAKE).
 #pragma once
 #include <TFT_eSPI.h>
 #include <stdint.h>
@@ -34,6 +28,12 @@ enum class LoraSetHit : uint8_t { NONE = 0, BACK };
 // `fresh`: from the LORA page (top of the main list); false keeps where it
 // was, for coming back from an ALERT card.
 void       uiLoraSettingsInit(TFT_eSPI& t, bool fresh);
+// After Init, from a button that needs something set first: SENDING when
+// sending is off, and when there is no other channel to send on, the open
+// MeshCore ones to pick from, or the list for Meshtastic, which has no such
+// thing. BACK on that page leaves for where the button was.
+enum class LoraSetDoor : uint8_t { SENDING, CHANNELS, OPEN_MESHCORE };
+void       uiLoraSettingsOpenAt(LoraSetDoor d, uint32_t now);
 // `resting`: whether WiFi and Bluetooth scanning are resting right now
 // (DetectionEngine::radiosResting()), for the DETECTIONS row to say so.
 void       uiLoraSettingsTick(TFT_eSPI& t, uint32_t now, bool resting);

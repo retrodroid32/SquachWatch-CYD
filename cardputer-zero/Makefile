@@ -208,7 +208,7 @@ UI_SRCS := $(SRC)/theme.cpp \
             $(SRC)/news_feed.cpp \
             $(SRC)/show_memory.cpp \
             $(SRC)/ui_zone.cpp \
-            $(SRC)/ui_diary.cpp \
+            $(SRC)/ui_diary.cpp $(SRC)/daily_recap.cpp \
             $(SRC)/ui_hunt.cpp \
             $(SRC)/ui_outfit.cpp \
             $(SRC)/ui_outfit_unlock.cpp \
@@ -484,7 +484,7 @@ $(OBJ_DIR)/gen/ui_clear.cpp: $(SRC)/ui_clear.cpp tools/fw_patch.py Makefile
 	@$(FW_PATCH) $< $@ \
 	  '#if SQUACH_LORA && (defined(TWATCH_S3) || defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))' '#if SQUACH_LORA   // CM0: the LORA pill (see Makefile)' \
 	  '3:#if SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))' '#if SQUACH_LORA   // CM0: the LORA pill (include, tiles, draw)' \
-	  '                          || Settings::loraListen() != 0   // the LORA pill is up whenever the radio is on (2026-10-15)' \
+	  '                          || (!SQW_LORA_BUTTON && Settings::loraListen() != 0)   // the LORA pill, where it is not a button' \
 	  '                          // CM0: the tiles stay on the top row, beside the pill (iconMargin below)' \
 	  '                               + (gpsLabelShown() ? gpsLabelW() + 2 : 0)   // the GPS label, left of the icons' \
 	  "$$GPS_MARGIN_CM0" \
@@ -617,10 +617,11 @@ $(OBJ_DIR)/cm0/lora_sniffer.o: $(OBJ_DIR)/gen/lora_sniffer.cpp Makefile $(VERSIO
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -iquote $(SRC) -MMD -MP -c $< -o $@
 
-# ui_lorasettings.cpp: upstream's LORA SETTINGS page itself (docs/LORA_PARITY.md
-# gap 4), T-Deck-only there. Its rows, values and every change are upstream's
-# code; only the panel (170 rows, not 240), the bar's touch wording, and a
-# few accessors for the CM0's key cursor (src/cm0/lora_home.cpp) differ.
+# ui_lorasettings.cpp: LORA SETTINGS as one list (docs/LORA_PARITY.md gap 4),
+# kept here from before upstream's page became cards to touch: this board has
+# keys and no touch, and a list with a cursor suits them. Made from
+# src/cm0/ui_lorasettings_list.inc, with the panel (170 rows, not 240), the
+# bar's wording and a few accessors for the key cursor (src/cm0/lora_home.cpp).
 define LORASET_CM0_API
 bool uiLoraSettingsEditing() { return s_edit != Edit::NONE; }
 
@@ -649,7 +650,7 @@ void cm0LoraSetPress(int i, uint32_t now) {   // uiLoraSettingsTap's row branch
 void cm0LoraSetCancelEdit() { cancelEdit(); status("NOT SAVED"); }
 endef
 export LORASET_CM0_API
-$(OBJ_DIR)/gen/ui_lorasettings.cpp: $(SRC)/ui_lorasettings.cpp tools/fw_patch.py Makefile
+$(OBJ_DIR)/gen/ui_lorasettings.cpp: src/cm0/ui_lorasettings_list.inc tools/fw_patch.py Makefile
 	@mkdir -p $(dir $@)
 	@$(FW_PATCH) $< $@ \
 	  '#if (SQUACH_LORA && (defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO))) || SQUACH_LORA_FAKE' '#if SQUACH_LORA   // CM0: LORA SETTINGS (see Makefile)' \

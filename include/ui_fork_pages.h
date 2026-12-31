@@ -1,6 +1,5 @@
 // SquachWatch-CYD — the fork's extra pages (TRIAL-43):
 //   FORK EXTRAS  (Settings) the switches of fork_extras.h and the doors below
-//   RECAP        the last 24 hours by kind; a tap on a kind opens its LOG list
 //   SQUAD MAP    the squad's pins (fork_squad.h) around this board's fix
 //   SNAKE        the ARCADE's own game, when the card has none
 #pragma once
@@ -18,13 +17,6 @@ void      uiExtrasInit(TFT_eSPI& t);
 void      uiExtrasTick(TFT_eSPI& t, uint32_t now);
 ExtrasRow uiExtrasHit(TFT_eSPI& t, int x, int y);
 void      uiExtrasScroll(int delta);
-
-// RECAP: counted when it opens.
-void uiRecapInit(TFT_eSPI& t, const DetectionEngine& eng, uint32_t now);
-void uiRecapTick(TFT_eSPI& t, uint32_t now);
-// BACK, a kind (its LOG list), or NONE.
-enum class RecapHit : uint8_t { NONE, BACK, KIND };
-RecapHit uiRecapHit(TFT_eSPI& t, int x, int y, DetectionType& kind);
 
 void uiSquadMapInit(TFT_eSPI& t);
 void uiSquadMapTick(TFT_eSPI& t, uint32_t now);

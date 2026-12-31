@@ -26,7 +26,7 @@ static const char* const NAME[TILES] = { "ALERTS", "SQUACHY", "SCREEN", "TOOLS",
 // Every row, by button. BACK ends one. A row is in one place only; the pages
 // some of them open are the lists' own (DESK_ROWS, SOUND_ROWS...).
 static const SettingsRow ROWS[] = {
-    SettingsRow::TURNED_OFF, SettingsRow::DETECTION_FILTER, SettingsRow::CONFIDENCE, SettingsRow::ALERT_RULES /* fork */, SettingsRow::WATCH_TARGET, SettingsRow::MY_ALERTS,
+    SettingsRow::TURNED_OFF, SettingsRow::DETECTION_FILTER, SettingsRow::CONFIDENCE, SettingsRow::ALERT_RULES /* fork */, SettingsRow::WATCH_TARGET, SettingsRow::MY_ALERTS, SettingsRow::DAILY_RECAP,
     SettingsRow::IGNORED_DEVICES, SettingsRow::AUTO_QUIET,
 #if !defined(TWATCH_S3)
     SettingsRow::ALERT_CARD,
@@ -395,7 +395,10 @@ static void status(uint8_t c, char* b, size_t n) {
 #endif
                 "DESK CLOCK", "LOW POWER",
             };
-            snprintf(b, n, "%s", Wardrive::enabled() ? "WARDRIVE ON" : IN[(s_nowMs / 2500) % (sizeof IN / sizeof IN[0])]); return;
+#if defined(CYD_GPS) || defined(TWATCH_S3)      // the CYD's web version has no wardrive log to ask
+            if (Wardrive::enabled()) { snprintf(b, n, "WARDRIVE ON"); return; }
+#endif
+            snprintf(b, n, "%s", IN[(s_nowMs / 2500) % (sizeof IN / sizeof IN[0])]); return;
         }
         case TROPHIES: snprintf(b, n, "%u CAUGHT", (unsigned)s_dexCaught); return;
         case SQUAD:    content(SettingsRow::SQUACHMESH, vb, sizeof vb, l, v); break;

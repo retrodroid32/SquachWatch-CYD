@@ -241,6 +241,8 @@ messages; since v1.24.0 those are logged as `DRONE` too, named by the
 serial in the pack. A third kind speaks over **WiFi NAN** (also called
 WiFi Aware) on channel 6: a service discovery frame for
 `org.opendroneid.remoteid` with the same pack inside. That one is read too.
+Parrot's drones send the pack in their beacons as well, but under Parrot's own
+address block (`90:3A:E6`); those are read since v2.0.
 
 **Source:** [ASTM F3411 spec](https://www.astm.org/f3411-22.html) +
 [Eye Spy](https://simeononsecurity.com/articles/eye-spy-passive-surveillance-detector-esp32-2026/).
@@ -655,7 +657,7 @@ plenty of things that are not a Pineapple produce one.
 
 Only on a board with a LoRa radio (`SQUACH_LORA`), and only while that radio
 is listening on a LoRaWAN profile: set **LORA** to LORAWAN (WATCH SETTINGS on
-the T-Watch; Settings > TOOLS, or LORA SETTINGS > LISTEN, on the T-Deck
+the T-Watch; Settings > TOOLS, or LORA SETTINGS > RADIO > LISTEN TO, on the T-Deck
 Plus). The mesh chats go quiet while it listens there. Everything else on
 this page is WiFi or Bluetooth; this one comes from the sniffer in
 `docs/LORA.md`. Its counter tile reads LWAN.

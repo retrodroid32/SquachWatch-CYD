@@ -679,5 +679,22 @@ int main() {
         ck("survives save and load", back.load(buf, n) && back.fresh(a, 10) && !back.fresh(b, 10));
     }
 
+    suite("The version a board says it runs");
+    {
+        uint8_t v[3] = { 0, 0, 0 };
+        ck("a release's number is read", parseVersion("v1.56.0", v) && v[0] == 1 && v[1] == 56 && v[2] == 0);
+        // A test build is called by its commit. "8a67ecb" went out to the
+        // squad as 8.0.0, and everybody was told of an update.
+        static const char* const NOT[] = { "8a67ecb", "62ab3e1", "12", "1.5", "1.56.x", "1.300.0", "lab-8a67ecb", "", nullptr };
+        bool none = true, clean = true;
+        for (const char* n : NOT) {
+            uint8_t w[3] = { 0, 0, 0 };
+            if (parseVersion(n, w)) none = false;
+            if (w[0] | w[1] | w[2]) clean = false;
+        }
+        ck("a commit's name is not a version", none);
+        ck("and leaves nothing behind", clean);
+    }
+
     return report();
 }
