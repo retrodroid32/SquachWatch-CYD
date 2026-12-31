@@ -1,2 +1,2 @@
-V151-TRIAL-58R1
-LoRa chats scroll back through every kept message (Meshtastic and MeshCore), and keep their place after an alert
+V151-TRIAL-58R2
+LoRa chats: newest message at the top again (Meshtastic, MeshCore, private), plus full scroll-back and place kept after an alert
