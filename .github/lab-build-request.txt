@@ -1,2 +1,2 @@
-V151-TRIAL-58
-Upstream Dec 30 merge (82 commits): new LoRa page/chats/settings cards, LORA button on T-Deck, upstream DAILY RECAP; JAPAN and PATH HASH on the new cards
+V151-TRIAL-58R1
+LoRa chats scroll back through every kept message (Meshtastic and MeshCore), and keep their place after an alert

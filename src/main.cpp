@@ -5214,6 +5214,7 @@ static void enterDesk();
 // pages is entered, so a stale one can never bounce a later BACK.
 static AppState s_backToLora = AppState::CLEAR;
 static void enterLoraChat();
+static void resumeLoraChat();
 static void enterLoraHome();
 static void enterLoraSettings(bool fresh);
 static bool onLoraPage() {
@@ -5367,7 +5368,7 @@ static void enterClear() {
 #endif
         if (to == AppState::LORA_HOME)          { enterLoraHome(); return; }
         if (to == AppState::LORA_SETTINGS)      { enterLoraSettings(false); return; }
-        if (to == AppState::LORA_CHAT)          { enterLoraChat(); return; }
+        if (to == AppState::LORA_CHAT)          { resumeLoraChat(); return; }   // fork: where the scroll was
     }
 #endif
     Settings::deskActive(false);
@@ -7333,6 +7334,17 @@ static void enterLoraChat() {
     state = AppState::LORA_CHAT;
     transitionStart = millis();
     uiLoraChatInit(*canvas);
+}
+// Fork: back to the chats from an alert, the tab and the scroll as they were
+// (asked for 2026-12-31; it started at the top again).
+static void resumeLoraChat() {
+    loraTurnIn();
+#if SQW_LORA_PAGES
+    s_backToLora = AppState::CLEAR;
+#endif
+    state = AppState::LORA_CHAT;
+    transitionStart = millis();
+    uiLoraChatResume(*canvas);
 }
 static void enterLoraHome() {
 #if SQW_LORA_PAGES
