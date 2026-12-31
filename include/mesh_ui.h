@@ -28,6 +28,8 @@ void key(TFT_eSPI& t, int x, int y, int w, int h, const char* s, bool lit = fals
 // A bubble standing on row yb (or hanging from -yb), at x, or ending there if
 // it is yours. Returns its top row. In whatever font is on.
 int  bubble(TFT_eSPI& t, int x, int yb, int maxW, const char* text, bool mine, uint16_t fill, uint8_t rows = 3);
+// How tall that bubble would be, drawing nothing (fork: for lists drawn top down).
+int  bubbleH(TFT_eSPI& t, int maxW, const char* text, uint8_t rows = 3);
 // Text wrapped to w and middled on cx. Returns the row under it.
 int  words(TFT_eSPI& t, int cx, int y, int w, const char* s, uint16_t col, uint8_t rows = 5);
 
