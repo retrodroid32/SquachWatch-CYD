@@ -426,7 +426,9 @@ jobs:
           SQW_FROZEN_READY="$READY" SQW_TAG="$TAG" python tools/boards.py frozen fw
 
       - name: Fetch the Cardputer Zero app
-        if: env.IS_LAB != 'true'
+        # Fork: only upstream builds the Cardputer Zero app, and this fork's
+        # flasher does not offer it, so neither step runs here.
+        if: env.IS_LAB != 'true' && github.repository == 'skizzophrenic/SquachWatch-CYD'
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -434,7 +436,7 @@ jobs:
           path: .
 
       - name: Warn when the Cardputer Zero app is missing
-        if: env.IS_LAB != 'true'
+        if: env.IS_LAB != 'true' && github.repository == 'skizzophrenic/SquachWatch-CYD'
         run: |
           test -s squachwatch-cardputer-zero_arm64.deb ||
             echo "::warning::No Cardputer Zero app this release: the flasher's download link will fail until the next one."
