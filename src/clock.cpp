@@ -1,9 +1,12 @@
 // SquachWatch-CYD — wall-clock time. See clock.h.
+#include "fastmem.h"
 #include "serial_hello.h"
 #include "serial_drain.h"
 #include "sdr_radio.h"
 #include "clock.h"
+#include "sd_save.h"
 #include "scan_num.h"
+#include "decimal_text.h"   // GPS FAKE
 #ifndef SQW_ENV
 #define SQW_ENV "unknown"   // the emulator; extra_script.py sets it for a board
 #endif
@@ -47,6 +50,7 @@ void consoleFrameShot();     // main.cpp: SENSE SHOT
 #include "lora_sniffer.h" // LORA ..., the radio (a no-op on a board without one)
 #include "tag_ring.h"     // RING NAME <text>, for the bench
 #include "art_packs.h"    // PACK LS / PACK PUT, from the flasher page
+bool consoleCardAway() __attribute__((weak));   // main.cpp: HUMAN SENSING has the card unmounted (a board short of memory)
 // THEATER PLAY / PICK: the show's (ui_signal.cpp), where a build has it
 __attribute__((weak)) void uiSignalConsoleFilm(const char*);
 __attribute__((weak)) void uiSignalConsolePick(int);
@@ -353,6 +357,12 @@ void formatEpochStamp(uint32_t epoch, char* out, size_t n) {
         snprintf(out, n, "%d/%d", then.tm_mon + 1, then.tm_mday);
 }
 
+void stampAsSet(char* s, size_t n) {
+    if (Settings::clock24Hour() || !trusted() || strlen(s) != 5 || s[2] != ':') return;
+    const int h = atoi(s), m = atoi(s + 3);
+    snprintf(s, n, "%d:%02d %s", h % 12 ? h % 12 : 12, m, h < 12 ? "AM" : "PM");
+}
+
 // ---- the calendar ------------------------------------------------------
 uint8_t  hour()    { struct tm t; return localNow(t) ? (uint8_t)t.tm_hour : 0; }
 uint8_t  minute()  { struct tm t; return localNow(t) ? (uint8_t)t.tm_min  : 0; }
@@ -387,6 +397,12 @@ void formatDate(char* out, size_t n) {
     struct tm t;
     if (!localNow(t)) { snprintf(out, n, "NO DATE YET"); return; }
     snprintf(out, n, "%s %s %d", DAY_NAMES[t.tm_wday], MONTH_NAMES[t.tm_mon], t.tm_mday);
+}
+
+void shortDate(char* out, size_t n) {
+    struct tm t;
+    if (!localNow(t)) { out[0] = 0; return; }
+    snprintf(out, n, "%s %d", MONTH_NAMES[t.tm_mon], t.tm_mday);
 }
 
 void formatTime(char* out, size_t n, bool twelveHour, bool* pm) {
@@ -446,6 +462,7 @@ static const Zone ZONES[] = {
     { "QUEENSLAND",  "AEST-10" },                         // Brisbane: AUS EASTERN's hour, no summer time
     { "AUS CENTRAL", "ACST-9:30ACDT,M10.1.0,M4.1.0/3" },
     { "DARWIN",      "ACST-9:30" },
+    { "TAIWAN",      "TST-8" },
 };
 static const uint8_t ZONES_N = sizeof(ZONES) / sizeof(ZONES[0]);
 
@@ -456,7 +473,7 @@ static const uint8_t ORDER[] = {
     21, 22, 23, 7, 8, 9, 24,             // Mexico to Argentina
     10, 11, 25, 12, 26, 13, 28, 27,      // UTC, UK, Africa, Europe, Israel
     29, 14, 30, 31, 15, 32, 33,          // Turkey to SE Asia
-    16, 34, 19, 35, 17,                  // China to Japan
+    16, 39, 34, 19, 35, 17,              // UTC+8 zones through Japan
     38, 37, 36, 18, 20,                  // Australia, New Zealand
 };
 static_assert(sizeof(ORDER) == ZONES_N, "every zone once in ORDER");
@@ -693,6 +710,10 @@ void pollSerial() {
             Serial.printf("[who] board=%s version=%s\n", SQW_ENV, FIRMWARE_VERSION);
             continue;
         }
+        if (strncasecmp(line, "FASTMEM", 7) == 0) {   // the faster memory's own test (fastmem.h)
+            if (!FastMem::console(line + 7)) serialSay(FastMem::status());
+            continue;
+        }
         if (strcasecmp(line, "HELP") == 0)  { SerialHello::help(serialSay); continue; }
         if (strcasecmp(line, "HELLO") == 0) { g_consoleHello = 1; continue; }
         if (strcasecmp(line, "CRASH") == 0) { g_consoleHello = 2; continue; }
@@ -756,18 +777,18 @@ void pollSerial() {
             continue;
         }
         if (strncasecmp(line, "CLOCK ", 6) == 0) {
-            // CLOCK <font 0-1> <size 0-3> <backdrop 0-6>: the desk clock's
+            // CLOCK <font 0-3> <size 0-3> <backdrop 0-6>: the desk clock's
             // look, set from the bench, so its frame time can be measured for
             // each without a finger on the glass.
             int f = -1, z = -1, b = -1;
-            int fzb[3]; if (ScanNum::ints(line + 6, fzb, 3) && ((f = fzb[0]), (z = fzb[1]), (b = fzb[2]), true) && f >= 0 && f < 2 && z >= 0 && z < 4 && b >= 0 && b < 7) {
-                for (int g = 0; g < 2 && Settings::clockFont() != f; g++)     Settings::cycleClockFont();
+            int fzb[3]; if (ScanNum::ints(line + 6, fzb, 3) && ((f = fzb[0]), (z = fzb[1]), (b = fzb[2]), true) && f >= 0 && f < 4 && z >= 0 && z < 4 && b >= 0 && b < 7) {
+                for (int g = 0; g < 4 && Settings::clockFont() != f; g++)     Settings::cycleClockFont();
                 for (int g = 0; g < 4 && Settings::clockSize() != z; g++)     Settings::cycleClockSize();
                 for (int g = 0; g < 7 && Settings::clockBackdrop() != b; g++) Settings::cycleClockBackdrop();
                 Serial.printf("[clock] look: %s, %s, %s\n", Settings::clockFontName(),
                               Settings::clockSizeName(), Settings::clockBackdropName());
             } else {
-                Serial.println("[clock] CLOCK <font 0-1> <size 0-3> <backdrop 0-6>");
+                Serial.println("[clock] CLOCK <font 0-3> <size 0-3> <backdrop 0-6>");
             }
             continue;
         }
@@ -796,6 +817,14 @@ void pollSerial() {
         // Art packs onto the card, from the flasher page (include/art_packs.h).
         // PUT takes over the port until the file is in, so it runs here and
         // not on a flag for later: the file's bytes are next in line.
+        // HUMAN SENSING lets go of the card on a board short of memory, and
+        // these then found no packs and could not write ("is one in?": #237).
+        // It is left first, and the card is back a few seconds later; the
+        // flasher page asks again every two seconds until it hears "ls end".
+        if ((strncasecmp(line, "PACK ", 5) == 0 || strncasecmp(line, "THEATER ", 8) == 0) && ::consoleCardAway && ::consoleCardAway()) {
+            Serial.println("[sd] the card is back in a moment: leaving HUMAN SENSING. Ask again");
+            continue;
+        }
         if (strcasecmp(line, "PACK LS") == 0) { ArtPacks::list(); continue; }
 #if !defined(SQW_STEPPING_STONE)   // fork: no films on the classic two-slot builds
         if (strcasecmp(line, "THEATER LS") == 0) { ArtPacks::listTheater(); continue; }
@@ -919,7 +948,7 @@ void pollSerial() {
                              strcasecmp(w, "WAVE") == 0 ? 5 : strcasecmp(w, "SHRUG") == 0 ? 6 : strcasecmp(w, "HIPS") == 0 ? 7 :
                              strcasecmp(w, "SCRATCH") == 0 ? 8 : strcasecmp(w, "POINT") == 0 ? 9 : -1;
             if (k >= 0) { Pet::meatyAct(k); Serial.printf("[meaty] %s (if he is the pet on screen)\n", w); }
-            else Serial.println("[meaty] MEATY IGLOO | DOG | SHAKE | SPLIT | DANCE | WAVE | SHRUG | HIPS | SCRATCH | POINT");
+            else Serial.println("[meaty] MEATY IGLOO, DOG, SHAKE, SPLIT, DANCE...");
             continue;
         }
         if (strcasecmp(line, "BALL") == 0)    { g_consoleBall = true; continue; }
@@ -982,11 +1011,9 @@ void pollSerial() {
         if (strcasecmp(line, "GPS RAW") == 0)    { g_consoleGps = 10; continue; }
         if (strncasecmp(line, "GPS FAKE ", 9) == 0) {
             // Decimal degrees, e.g. GPS FAKE 40.7128 -74.0060.
-            const double la = atof(line + 9);
             const char* sp = strchr(line + 9, ' ');
-            const double lo = sp ? atof(sp + 1) : 0;
-            g_consoleFakeLat7 = (int32_t)(la * 10000000.0);
-            g_consoleFakeLon7 = (int32_t)(lo * 10000000.0);
+            g_consoleFakeLat7 = decimalText(line + 9, 7);
+            g_consoleFakeLon7 = sp ? decimalText(sp + 1, 7) : 0;
             g_consoleGps = 4;
             continue;
         }
@@ -1009,7 +1036,7 @@ void pollSerial() {
             else if (strncasecmp(line + 10, "PLAY", 4) == 0) uiClearDiePlayNow();   // the waiting die goes over to be booted
             else if (k >= 0 && k < (int)Encounters::Kind::COUNT) {
                 Encounters::force((Encounters::Kind)k, strcasestr(line, "SHINY") != nullptr);
-            } else Serial.println("[encounter] ENCOUNTER 0-9: DRIFTER GOBLIN ICONS ZOOMIES KAIJU LOST TWIN ABDUCT ELDER MIMIC");
+            } else Serial.println("[encounter] ENCOUNTER 0-9");
             continue;
         }
         // WIGLEKEY <WiGLE's "Encoded for use" value>, from the flasher page:
@@ -1031,7 +1058,7 @@ void pollSerial() {
             else if (WigleUp::setKey(v)) Serial.printf("[wigle] key saved for %s\n", WigleUp::keyName());
             else Serial.println("[wigle] key refused: not WiGLE's Encoded for use value");
 #else
-            Serial.println("[wigle] no upload on this board: use the flasher page's UPLOAD TO WIGLE");
+            Serial.println("[wigle] not here: use the flasher page");
 #endif
             continue;
         }
@@ -1086,7 +1113,11 @@ void pollSerial() {
                 if (i >= 0 && i < (long)zoneCount()) found = (int)i;
             } else {
                 for (uint8_t i = 0; i < zoneCount(); i++)
-                    if (strcasecmp(arg, zoneName(i)) == 0) { found = i; break; }
+                    if (strcasecmp(arg, zoneName(i)) == 0 ||
+                        (strcasecmp(arg, "Asia/Taipei") == 0 && strcmp(zoneName(i), "TAIWAN") == 0)) {
+                        found = i;
+                        break;
+                    }
             }
             if (found >= 0) {
                 Settings::setTimeZone((uint8_t)found);
@@ -1186,7 +1217,7 @@ void pollSerial() {
             const char* arg = line + 4;
             while (*arg == ' ') arg++;
             if (!FramePush::available()) {
-                Serial.println("[push] not built for this board -- the ordinary push is the only one");
+                Serial.println("[push] not on this board");
             } else if (strncasecmp(arg, "ON", 2) == 0) {
                 FramePush::setEnabled(true);
                 Serial.println("[push] overlapped push on");
@@ -1202,6 +1233,10 @@ void pollSerial() {
         } else if (strncasecmp(line, "LOG", 3) == 0) {
             logDump();
 #if defined(ARDUINO_ARCH_ESP32)
+#if SQW_SD_SAVE
+        } else if (strncasecmp(line, "SAVE", 4) == 0) {
+            SdSave::console(line[4] == ' ' ? line + 5 : "");
+#endif
         } else if (strncasecmp(line, "MEM", 3) == 0) {
             // Where the RAM actually is: the heap, the spare room at the
             // bottom of every task's stack, and how full the settings store

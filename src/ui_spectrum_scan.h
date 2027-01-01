@@ -17,13 +17,14 @@ static uint16_t glow(int v) {       // softer than heat(): the close-up's own
     static const uint16_t st[] = { rgb(18, 16, 36), rgb(74, 26, 120), rgb(214, 44, 124), rgb(255, 168, 72), rgb(255, 246, 222) };
     return ramp(st, 5, v / 78.f);
 }
-static int chip(const char* s, int x, int y, int z, uint16_t c, bool solid = false) {
+SMALL static int chip(const char* s, int x, int y, int z, uint16_t c, bool solid = false) {
     const int w = Strip::tw(s, z) + 7 * z;
     S.rr(x, y, w, 11 * z, 11 * z / 2, solid ? c : mixc(U_BG, c, 8)); S.t(s, x + 4 * z, y + 2 * z, z, solid ? U_BG : c);
     return w;
 }
 static void chipR(const char* s, int x, int y, int z, uint16_t c) { chip(s, x - Strip::tw(s, z) - 7 * z, y, z, c); }
 
+static int lit(int x);
 static void scanPrep() {
     N->n = Sig::count(); N->at = -1;
     if (V.mark >= 0) for (int i = 0; i < N->n; i++) { const auto& q = Sig::at(i); if (q.half && fabsf(V.mark - q.mhz) <= q.half + 1) { N->at = i; break; } }
@@ -46,11 +47,12 @@ static void scanPrep() {
     const int R = W / 160 < 1 ? 1 : W / 160;
     columns(K->smv, BINS, K->a, W); soften(K->a, K->c, W, R); soften(K->a, K->c, W, R);
     columns(peak(), BINS, K->b, W); soften(K->b, K->c, W, R); soften(K->b, K->c, W, R);
+    for (int x = 0; x < W; x++) K->c[x] = (uint8_t)lit(x);
     for (int x = 0; x < W; x++) { K->y[x] = (int16_t)((N->gb << 4) - K->a[x] * N->gh * 16 / 105); K->y2[x] = (int16_t)((N->gb << 4) - (K->b[x] > 100 ? 100 : K->b[x]) * N->gh * 16 / 105); }
 }
 // A soft line through y[] (sixteenths of a row), th sixteenths thick.
 static void curve(const int16_t* y, int w, int th, int bottom, uint16_t (*col)(int), int k) {
-    for (int x = 0; x < w; x++) {
+    for (int x = S.x0; x < S.x1 && x < w; x++) {
         const int a = y[x], l = (a + (x ? y[x - 1] : a)) / 2, r = (a + (x + 1 < w ? y[x + 1] : a)) / 2;
         int t = a < l ? a : l; if (r < t) t = r;
         int e = a > l ? a : l; if (r > e) e = r;
@@ -60,7 +62,7 @@ static void curve(const int16_t* y, int w, int th, int bottom, uint16_t (*col)(i
         for (int j = t >> 4; j << 4 < e; j++) { const int q = ((j + 1) << 4 < e ? (j + 1) << 4 : e) - (j << 4 > t ? j << 4 : t); S.dot(x, j, c, q * k / 16); }
     }
 }
-static int lit(int x) {             // 0..32: is this column the chosen signal's?
+static int lit(int x) {             // 0..32: is this column the chosen signal's? Once a picture, into K->c
     if (N->at < 0) return 0;
     const float mid = N->fromMid + (N->mid - N->fromMid) * N->e, half = N->fromHalf + (N->half - N->fromHalf) * N->e;
     const float d = fabsf(V.lo + (float)x / S.W * V.span - mid) - half;
@@ -83,13 +85,16 @@ static void scanPaint() {
     const int gy = N->gy, gh = N->gh, gb = N->gb;
     if (!S.off(gy - 2, gh + 4)) {
         for (int i = 1; i < 4; i++) S.a(0, gy + gh * i / 4, W, 1, U_LN, 14);
-        for (int x = 0; x < W; x++) {
-            const int k = lit(x), top = K->y[x] >> 4, h = gb - top; const uint16_t col = mixc(U_ID, c, k);
+        for (int x = S.x0; x < S.x1; x++) {
+            const int k = K->c[x], top = K->y[x] >> 4, h = gb - top; const uint16_t col = mixc(U_ID, c, k);
             if (k && N->s.half) S.a(x, gy, 1, gh, c, k * 4 / 32);
-            for (int y = top > S.y0 ? top : S.y0; y < gb && y < S.y1; y++) S.dot(x, y, col, 5 + (gb - y) * 16 / (h < 1 ? 1 : h));
+            int y = top > S.y0 ? top : S.y0; const int e = gb < S.y1 ? gb : S.y1; if (y >= e) continue;
+            // The haze under the line, thicker the higher: 5 + sixteenths of the way up, stepped and not divided.
+            int up = (gb - y) * 16, m = up / h; up -= m * h; const int st = 16 / h, sr = 16 % h;
+            for (uint16_t* q = S.p + (y - S.y0) * S.step + x; y < e; y++, q += S.step) { *q = wireOrder(mixc(wireOrder(*q), col, 5 + m)); m -= st; up -= sr; if (up < 0) { up += h; m--; } }
         }
-        curve(K->y2, W, 16 * z, gb, [](int x) { return mixc(U_ID, s_acc, lit(x)); }, 11);
-        curve(K->y, W, 27 * z, gb, [](int x) { const int k = lit(x); return mixc(mixc(U_ID, U_TX, 8), mixc(s_acc, U_TX, 11), k); }, 32);
+        curve(K->y2, W, 16 * z, gb, [](int x) { return mixc(U_ID, s_acc, K->c[x]); }, 11);
+        curve(K->y, W, 27 * z, gb, [](int x) { const int k = K->c[x]; return mixc(mixc(U_ID, U_TX, 8), mixc(s_acc, U_TX, 11), k); }, 32);
         if (N->at >= 0 && N->s.kind == SK::BLUETOOTH) for (int i = 0; i < Sig::bursts(); i++) if (seen(Sig::burstMhz(i))) S.rr((int)bx(Sig::burstMhz(i), W) - 2 * z, gb - Sig::burstLevel(i) * gh / 110 - 2 * z, 5 * z, 5 * z, 5 * z / 2, U_TX);
     }
     S.r(0, gb, W, z, U_LN);
@@ -118,7 +123,7 @@ static void scanPaint() {
     int y = N->cy0; const int dx = (int)((1 - N->e) * 14 * z), lw = tall ? W - 2 * m : (wd ? 64 : 92) * z, ytop = y, hx = wd ? m + lw + g : m;
     const int i0 = s.half ? mhzBin(s.mhz) : mhzBin(Sig::bursts() ? Sig::burstMhz(0) : 2442);
     auto spark = [&](int x0, int w, int h, int yb) {
-        if (S.off(yb - h, h + 1)) return;
+        if (S.off(yb - h, h + 1) || S.miss(x0, w)) return;
         constexpr int P = 24; uint8_t A[P], q[P]; const int st = s_histN / P;
         for (int j = 0; j < P; j++) { A[j] = 0; for (int r = 0; r < st; r++) { const int ago = (P - 1 - j) * st + r; if (ago >= s_histHave) continue; const uint8_t* o = histRow(ago); for (int i = i0 / 2 - 4; i <= i0 / 2 + 4; i++) if (i >= 0 && i < HC && cell(o, i) * 7 > A[j]) A[j] = (uint8_t)(cell(o, i) * 7); } }
         soften(A, q, P, 1);
@@ -140,19 +145,22 @@ static void scanPaint() {
     }
     // the close-up
     const int yL = wd ? ytop : y, lh = tall ? (H >= 400 ? 84 : 50) * z : y1 - g - yL, x0 = m, cx = tall ? m : m + lw + g, cw = W - m - cx, cy = tall ? y + lh + g : y, ch = y1 - g - cy;
-    if (!S.off(yL, lh)) {
+    if (!S.off(yL, lh) && !S.miss(x0, lw)) {
         const float sp = s.half ? fminf(80, s.half * 2 + 9) : 80, lo = clampv((s.half ? s.mhz : 2442) - sp / 2, 2402.f, 2482 - sp); const int ih = lh - 12 * z;
         S.rr(x0, yL, lw, lh, 5 * z, U_S1);
         const int32_t p0 = (int32_t)((lo - 2402) * HC / 80 * 65536), dp = (int32_t)(sp / lw * HC / 80 * 65536);
+        uint16_t base[16]; for (int q = 0; q < 16; q++) base[q] = glow(q * 7);
+        const int ia = S.x0 > x0 ? S.x0 - x0 : 0, ie = S.x1 < x0 + lw ? S.x1 - x0 : lw;      // of it, what is in hand
+        const int n0 = (p0 + dp * ia) >> 16, n9 = clampv((int)((p0 + dp * (ie - 1)) >> 16) + 1, n0, n0 + HC); int32_t mix[HC + 2];      // the cells in view, between two rows
         for (int j = S.y0 > yL ? S.y0 - yL : 0; j < ih && yL + j < S.y1; j++) {
             const int f16 = j * 32 / (3 * z), k = f16 >> 4, fr = f16 & 15; if (k + 1 >= s_histHave) break;
             const uint8_t* A = histRow(k); const uint8_t* D = histRow(k + 1); const int a = (int)ceilf(Strip::inset(j, lh, 5 * z)), fade = clampv((j * 100 / ih - 55) * 29 / 45, 0, 29);
-            uint16_t pal[16]; for (int q = 0; q < 16; q++) pal[q] = mixc(glow(q * 7), U_S1, fade);
-            int32_t p = p0 + dp * a;
-            for (int i = a; i < lw - a; i++, p += dp) {
-                const int n = p >> 16, n1 = n + 1 < HC ? n + 1 : n, u = p >> 8 & 255;
-                const int v0 = (cell(A, n) << 8) + (cell(A, n1) - cell(A, n)) * u, v1 = (cell(D, n) << 8) + (cell(D, n1) - cell(D, n)) * u, v = v0 + (v1 - v0) * fr / 16;
-                S.dot(x0 + i, yL + j, mixc(pal[v >> 8], pal[(v >> 8) + 1 < 16 ? (v >> 8) + 1 : 15], v >> 3 & 31));
+            uint16_t pal[17]; for (int q = 0; q < 16; q++) pal[q] = mixc(base[q], U_S1, fade); pal[16] = pal[15];
+            for (int n = n0; n <= n9; n++) { const int m = n < HC ? n : HC - 1; mix[n - n0] = (cell(A, m) * (16 - fr) + cell(D, m) * fr) << 4; }
+            const int i0 = a > ia ? a : ia, i9 = lw - a < ie ? lw - a : ie; int32_t p = p0 + dp * i0; uint16_t* o = S.p + (yL + j - S.y0) * S.step + x0 + i0;
+            for (int i = i0; i < i9; i++, p += dp) {
+                const int32_t* c = mix + (p >> 16) - n0; const int v = c[0] + ((c[1] - c[0]) * (int)(p >> 8 & 255) >> 8);
+                *o++ = wireOrder(mixc(pal[v >> 8], pal[(v >> 8) + 1], v >> 3 & 31));
             }
         }
         const int ty = yL + lh - 10 * z, w4 = 24 * z;
@@ -214,7 +222,7 @@ static void scanPaint() {
         }
     }
 }
-static void scanTap(int x, int y) {
+SMALL static void scanTap(int x, int y) {
     auto in = [x, y](decltype(N->tabs[0])& q) { return x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h; };
     if (V.sheet) { for (int i = 0; i < 6; i++) if (in(N->sheet[i])) { nameIt(N->key, i); V.tab = 2; } V.sheet = false; return; }
     if (N->at >= 0) {

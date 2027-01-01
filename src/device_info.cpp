@@ -33,6 +33,8 @@ const Device kDevices[] = {
       "A wardriving board -- WardriveESP, GhostESP or Piglet -- that maps every WiFi network it passes for an app. Mostly hobby mapping; the same boards can run attack tools." },
     { DetectionType::HACKER, "BISCUIT", "Biscuit", nullptr,
       "A Biscuit: a pocket wardriver and WiFi testing tool from CodeHedge. It logs networks for maps, and can also run captive-portal and deauth attacks." },
+    { DetectionType::HACKER, "NYANBOX", "nyanBOX", "nyanBOX-",
+      "A nyanBOX: a purple pocket toolkit for WiFi, Bluetooth and 2.4 GHz. It finds trackers and cameras, and can also fake popups or knock things off WiFi. It tells other nyanBOXes its level -- that is what matched." },
     { DetectionType::HACKER, "HAK5 ADDRESS", "Hak5-LA", nullptr,
       "A made-up MAC address Hak5 gear likes to use. Anyone can set one, so it is a hint rather than an ID: maybe a Pineapple, maybe a coincidence. Graded low on purpose." },
 
@@ -195,6 +197,12 @@ const Device kDevices[] = {
       "A radio on the block registered to Rokid's parent company. Rokid Glasses carry a camera; its other headsets do not. A weak guess, graded low." },
     { DetectionType::META, "VUZIX", "Vuzix", nullptr,
       "Vuzix smart glasses, sold mostly to warehouses, hospitals and police. Many models have a camera." },
+
+    // ---- AIRTAG: a plain one keeps the type's own page ----------------------
+    { DetectionType::AIRTAG, "NEW AIRTAG", nullptr, "Not set up",
+      "An AirTag nobody has set up: fresh out of the box, or reset. It isn't linked to a phone, so nobody can use it to see where you are until somebody sets it up." },
+    { DetectionType::AIRTAG, "FIND MY TAG", "Find My", nullptr,
+      "Another brand's tag on Apple's Find My network, or a newer AirTag. It can follow a bag, a car or a person just the same. Not yours and been with you a while? Check bags and the car." },
 };
 const uint8_t kDeviceCount = sizeof(kDevices) / sizeof(kDevices[0]);
 

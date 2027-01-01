@@ -43,19 +43,26 @@ class TFT_eSPI;
 // Cardputer stay on pushSprite() until each has been measured on that
 // route. And not the CrowPanel 7, which has no SPI display at all: CrowBlit
 // writes rows into its RGB framebuffer (crowpanel7_blit.h).
-#if defined(ARDUINO_ARCH_ESP32) && (defined(FREENOVE_S3_35) || defined(WIO_TRACKER_L2_PRO))
+#if defined(ARDUINO_ARCH_ESP32) && (defined(FREENOVE_S3_35) || defined(WIO_TRACKER_L2_PRO) || defined(WS_S3_AMOLED175))
+  // The Waveshare 1.75C takes the Freenove 3.5"'s route to a CO5300 instead
+  // (co5300_qspi.h), with the 240x240 canvas scaled onto the round panel as
+  // each chunk converts (ws_s3_amoled175_board.h).
   // The Freenove 3.5": no SPI panel at all. The same hashing, spans and
   // push task, but every span goes to the ST77922 over its four-lane QSPI
   // bus, with the rotation done as each chunk converts (st77922_qspi.h).
   #define SQW_FRAME_PUSH    1
   #define SQW_PUSH_DMA_ONLY 1
   #define SQW_PUSH_QSPI     1
-#elif defined(ARDUINO_ARCH_ESP32) && (defined(FREENOVE_S3) || defined(TDECK_PLUS) || defined(MEOWKIT))
+#elif defined(ARDUINO_ARCH_ESP32) && (defined(FREENOVE_S3) || defined(TDECK_PLUS) || defined(MEOWKIT) || defined(NMTECH28))
   // The T-Deck Plus takes the Freenove S3's route: the same chip, an SPI
   // panel, and pushSprite() cost it 40 of every 48 ms (measured 2026-10-12).
   // The MeowKit too (2026-11-29: push 24 ms -> 2 ms, 30 -> 40 fps). Its
   // first tries here went black because on SPI2 the library's initDMA()
   // rewired the panel's MOSI pin; it is on SPI3 now (meowkit_user_setup.h).
+  // The NMTech 2.8 too, on SPI3 for the same reason (its first DMA tries
+  // went black on SPI2, 2026-10-20). Its chip select is tied low, so there
+  // is no CS to resync it with: main.cpp starts DMA at boot, before the
+  // panel's hardware reset and the init it actually hears.
   #define SQW_FRAME_PUSH    1
   #define SQW_PUSH_DMA_ONLY 1
   #define SQW_PUSH_QSPI     0
@@ -81,6 +88,27 @@ class TFT_eSPI;
   #define SQW_FILM16 1
 #else
   #define SQW_FILM16 0
+#endif
+// The classic ESP32 boards compare and send the frame in tiles of 16 x 8
+// pixels instead of whole rows. A row that changed in one place used to go out
+// all 320 pixels wide; measured on real frames, a third to two thirds of what
+// the home screens sent was pixels the panel already had.
+// The 2.8" Freenove S3 and the Marauder V8 do the same by DMA, from the push
+// task (-DSQW_TILE_DMA=1 in platformio.ini).
+#ifndef SQW_TILE_DMA
+#define SQW_TILE_DMA 0
+#endif
+#if SQW_FRAME_PUSH && (SQW_TILE_DMA || (!SQW_PUSH_DMA_ONLY && !defined(NM_CYD_C5) && defined(CONFIG_IDF_TARGET_ESP32)))
+  #define SQW_PUSH_TILES 1
+#else
+  #define SQW_PUSH_TILES 0
+#endif
+// The 3.5" and 4" screens say which line they are refreshing, and so do the two
+// above: the squares go out round it (beamBegin(), below).
+#if SQW_PUSH_TILES && (defined(CYD35) || SQW_TILE_DMA || defined(SQW_PUSH_PANEL_TEST))
+  #define SQW_PUSH_BEAM 1
+#else
+  #define SQW_PUSH_BEAM 0
 #endif
 #if defined(NM_CYD_C5) || SQW_PUSH_DMA_ONLY
   #define SQW_PUSH_ASYNC 1
@@ -108,6 +136,18 @@ inline uint16_t rgb332Wire(uint8_t c) {
     //                        --- green ---    --- blue ---
     const uint8_t lo = (uint8_t)((c & 0x1C) << 3 | BLUE4[c & 0x03]);
     return (uint16_t)(hi | (lo << 8));
+}
+
+// One more word into the record of what the panel shows. FNV-1a with a turn in
+// it. Without the turn a change in a word's TOP byte -- every fourth pixel --
+// only ever reached the top byte of the result, so a thin line moving down
+// those columns could cancel itself out one time in 256 and leave a stale mark
+// on the glass (found 2026-12-28 by test/push_panel_test.cpp, and in the push
+// since it began). Each step can still be undone, so one changed word always
+// changes the record.
+inline uint32_t hashStep(uint32_t h, uint32_t w) {
+    h ^= w;
+    return ((h << 13) | (h >> 19)) * 16777619u;
 }
 
 // Which rows to send, given which rows changed. Each run of changed rows
@@ -142,6 +182,31 @@ inline int frameSpans(const bool* changed, int32_t h, int32_t align, RowSpan* ou
     return n;
 }
 
+// ---- the tiles (SQW_PUSH_TILES) ----
+// 16 x 8 because a tile is then two whole 64-byte bursts a pair of rows in
+// either rotation (240 is fifteen of them, 320 twenty, 480 thirty), and one
+// block of rows' tiles fit a 32-bit mask, one bit each.
+constexpr int32_t TILE_W = 16, TILE_H = 8;
+struct TileRect { uint8_t x0, x1, y0, y1; };   // in tiles, the ends not included
+
+// Takes the next rectangle to send out of the masks (mask[y] bit x: that tile
+// changed) and clears its bits; false once nothing is left. A run of changed
+// tiles goes out as one window, and carries on down for as long as the block
+// below has the very same run: growing into a wider one would split it, and a
+// window costs more than it saves there. Runs are never joined over a gap: one
+// tile of gap is 25-50 us on the wire, a window about 10.
+inline bool nextTileRect(uint32_t* mask, int32_t blocks, int32_t& y, TileRect& r) {
+    while (y < blocks && !mask[y]) y++;
+    if (y >= blocks) return false;
+    const uint32_t m = mask[y], low = m & (0u - m), run = m & ~(m + low);
+    const uint32_t round = run | (run << 1) | (run >> 1);
+    int32_t e = y;
+    do { mask[e] &= ~run; e++; } while (e < blocks && (mask[e] & round) == run);
+    r.x0 = (uint8_t)__builtin_ctz(run); r.x1 = (uint8_t)(32 - __builtin_clz(run));
+    r.y0 = (uint8_t)y; r.y1 = (uint8_t)e;
+    return true;
+}
+
 // Builds the lookup table. Once, in setup(), any time after the display is
 // up. Returns false on a board this is not built for, and push() then
 // declines every frame and the ordinary push carries on.
@@ -163,6 +228,14 @@ bool available();
 // be put back on the ordinary push over the console without reflashing.
 void setEnabled(bool on);
 bool enabled();
+
+#if SQW_PUSH_BEAM
+// No tearing: from here on nothing that moves is sent while the refresh is
+// going through it. `line` asks the panel which line it is on, along its
+// long side. False, and nothing changes, if the answers make no sense: a
+// panel that does not say, or whose data line back is not connected.
+bool beamBegin(int (*line)());
+#endif
 
 // Forget what the panel shows, so the next push sends every row. Call it
 // after anything that could have drawn on the panel without going through
@@ -224,5 +297,15 @@ void busUnlock();
 // flight, the radio let in between its chunks). A caller that needs that hold
 // for a register-fed transfer takes one only when this is false.
 bool pushHoldsBus();
+
+#if defined(NM_CYD_C5)
+// SPECTRUM's strips, which are not a frame: the strip is on its way when
+// stripSend() returns, so leave it alone until the next one or stripWait().
+// False: the driver would not start, send it some other way. stripWait() gives
+// the bus back too, so call it before anything else uses that: touch, or the
+// radio's capture, which takes the memory the strip is in.
+bool stripSend(TFT_eSPI& tft, int32_t x, int32_t y, int32_t w, int32_t n, const uint16_t* px);
+void stripWait(TFT_eSPI& tft);
+#endif
 
 }  // namespace FramePush

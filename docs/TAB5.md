@@ -24,6 +24,9 @@ other) firmware, a **RADIO UPDATE** screen offers to write it. Tap UPDATE and
 keep the Tab5 plugged in; it takes about 15 seconds, then the Tab5 restarts
 with its radio working. LATER boots without WiFi and Bluetooth and asks again
 next time. See [The C6 needs our firmware](#the-c6-needs-our-firmware).
+A Tab5 whose radio already runs an older image of ours is offered the newer one
+the same way; there LATER keeps the radio working and asks again ten starts
+later, and with nobody at the screen it carries on after half a minute.
 
 ## What works and what does not
 
@@ -36,9 +39,10 @@ next time. See [The C6 needs our firmware](#the-c6-needs-our-firmware).
 | SquachMesh | Built in. The Tab5 hears peers and advertises; a visit on its screen has not been checked yet |
 | Portrait | Not yet. The picture is locked landscape |
 | SD card | Works, from v1.56.0: SquachWatch Theater films and games from the HD movie pack. It runs in SPI mode (CS 42, SCK 43, MOSI 44, MISO 39); SDMMC does not answer on this board |
-| Alley Cat | Built in, no card needed: her alley stretched to fill the screen |
+| Alley Cat | Built in, no card needed: her alley stretched to fill the screen. Tap a screen edge twice to leave it |
 | Speaker | Works: the ES8388 (0x10) and its amp, for the device sounds in **SETTINGS > SOUND**. Movie and bumper sound is built in but has not been heard on this board yet |
-| Battery, power button | Not driven yet |
+| Battery | Built in: the percent, the voltage and whether it is on the cable, from the INA226 (0x41) that measures the pack. Not checked on a real board yet |
+| Power button | Not driven yet |
 | HUMAN SENSING | Works, on the C6: it joins your saved network, pings the router 50 times a second and reads the C6's channel data. All four pages (SENSING, plus SCOPE, SNEAK and VITALS tagged EXPERIMENTAL); VITALS' 20 s fit runs on the P4. With an M5MonsterC5 on the M5-Bus (UART1, TX 37 / RX 38), found at boot, the Monster runs it instead, VITALS included, and hears 5 GHz too; a MONSTER C5 or TAB5 C6 badge on each page says which |
 | Updates over WiFi or Bluetooth | Not yet. The radio joins a network only for HUMAN SENSING |
 | Web flasher | Yes, from v1.47.0 |
@@ -217,10 +221,12 @@ never brought a hello the app stops offering. No wires are needed. How to
 rebuild the image, and the older stand-alone write tool, are in
 [tools/tab5-c6/README.md](../tools/tab5-c6/README.md).
 
-> **There is no rollback on the C6.** An image that boots and then crashes
-> leaves the radio dead until it is rewritten over wires: six pads beside the
-> C6 module (GND, G9, RST, RXD, TXD, 3V3) and a 3.3 V USB-serial adapter. M5Burner
-> has the factory C6 image. This is why the extension does nothing at boot.
+> **The C6's bootloader has no rollback**, so our image brings its own: four
+> crashes in a row on the way up, and the chip goes back to the image it had
+> before. An image broken worse than that leaves the radio dead until it is
+> rewritten over wires: six pads beside the C6 module (GND, G9, RST, RXD, TXD,
+> 3V3) and a 3.3 V USB-serial adapter. M5Burner has the factory C6 image. This is
+> why the extension does nothing at boot.
 
 ## Facts that each cost an evening
 
@@ -306,5 +312,5 @@ seconds; it was missed once and caught on a rerun.
 
 ## Not done yet
 
-Battery and power button, portrait, the PPA for faster animated
+Power button, portrait, the PPA for faster animated
 backgrounds, and updates over WiFi or Bluetooth. (The SD card came in v1.56.0.)

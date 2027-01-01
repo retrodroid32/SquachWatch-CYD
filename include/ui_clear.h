@@ -39,7 +39,8 @@ void uiClearSetFob(bool on);
 // Cardputer ADV, EXT screen on: no scene, the counts and hotkeys instead.
 void uiClearInfoOnly(bool on);
 
-// The battery gauge: a lava lamp under the menu icon, filled to the charge.
+// The battery gauge: a lava lamp under the menu icon, filled to the charge, with the
+// percent and the time left under it (lamp.inc).
 // A board with a battery hands over a function that fills in the percent and
 // whether it is on the cable, and returns false while no cell is plugged in.
 // Boards without a battery never set one, and their screen does not change.
@@ -164,4 +165,4 @@ void uiClearEmoteTick(uint32_t now);
 
 // One XP counter tile, lit, at the main screen's scale: the FONTS page's
 // preview of XP TILES. Returns its width.
-int uiClearSampleTile(TFT_eSPI& t, int x, int y, const char* txt, uint16_t iconCol);
+int uiClearSampleTile(TFT_eSPI& t, int x, int y, DetectionType ty, uint16_t n);

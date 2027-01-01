@@ -113,10 +113,13 @@ The pins an older version of this list called unused are in use:
 | 34 | light sensor |
 | 37, 38 | not on the connectors |
 
-## GPS module (cyd-gps builds)
+## GPS module on a CYD
 
-The `cyd-gps` and `cyd-ili9341-gps` builds read an ATGM336H GPS module at
-9600 baud. Wire it like this:
+Plug one in and the board finds it: no special build and nothing to switch
+on. This is the 2.8" CYD (ESP32-2432S028R) and the 3.5"
+(ESP32-3248S035R and C) on the current layout, which is what the flasher
+installs. Any module that sends NMEA text over a serial wire will do -- an
+ATGM336H, a u-blox NEO-6M or M10, and most others. Wire it like this:
 
 | Module | CYD |
 |---|---|
@@ -125,8 +128,34 @@ The `cyd-gps` and `cyd-ili9341-gps` builds read an ATGM336H GPS module at
 | GND | GND on CN1 |
 | RX  | not connected |
 
-The module's RX is not connected, so the firmware cannot configure the
-module. It runs on the module's defaults.
+The 3.5" board from LCDWiki / Hosyond (E32R35T, "3.5" LCD Display ESP32-32E"
+on the back) has no P3 or CN1. One cable into its **I2C** plug does it:
+
+| Module | I2C plug |
+|---|---|
+| TX  | IO25 (or IO32) |
+| VCC | 3.3V |
+| GND | GND |
+| RX  | not connected |
+
+Its UART plug carries 5V: not that one.
+
+The order of the pins is printed on the board. Go by that and not by the
+colors of the wires: red can turn out to be GND. Power the module
+from 3.3V: the board's pins are not 5 V tolerant. The module's RX is not connected, so
+the firmware cannot configure the module. It runs on the module's defaults.
+
+The board watches those pins. When something on one starts talking, it listens at
+9600, 38400 and 115200 baud: two good sentences and it says GPS FOUND, and
+WARDRIVE appears under Settings > TOOLS. That takes ten to twenty seconds
+after a restart, and works for a module plugged in later too. It needs no view
+of the sky for that, only for the first fix. With nothing there it uses no
+memory and shows nothing about GPS, except one line in DIAGNOSTICS: "none
+heard". (A module's TX and RX labels are its own: TX is the wire
+that talks, and the one to use.)
+
+The old two-slot layout has no room to look for one. There the `cyd-gps` and
+`cyd-ili9341-gps` builds, which you build yourself, do the same job.
 
 To check the build with no module, open the serial console at 2,000,000 baud:
 
@@ -280,6 +309,91 @@ ES7210 microphones), 19/20 (USB).
 
 See [MEOWKIT.md](MEOWKIT.md#hardware): the panel's chip select and reset are
 on a PCA9557 I/O expander, and every rail is an AXP173's.
+
+## 2.8" boards with touch on the screen's wires — `[env:cyd-ili9341-shared]`, `[env:crowpanel28]`
+
+A 2.8" ILI9341 whose XPT2046 sits on the display's bus instead of its own. On
+the `cyd-ili9341` build the picture is right and touch does nothing.
+
+| Function | Freenove FNK0114F and others | Elecrow CrowPanel Miner DHM04728D |
+|---|---|---|
+| Screen and touch SCK / MOSI / MISO | 14 / 13 / 12 | 14 / 13 / **4** |
+| Display CS / DC / RST | 15 / 2 / none | 15 / 2 / none |
+| Touch CS / IRQ | 33 / 36 | 33 / 36 |
+| Backlight | 21 | 27 |
+| Status light | 4 / 16 / 17 | none (GPIO4 is MISO) |
+| SD card SCK / MISO / MOSI / CS | 18 / 19 / 23 / 5 | 18 / 19 / 23 / 5, not checked |
+
+## NMTech NM-Display 2.8 — `[env:nmtech28]`
+
+An ESP32-S3 (QFN56, 8 MB octal PSRAM in the package, 16 MB flash) with a
+2.8" ST7789. The silkscreen says "NM-Display 2.8"; the stock firmware calls
+itself "NMTech Display 2.8". No schematic was to be had: the pins were read
+off the running stock firmware (its GPIO matrix over JTAG, then its
+decompiled drivers) and agree with the vendor's pinout card. The console is
+the native USB port.
+
+| Part | Pins |
+|---|---|
+| ST7789 2.8" 240×320 | SCK 5, MOSI 1, DC 3, **no CS** (tied low), no MISO; SPI mode 3; inversion on, BGR |
+| Panel reset | P1 of the TCA9554 expander (I2C 0x20), not a GPIO |
+| Backlight | GPIO 6, high = on |
+| I2C bus | SDA 8, SCL 7 |
+| FT6336U capacitive touch | the I2C bus, address 0x38, no reset or interrupt line |
+| AXP2101 PMU | the I2C bus, address 0x34: battery gauge, charger, every rail |
+| ES8311 codec | the I2C bus, address 0x18; I2S MCLK 12, BCLK 13, LRCK 15, DOUT 16, DIN 14 (microphone) |
+| Speaker amplifier enable | P7 of the TCA9554, high = on |
+| SD card (SDMMC, 1-bit) | CLK 11, CMD 10, D0 9 |
+| QMI8658 IMU | the I2C bus, 0x6B (0x6A tried too): shake to wake, and auto-rotate |
+| PCF85063 RTC | the I2C bus, 0x51 (not used) |
+| Buttons | BOOT on GPIO 0, RST, and POWDN on the AXP2101 |
+
+Three things this board will not let you skip:
+
+- **The panel has no chip select**, so it never resynchronises after a stray
+  clock edge -- an ESP reset mid-byte, the SPI pins coming up, a rail
+  changing under it. Every init has to follow a hardware reset through the
+  expander, *after* the SPI clock is already parked at mode 3's idle level:
+  `tft.init()`, DMA set up, reset, `tft.init()` again (main.cpp,
+  `nmtechPanelBegin()`). The DMA frame push needs the panel on SPI3: on
+  SPI2, setting DMA up rewires the panel's data pin (as on the MeowKit), and
+  the screen goes black. On SPI3 a frame push takes 2-3 ms.
+- **The AXP2101 must be set up before the panel.** Out of reset DCDC5 and
+  DLDO2 are off and the speaker is silent; the stock factory test's PMU
+  sequence turns every rail on (main.cpp, `axpBegin()`). It moves rail
+  voltages, which upsets the panel, so it runs first.
+- **The speaker is loud.** The stock firmware's test plays near full scale;
+  this build starts SOUND VOLUME at 12%.
+
+LEDs: LED1 (green, by the UART header) is a hard-wired power light, and CHG
+(red) is the AXP2101's charge light. Neither is a GPIO, so there is no
+status light -- every free GPIO and expander pin was toggled to check.
+
+Motion: the QMI8658's accelerometer runs into its FIFO, read every loop
+(`src/shake.cpp`). A shake or a wiggle wakes a dimmed screen, and a shake
+on the main screen tosses Squachy; there is no TAP, since every tap on the
+glass is a knock on the case too. The screen follows the way the board is
+held (main.cpp, `nmtechAutoRotate()`): tilted at least about 45 degrees
+from flat and held steady for 0.6 s, on a screen the rotate button works
+on, when nothing is touching it. Flat on a table it keeps the way it was,
+and ROTATION LOCK stops it. Rotation 1 (landscape, USB-C on the left) has
+the chip's -x axis pointing down.
+
+Free on the 2x16 header: 17, 18, 21, 38-42, 45-48, and 43/44 (UART0).
+
+## Waveshare ESP32-S3-Touch-AMOLED-1.75C — `[env:ws-s3-amoled175]`
+
+Round 466×466 CO5300 AMOLED on QSPI and a CST9217 touch controller. Full notes
+in [WAVESHARE-S3-AMOLED-175.md](WAVESHARE-S3-AMOLED-175.md).
+
+| Function | GPIO |
+|---|---|
+| Display CS / CLK | 12 / 38 |
+| Display D0 / D1 / D2 / D3 | 4 / 5 / 6 / 7 |
+| Display RST | 39 (no backlight pin: brightness is a panel command) |
+| Touch SDA / SCL | 15 / 14, address `0x5A` |
+| Touch RST / INT | 40 / 11 |
+| BOOT | 0 |
 
 ## M5Stack Tab5 — `[env:tab5]`
 

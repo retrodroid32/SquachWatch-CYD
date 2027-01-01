@@ -75,10 +75,11 @@ if os.environ.get("SQW_UPDATER", "").strip() != "1" and _old_classic():
 
 # On the updater layout SquachWatch borrows the updater's copy of the Max
 # Headroom close-ups instead of carrying its own (updater_screen.cpp,
-# findShared): about 80 KB back on every classic board.
+# findShared) and of the shelf, the show's faces and more (art_shelf.h):
+# about 80 KB and 133 KB back on every classic board.
 def _updater_layout():
     part = env.GetProjectConfig().get("env:" + env["PIOENV"], "board_build.partitions", "")
-    return os.path.basename(str(part)) == "partitions_updater.csv"
+    return os.path.basename(str(part)) in ("partitions_updater.csv", "partitions_updater_8mb.csv")
 if os.environ.get("SQW_UPDATER", "").strip() != "1" and _updater_layout():
     env.Append(BUILD_FLAGS=["-DSQW_SHARE_HEADS=1"])
 
@@ -93,16 +94,33 @@ if os.environ.get("SQW_UPDATER", "").strip() != "1" and _updater_layout():
 # a pre: script land before the framework's and lose). C accepts it too.
 env.Append(BUILD_FLAGS=["-fno-exceptions"])
 
-# The updater (src/updater_main.cpp, partitions_updater.csv): the same
+# The updater (src/updater_main.cpp, partitions_updater*.csv): the same
 # environment built as the small install-only program instead of SquachWatch.
 #   SQW_UPDATER=1 PLATFORMIO_BUILD_DIR=.pio/updater pio run -e cyd-fast
 # Same screen setup and signs-for name as the board's SquachWatch; only the
 # updater's own file and the install core are compiled.
 if os.environ.get("SQW_UPDATER", "").strip() == "1":
     env.Append(BUILD_FLAGS=["-DSQW_UPDATER=1"])
-    env.Replace(SRC_FILTER=["-<*>", "+<updater_main.cpp>", "+<updater_screen.cpp>", "+<ota_core.cpp>"])
-    # Sized against its own 1 MB slot, not SquachWatch's (app_partition_name).
+    env.Replace(SRC_FILTER=["-<*>", "+<updater_main.cpp>", "+<updater_screen.cpp>", "+<ota_core.cpp>", "+<art_shelf.cpp>", "+<slim_link.cpp>"])
+    # Sized against its own slot (1 MB; 1.5 on the C5s), not SquachWatch's (app_partition_name).
     env.BoardConfig().update("build.app_partition_name", "updater")
+# A check on each packet the ESP32-S3's WiFi library takes off the radio (src/wifi_guard.cpp has the
+# why): this build links a copy of libpp.a whose table of packet routines has ours in one place.
+# The copy's folder goes in front of the framework's own, which is added later. The updater never
+# reads the signal.
+if os.environ.get("SQW_UPDATER", "").strip() != "1" and env.BoardConfig().get("build.mcu", "") == "esp32s3":
+    import shutil
+    _tool = os.path.join(env.PioPlatform().get_package_dir("toolchain-xtensa-esp32s3"), "bin", "xtensa-esp32s3-elf-")
+    _dir = os.path.join(env.subst("$BUILD_DIR"), "wifi_guard")
+    os.makedirs(_dir, exist_ok=True)
+    shutil.copyfile(os.path.join(env.PioPlatform().get_package_dir("framework-arduinoespressif32"), "tools", "sdk", "esp32s3", "lib", "libpp.a"),
+                    os.path.join(_dir, "libpp.a"))
+    subprocess.check_call([_tool + "ar", "x", "libpp.a", "wdev.o"], cwd=_dir)
+    subprocess.check_call([_tool + "objcopy", "--redefine-sym", "wDev_ProcessRxSucData=sqw_wifi_packet", "wdev.o"], cwd=_dir)
+    subprocess.check_call([_tool + "objcopy", "--weaken-symbol=sqw_wifi_packet", "wdev.o"], cwd=_dir)
+    subprocess.check_call([_tool + "ar", "r", "libpp.a", "wdev.o"], cwd=_dir)
+    env.Prepend(LIBPATH=[_dir])
+    env.Append(BUILD_FLAGS=["-DSQW_WIFI_GUARD=1"])
 # No lock around a function-local static's first use: ~4.7 KB of guard code
 # (measured 2026-12-02). The screens run on the loop task; the statics in the
 # radio callbacks are plain data, not constructed objects.
@@ -115,6 +133,16 @@ env.Append(CXXFLAGS=["-fno-threadsafe-statics"])
 # beside the optimiser's, for anything that reads them. Assembly stays as it
 # is. The framework appends -fno-lto to the LINK after this script's flags,
 # so lto_post.py (post:) puts -flto back; see platformio.ini's extra_scripts.
+#
+# TIGHT, on the ESP32 and the ESP32-S3: jumps land wherever they land. The
+# assembler and the linker otherwise pad and widen instructions to bring each
+# jump's target to the start of a word, a cycle saved for the bytes of flash
+# it takes to fetch: code that is mostly run once a picture loses by it.
+TIGHT = ["-mno-target-align"] if env.BoardConfig().get("build.mcu", "") in ("esp32", "esp32s2", "esp32s3") else []
+SLIM_DRAW = ["-freciprocal-math", "-fno-reorder-blocks", "-ftree-switch-conversion", "-frename-registers",
+             "-fno-tree-dominator-opts"] if env.BoardConfig().get("build.mcu", "") == "esp32" and _updater_layout() else []
+DRAWS = ("ui_signal", "ui_clear", "ui_desk", "ui_log", "ui_alert", "ui_settings", "ui_outfit", "squachy", "theme", "pet",
+         "clock", "alert_skin", "police_card", "mesh_ui")
 def _lto(env, node):
     if not str(node).endswith((".c", ".cpp", ".cc")):
         return node
@@ -124,25 +152,50 @@ def _lto(env, node):
     # the firmware keeps the framework's standard.
     if "/alley/" in str(node).replace("\\", "/"):
         cxx = [f for f in cxx if not f.startswith("-std=")] + ["-std=gnu++17"]
-    return env.Object(node, CCFLAGS=env["CCFLAGS"] + ["-flto", "-ffat-lto-objects"],
+    # DRAWING, on the classic boards: smaller for the same pictures. A division by a fixed number is
+    # one multiply (831 of them went through the C library), a table answers a switch that only
+    # looks a value up, and the framework's block shuffling is off. By name, so that what listens,
+    # measures and decides (detection, trail, HUMAN SENSING, LoRa, GPS) is built as it always was.
+    draw = SLIM_DRAW if os.path.basename(str(node)).startswith(DRAWS) and "/src/" in "/" + str(node).replace("\\", "/") else []
+    # -fno-caller-saves: a value that has to live through a call stays put, not saved
+    # and fetched again round each one. Our drawing code is mostly calls: 7 KB less, and quicker.
+    return env.Object(node, CCFLAGS=env["CCFLAGS"] + ["-flto", "-ffat-lto-objects", "-fno-caller-saves"] + TIGHT + draw,
                       CXXFLAGS=cxx)
 env.AddBuildMiddleware(_lto, "*")
-env.Append(LINKFLAGS=["-flto", "-Os", "-ffat-lto-objects"])
+env.Append(LINKFLAGS=["-flto", "-Os", "-ffat-lto-objects"] + TIGHT + (["-Wl,--size-opt"] if TIGHT else []))
 
 # The exception runtime itself, 13 KB of it (measured 2026-12-02): a throw is
 # abort() here (above), so say so at the link. Every entry point of the C++
 # exception runtime, the stack unwinder and the standard library's throw
 # helpers becomes abort, and none of that code is linked. Not the frame-table
 # registry (unwind-dw2-fde): the framework's startup calls into it at boot.
-# (Tried the same day, no gain: pointing newlib's int-only printf engines at
-# the full ones -- the full engines call helpers that live in the int-only
-# objects, so those are always linked.)
 env.Append(LINKFLAGS=["-Wl,--defsym,%s=abort" % s for s in (
     "__cxa_throw", "__cxa_allocate_exception", "__cxa_free_exception",
     "__cxa_begin_catch", "__cxa_end_catch", "__cxa_rethrow", "__cxa_call_unexpected",
     "__gxx_personality_v0", "_Unwind_Resume", "_Unwind_RaiseException", "_Unwind_Resume_or_Rethrow",
     "_ZSt19__throw_logic_errorPKc", "_ZSt20__throw_length_errorPKc", "_ZSt25__throw_bad_function_callv", "_ZSt17__throw_bad_allocv", "_ZSt24__throw_invalid_argumentPKc", "_ZSt20__throw_out_of_rangePKc", "_ZSt24__throw_out_of_range_fmtPKcz", "_ZSt16__throw_bad_castv",
 )])
+
+# Library code that is linked and never run, left out of the updater-layout
+# classic boards, SquachWatch and the updater alike: three of the C library's
+# four printf engines, the hotspot half of WiFi, IPv6 and the phone apps'
+# WiFi setup. See src/slim_link.cpp.
+if env.BoardConfig().get("build.mcu", "") == "esp32" and _updater_layout():
+    env.Append(BUILD_FLAGS=["-DSQW_SLIM_LINK=1"] + ([] if os.environ.get("SQW_UPDATER", "").strip() == "1" else ["-DSQW_NEAR_TEXT=1"]))
+    env.Append(LINKFLAGS=["-Wl,--defsym,%s=%s" % p for p in [
+        ("_vfprintf_r", "sqw_vfprintf_r"), ("vfprintf", "sqw_vfprintf"),
+        ("_vfiprintf_r", "sqw_vfprintf_r"), ("vfiprintf", "sqw_vfprintf"),
+        ("_svfiprintf_r", "_svfprintf_r"), ("__ssprint_r", "sqw_ssprint_r")] + [
+        (f, "sqw_no_hotspot") for f in ("hostap_init", "hostap_deinit", "wpa_ap_join", "wpa_ap_remove", "wpa_receive",
+                                          "net80211_softap_funcs_init")] + [
+        (f, "sqw_no_net") for f in ("nd6_tmr", "nd6_cleanup_netif", "nd6_restart_netif", "nd6_reachability_hint",
+                                      "nd6_get_destination_mtu", "mld6_stop", "mld6_report_groups", "ip6addr_aton",
+                                      "ip6_route", "ip6_select_source_address", "ip6_chksum_pseudo", "icmp6_dest_unreach",
+                                      "netif_ip6_addr_set", "netif_ip6_addr_set_state",
+                                      "esp_smartconfig_stop", "wifi_prov_mgr_deinit")] + [
+        (f, "sqw_no_route") for f in ("ip6_output_if", "ip6_output_if_src", "ethip6_output", "netif_get_ip6_addr_match",
+                                        "mld6_joingroup", "mld6_joingroup_netif", "mld6_leavegroup", "mld6_leavegroup_netif")] + [
+        ("ip6_input", "sqw_no_ip6_input")]])
 
 # The Arduino core's own error lines (log_e: "nvs_open failed", "xSemaphore-
 # CreateMutex failed"...) off. They were on at the framework's default level,
@@ -155,8 +208,8 @@ if not any("CORE_DEBUG_LEVEL" in str(f) for f in env.get("BUILD_FLAGS", [])):
 
 # HUMAN SENSING (SETTINGS > HUMAN SENSING, src/sense_cyd/) in every build for
 # an ESP32 or an ESP32-S3: the shipping boards, their variants and the bench
-# builds that run the app. Not the ESP32-C5 boards (their radio's channel-state
-# calls differ: a port of its own) and not the Tab5 (no radio of its own), nor
+# builds that run the app. The ESP32-C5 boards are named one by one below (a
+# port of its own, only where it has been on the bench), and not the Tab5 (no radio of its own), nor
 # the CrowPanel and Tab5 bench builds that have no app. It costs ~33 KB of
 # flash and ~0.3 KB of fixed RAM; its ~8.5 KB of buffers come from the heap
 # only while the screen is open (v1.42.0 had them fixed, and CYDs short of
@@ -168,6 +221,10 @@ if env.BoardConfig().get("build.mcu", "") in ("esp32", "esp32s3") and env["PIOEN
 # The Tab5 (ESP32-P4) senses through its C6 radio (src/sense_cyd/sense_tab5.cpp);
 # its bench envs (tab5-paneltest, tab5-radiotest) stay without it.
 elif env["PIOENV"] in ("tab5", "crowpanel-p4"):
+    env.Append(BUILD_FLAGS=["-DSENSE_CYD_APP=1"])
+# The ESP32-C5 boards: the CYD engine with the C5's channel-state recipe
+# (sense_cyd.cpp, CONFIG_IDF_TARGET_ESP32C5). Bench-proven on the V8 first.
+elif env["PIOENV"] in ("marauder-v8", "nm-cyd-c5"):
     env.Append(BUILD_FLAGS=["-DSENSE_CYD_APP=1"])
 
 
@@ -242,7 +299,7 @@ def patch_tft_espi_for_c5(env):
         print("TFT_eSPI: added ESP32-C5 branch to %s" % fname)
 
 
-if env["PIOENV"] in ("nm-cyd-c5", "marauder-v8", "waveshare-c5-28", "ws-c5-35", "ws-c5-35-gps", "zlx-esp32-2"):
+if env["PIOENV"] in ("nm-cyd-c5", "marauder-v8", "waveshare-c5-28", "waveshare-c5-28-gps", "ws-c5-35", "ws-c5-35-gps", "zlx-esp32-2"):
     patch_tft_espi_for_c5(env)
 
 

@@ -1,6 +1,7 @@
 // SquachWatch-CYD — signature data tables and lookup functions
 // Sources per docs/DETECTIONS.md.
 #include "signatures.h"
+#include "say_hi.h"
 #include <string.h>
 #include <strings.h>   // strncasecmp
 
@@ -902,7 +903,11 @@ DetectionType lookupBtName(const char* name) {
     // ten-digit serial (Flock-You). Graded LOW where it is used.
     if (isBareSerialName(name))       return DetectionType::FLOCK;
     if (isFlockFsName(name))          return DetectionType::FLOCK;
-    if (strcasestr(name, "Axon"))     return DetectionType::AXON;
+    // "Axon Body 3", "Axon Signal". ZTE sold phones called Axon too: "ZTE Axon
+    // 40", "AXON 7" -- a number where Axon's own have a word.
+    if (const char* ax = strcasestr(name, "Axon")) {
+        if (!strcasestr(name, "ZTE") && !(ax[4] == ' ' && ax[5] >= '0' && ax[5] <= '9')) return DetectionType::AXON;
+    }
     // Utility Inc.'s BodyWorn body cam: its activation remote advertises this
     // (nite-oui-collection field capture, via all-cameras-are-beacons).
     if (strcasestr(name, "BodyWorn")) return DetectionType::AXON;
@@ -918,6 +923,8 @@ DetectionType lookupBtName(const char* name) {
     // only in the scan response. Graded like the Flipper name: a string.
     if (strncmp(name, "WardriveESP", 11) == 0) return DetectionType::HACKER;
     if (strncmp(name, "iosESP", 6) == 0)       return DetectionType::HACKER;
+    // A nyanBOX's reply to a scan, heard without the advert its service ID is in.
+    if (strncmp(name, "nyanBOX-", 8) == 0)     return DetectionType::HACKER;
     return DetectionType::UNKNOWN;
 }
 
@@ -1000,68 +1007,54 @@ DetectionType lookupMfgId(uint16_t mfgId) {
     return DetectionType::UNKNOWN;
 }
 
-// Ported from nyanBOX's airtag_detector.cpp (jbohack, MIT) -- known
-// good against a real tag, which the previous subtype-only check was
-// not. Scans the whole raw advertisement for either of two sequences.
+// Apple tags, read off the raw advert. Two blocks count, and nothing else:
 //
-// PATTERN 1: 1E FF 4C 00
-//   0x1E is an AD structure LENGTH byte (30), 0xFF is the AD type
-//   "manufacturer specific", 4C 00 is Apple. So this matches any Apple
-//   manufacturer advert that is exactly 30 bytes -- NOT a subtype test,
-//   which is what the old code here mistook it for. That is why this
-//   file used to accept a subtype of 0x1E: there is no such Apple
-//   subtype, and that branch never once fired.
+// 4C 00 12 19 <status> <key...>   Find My, the full "separated" frame
+// 4C 00 12 02 <status> <hint>     Find My, the short "nearby" frame
+//   Every iPhone, iPad, Mac and pair of AirPods sends these too, so the type
+//   alone is not a tag. Bits 5-4 of the status byte say what is sending:
+//   00 an Apple device, 01 an AirTag, 10 any other Find My item (other
+//   brands' tags, and the newer AirTag), 11 AirPods. Same rule as AirGuard
+//   (seemoo-lab, DeviceManager.kt). Checked against our own bench logs
+//   2026-12-29: 42 of 43 frames that had been called an AirTag were 00.
+//   Headphones on Find My can say 10 as well, but follow the short frame with
+//   a Proximity Pairing block, which no tag does.
 //
-// PATTERN 2: 4C 00 12 19
-//   Apple, type 0x12 (Find My), payload length 0x19. The beacon a tag
-//   sends once separated from its owner.
-//
-// PATTERN 3: 4C 00 12 02
-//   The same Find My type with a two-byte payload: the "nearby" frame a
-//   tag sends while its owner's phone is within reach. Found on the bench
-//   2026-11-20: an AirTag next to its phone sent nothing the first two
-//   patterns match, and was invisible until this one went in.
-//
-// PATTERN 4: 4C 00 07 19 xx 00 55
-//   Apple's Proximity Pairing block (type 0x07), which an AirTag sends
-//   while it is NOT set up with a phone: out of the box, or after being
-//   reset. The same block is what AirPods and the other headphones send,
-//   which is why 0x07 alone was a false positive for a long time; the
-//   two bytes after the prefix are the device model, and 00 55 is the
-//   AirTag's. Captured off a real tag on the bench, 2026-11-20:
+// 4C 00 07 19 xx 00 55   Proximity Pairing
+//   What an AirTag sends while it is NOT set up with a phone: out of the box,
+//   or after a reset. AirPods send the same block with their own model where
+//   the 00 55 is (0E 20, 0F 20, 02 20 ...). Off a real tag, 2026-11-20:
 //   4c 00 07 19 05 00 55 10 00 00 01 17 17 ...
-//   AirPods send 01 and their own model there (0E 20, 0F 20, 02 20 ...).
+//
+// There used to be a third, 1E FF 4C 00: any 30-byte Apple block. That is the
+// shape of a frame, not a tag, and it put phones in the log (#167).
 static bool isAirTagPairing(const uint8_t* p, uint8_t left) {
     // p points at 4C; needs 4C 00 07 19 xx 00 55.
     return left >= 7 && p[0] == 0x4C && p[1] == 0x00 && p[2] == 0x07 && p[3] == 0x19 &&
            p[5] == 0x00 && p[6] == 0x55;
 }
 
-bool isAirTagPairingPayload(const uint8_t* payload, uint8_t len) {
-    if (!payload) return false;
-    for (uint8_t i = 0; i + 6 < len; i++) if (isAirTagPairing(payload + i, (uint8_t)(len - i))) return true;
-    return false;
-}
-
-bool isAirTagPayload(const uint8_t* payload, uint8_t len) {
-    if (!payload || len < 4) return false;
-    for (uint8_t i = 0; i + 3 < len; i++) {
-        if (payload[i] == 0x1E && payload[i + 1] == 0xFF &&
-            payload[i + 2] == 0x4C && payload[i + 3] == 0x00) {
-            // A 30-byte Apple block whose type byte is 0x07 is Proximity
-            // Pairing: an AirTag not yet set up (model 00 55), or AirPods and
-            // the other headphones, which used to come up as AIRTAG here.
-            // 0x12 is the offline-finding block a set-up tag sends. Anything
-            // else keeps the old loose match.
-            if (i + 4 < len && payload[i + 4] == 0x07)
-                return isAirTagPairing(payload + i + 2, (uint8_t)(len - i - 2));
-            return true;
+AppleTag appleTag(const uint8_t* payload, uint8_t len, uint8_t* frame, uint8_t* status) {
+    if (frame) *frame = 0;
+    if (!payload) return AppleTag::NONE;
+    for (uint8_t i = 0; i + 4 < len; i++) {
+        const uint8_t* p = payload + i;
+        if (p[0] != 0x4C || p[1] != 0x00) continue;
+        const uint8_t left = (uint8_t)(len - i);
+        AppleTag k = AppleTag::NONE;
+        if (isAirTagPairing(p, left)) k = AppleTag::NOT_SET_UP;
+        else if (p[2] == 0x12 && (p[3] == 0x19 || p[3] == 0x02)) {
+            const uint8_t what = (p[4] >> 4) & 3;
+            const bool headphones = p[3] == 0x02 && left > 6 && p[6] == 0x07;
+            if (what == 1) k = AppleTag::AIRTAG;
+            else if (what == 2 && !headphones) k = AppleTag::FIND_MY;
         }
-        if (payload[i] == 0x4C && payload[i + 1] == 0x00 && payload[i + 2] == 0x12 &&
-            (payload[i + 3] == 0x19 || payload[i + 3] == 0x02)) return true;
-        if (isAirTagPairing(payload + i, (uint8_t)(len - i))) return true;
+        if (k == AppleTag::NONE) continue;
+        if (frame)  *frame  = p[3] == 0x02 ? 0x02 : p[2] == 0x07 ? 0x07 : 0x19;
+        if (status) *status = p[4];
+        return k;
     }
-    return false;
+    return AppleTag::NONE;
 }
 
 // Apple's Continuity "Hey Siri" message (furiousMAC/continuity, hey_siri.md):
@@ -1083,39 +1076,6 @@ bool isHomePodSiri(const uint8_t* mfg, uint8_t len) {
         i = (uint8_t)(i + 2 + l);
     }
     return false;
-}
-
-uint8_t airTagFrame(const uint8_t* payload, uint8_t len, uint8_t* status) {
-    if (!payload || len < 4) return 0;
-    for (uint8_t i = 0; i + 3 < len; i++) {
-        if (payload[i] == 0x4C && payload[i + 1] == 0x00 && payload[i + 2] == 0x12 &&
-            (payload[i + 3] == 0x19 || payload[i + 3] == 0x02)) {
-            if (status) *status = (i + 4 < len) ? payload[i + 4] : 0;
-            return payload[i + 3];
-        }
-        // Not set up with a phone yet: 0x07, with the pairing prefix byte
-        // where the status would be.
-        if (isAirTagPairing(payload + i, (uint8_t)(len - i))) {
-            if (status) *status = payload[i + 4];
-            return 0x07;
-        }
-    }
-    return 0;
-}
-
-// The offline-finding block's status byte, when the advert has one:
-// 4C 00 12 19 <status> <key...>. 0 when it is not there. Bits 7-6 are the
-// battery and bit 5 is set while the tag has been near its owner's phone
-// lately (the public Find My write-ups call it "maintained"); clear means
-// it has been apart from its owner, which is the state it beeps in and the
-// state worth knowing about. Read off real tags on the bench before the
-// card leans on it harder than a chip.
-uint8_t airTagStatusByte(const uint8_t* payload, uint8_t len) {
-    if (!payload || len < 5) return 0;
-    for (uint8_t i = 0; i + 4 < len; i++)
-        if (payload[i] == 0x4C && payload[i + 1] == 0x00 &&
-            payload[i + 2] == 0x12 && payload[i + 3] == 0x19) return payload[i + 4];
-    return 0;
 }
 
 // Walks the AD structures of a raw advertisement: length, type, data.
@@ -1150,8 +1110,14 @@ bool isAxonBwcPayload(const uint8_t* payload, uint8_t len) {
     return false;
 }
 
+// Android phones join in: a Pixel that is switched off still sends this frame.
+// Google's spec has a tag say 0x06 in its flags, Bluetooth LE and nothing else;
+// a phone also speaks the older kind and leaves that bit (0x04) out. AirGuard
+// tells the two apart the same way (GoogleFindMyNetwork.kt).
 uint8_t fmdnFrameType(const uint8_t* payload, uint8_t len) {
     uint8_t ft = 0;
+    if (forEachAd(payload, len, [](uint8_t type, const uint8_t* d, uint8_t n) {
+            return type == 0x01 && n >= 1 && !(d[0] & 0x04); })) return 0;
     forEachAd(payload, len, [&](uint8_t type, const uint8_t* d, uint8_t n) {
         if (type == 0x16 && n >= 3 && d[0] == 0xAA && d[1] == 0xFE && (d[2] == 0x40 || d[2] == 0x41)) {
             ft = d[2];
@@ -1160,6 +1126,31 @@ uint8_t fmdnFrameType(const uint8_t* payload, uint8_t len) {
         return false;
     });
     return ft;
+}
+
+// nyanBOX, from its own source (github.com/jbohack/nyanBOX, MIT): the list of
+// 128-bit services (AD type 0x07, or 0x06) holds 6e79616e-424f-582d-7365-
+// 727669636521, which is "nyanBOX-service!" -- and goes out backwards, as every
+// 128-bit ID does. The scan reply adds its name, "nyanBOX-" and four hex
+// digits, and a manufacturer block under 0xFFFF, the ID kept for testing: the
+// level in two bytes and the version in four, both big end first.
+bool isNyanBoxPayload(const uint8_t* payload, uint8_t len) {
+    static const char ID[] = "!ecivres-XOBnayn";
+    return forEachAd(payload, len, [&](uint8_t type, const uint8_t* d, uint8_t n) {
+        if (type != 0x06 && type != 0x07) return false;
+        for (uint8_t i = 0; i + 16 <= n; i = (uint8_t)(i + 16)) if (!memcmp(d + i, ID, 16)) return true;
+        return false;
+    });
+}
+
+int nyanBoxLevel(const uint8_t* payload, uint8_t len) {
+    int level = -1;
+    forEachAd(payload, len, [&](uint8_t type, const uint8_t* d, uint8_t n) {
+        if (type != 0xFF || n != 8 || d[0] != 0xFF || d[1] != 0xFF) return false;
+        level = (d[2] << 8) | d[3];
+        return true;
+    });
+    return level;
 }
 
 bool isFmdnPayload(const uint8_t* payload, uint8_t len) {
@@ -1273,66 +1264,107 @@ uint8_t confidencePercent(Confidence c) {
     }
 }
 
-// A pwnagotchi finds other pwnagotchis by stuffing a JSON blob into a
-// vendor information element in its own beacon frames -- a private
-// protocol riding inside a standard frame. It is not obfuscated in any
-// way: the blob is plain ASCII and carries the unit's name, version,
-// uptime, handshake count and whether deauth is switched on.
+// A pwnagotchi finds other pwnagotchis by putting a JSON blob in its own beacon
+// frames, in elements numbered 222 -- a private protocol riding inside a
+// standard frame. It is plain text and carries the unit's name, its identity,
+// the face it is making, its settings and its handshake count.
+//
+// The blob runs to 650 bytes or so, and an element holds 255, so it arrives cut
+// in three, wherever the cut falls. Until 2026-12-26 this looked for "pwnd_tot"
+// in the first 512 bytes of the frame. The keys go out in alphabetical order
+// with all the settings in front of that one, which puts it near byte 600: no
+// real pwnagotchi was ever matched, only the short made-up ones in the test.
 //
 // So this does not parse JSON. Pulling in a parser to run inside the
-// promiscuous callback would cost heap and time on every beacon in the
-// air, and there are two things worth having: whether the blob is there,
-// and the name. Both are byte scans.
+// promiscuous callback would cost heap and time, and there are four things
+// worth having. The elements are walked first, which is a dozen steps on an
+// ordinary beacon, and only a frame that has a 222 is read any further.
 //
-// "pwnd_tot" is the key that makes this a pwnagotchi rather than any
-// other JSON-in-a-beacon: it is the handshake counter, and nothing else
-// advertises one. Requiring it means a beacon that merely contains a
-// brace cannot match.
-//
-// Returns false and leaves `out` untouched unless both are found.
-bool pwnagotchiName(const uint8_t* frame, uint32_t len,
-                           char* out, size_t outSz) {
-    if (!frame || !out || outSz < 2) return false;
-    // 24-byte header plus the 12 fixed beacon parameters; the information
-    // elements, and so anything a pwnagotchi added, start after that.
-    const uint32_t start = 36;
-    if (len <= start) return false;
-    // Cap the scan. A beacon has no business being longer than this, and a
-    // malformed sig_len must not walk this loop off the end of the buffer.
-    if (len > 512) len = 512;
-    const char* body = (const char*)frame;
-
-    bool haveTot = false;
-    static const char KEY_TOT[] = "pwnd_tot";
-    const uint32_t totLen = sizeof(KEY_TOT) - 1;
-    for (uint32_t i = start; i + totLen <= len; i++) {
-        if (memcmp(body + i, KEY_TOT, totLen) == 0) { haveTot = true; break; }
-    }
-    if (!haveTot) return false;
-
-    // Then the name, which is a quoted string value: "name":"foo". The
-    // spacing varies between pwnagotchi versions, so this walks to the
-    // colon and then to the opening quote rather than assuming a layout.
-    static const char KEY_NAME[] = "\"name\"";
-    const uint32_t nameLen = sizeof(KEY_NAME) - 1;
-    for (uint32_t i = start; i + nameLen <= len; i++) {
-        if (memcmp(body + i, KEY_NAME, nameLen) != 0) continue;
-        uint32_t j = i + nameLen;
-        while (j < len && (body[j] == ' ' || body[j] == ':')) j++;
-        if (j >= len || body[j] != '"') return false;
-        j++;
-        size_t o = 0;
-        while (j < len && body[j] != '"' && o + 1 < outSz) {
-            // Printable ASCII only. This string is attacker-controlled and
-            // lands in a field the log renders; a control character in it
-            // would be somebody else deciding what our screen does.
-            if (body[j] < 0x20 || body[j] > 0x7E) return false;
-            out[o++] = body[j++];
+// The settings or the handshake counter are what make it a pwnagotchi rather
+// than any other JSON in a beacon -- or another SquachWatch saying hi, which
+// sends neither (say_hi.cpp).
+namespace {
+struct PwnJson {
+    const uint8_t* f; uint32_t at; int32_t len;
+    uint8_t ch(int32_t i) const { return f[at + (uint32_t)i + 2u * ((uint32_t)i / 255u)]; }   // over the next element's two header bytes
+    int32_t find(const char* key) const {          // just past the key
+        const int32_t n = (int32_t)strlen(key);
+        for (int32_t i = 0; i + n <= len; i++) {
+            int32_t k = 0;
+            while (k < n && ch(i + k) == (uint8_t)key[k]) k++;
+            if (k == n) return i + n;
         }
-        out[o] = '\0';
-        return o > 0;
+        return -1;
     }
-    return false;
+    int32_t text(const char* key) const {          // the first character of its value, when that is a string
+        int32_t i = find(key);
+        if (i < 0) return -1;
+        while (i < len && (ch(i) == ' ' || ch(i) == ':')) i++;     // the spacing varies between versions
+        return i < len && ch(i) == '"' ? i + 1 : -1;
+    }
+};
+int hexOf(uint8_t c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+}
+
+bool pwnagotchiRead(const uint8_t* frame, uint32_t len, PwnHeard& out) {
+    if (!frame) return false;
+    if (len > 1500) len = 1500;        // a length that lies must not walk this off the end
+    // 24-byte header plus the 12 fixed beacon parameters, then the elements.
+    uint32_t p = 36;
+    while (p + 2 <= len && frame[p] != 222) p += 2u + frame[p + 1];
+    if (p + 2 > len) return false;
+    PwnJson j = { frame, p + 2, 0 };
+    for (;;) {                         // full elements, and the last of them
+        const uint32_t n = frame[p + 1], here = len - p - 2;
+        j.len += (int32_t)(n < here ? n : here);
+        if (n != 255 || here < 255) break;
+        p += 257;
+        if (p + 2 > len || frame[p] != 222) break;
+    }
+    if (j.len < 2 || j.ch(0) != '{') return false;
+    const int32_t id = j.text("\"identity\"");
+    if (j.find("\"pwnd_tot\"") < 0 && (id < 0 || j.find("\"policy\"") < 0)) return false;
+
+    int32_t i = j.text("\"name\"");
+    if (i < 0) return false;
+    PwnHeard h;
+    size_t o = 0;
+    for (; i < j.len && j.ch(i) != '"' && o + 1 < sizeof h.name; i++) {
+        // Printable ASCII only. This string is attacker-controlled and
+        // lands in a field the log renders; a control character in it
+        // would be somebody else deciding what our screen does.
+        const uint8_t c = j.ch(i);
+        if (c < 0x20 || c > 0x7E) return false;
+        h.name[o++] = (char)c;
+    }
+    if (!o) return false;
+    h.name[o] = '\0';
+
+    // An address of its own: the start of its identity, which stays the same
+    // from one power-up to the next, or the session number it picked for this
+    // one. Marked as made up, the way a phone's changing address is.
+    memcpy(h.mac, frame + 16, 6);
+    if (id >= 0 && id + 12 <= j.len) {
+        uint8_t m[6]; bool ok = true;
+        for (int k = 0; k < 6 && ok; k++) {
+            const int a = hexOf(j.ch(id + 2 * k)), b = hexOf(j.ch(id + 2 * k + 1));
+            ok = a >= 0 && b >= 0;
+            m[k] = (uint8_t)(a << 4 | b);
+        }
+        if (ok) memcpy(h.mac, m, 6);
+    }
+    h.mac[0] = (uint8_t)((h.mac[0] & 0xFC) | 0x02);
+
+    h.face = 0;
+    i = j.text("\"face\"");
+    if (i >= 0) {
+        char fc[24]; size_t n = 0;
+        while (i < j.len && j.ch(i) != '"' && n + 1 < sizeof fc) fc[n++] = (char)j.ch(i++);
+        fc[n] = '\0';
+        if (i < j.len && j.ch(i) == '"') h.face = SayHi::faceKey(fc);
+    }
+    out = h;
+    return true;
 }
 
 bool isFlockFirmwareWifiPrefix(const uint8_t* mac) {

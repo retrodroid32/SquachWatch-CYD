@@ -225,7 +225,7 @@ extern char g_bootRadioLine[192];     // how the radios started this boot
 extern volatile bool g_sniffMuted;
 uint32_t advertsSeen();      // adverts the radio has handed over since boot, seatbelt or not
 const volatile uint32_t* advertKinds();   // [ind, direct, scan, nonconn, other] since boot
-// The scan window, 1..100 of the 100 ms interval, changed live: WINDOW N on
+// The scan window, a percent of the scan's turn (SCAN_TURN_MS), changed live: WINDOW N on
 // the console. For pricing the WiFi/Bluetooth radio-time trade on the bench.
 void     setScanWindow(uint8_t w);
 // The window the scan runs at when nothing special is going on, and the
@@ -296,6 +296,19 @@ public:
         for (uint8_t i = 0; i < _logCount; i++)
             if (_log[i].type == t && memcmp(_log[i].mac, mac, 6) == 0) _log[i].told &= (uint8_t)~TOLD_SURER;
     }
+    // Its card is going up: true for its first one since the board started, and
+    // for the first that says it came along with you.
+    bool firstCard(const uint8_t* mac, DetectionType t, bool along) {
+        const uint8_t bits = (uint8_t)(along ? TOLD_CARD | TOLD_CARD_ALONG : TOLD_CARD);
+        for (uint8_t i = 0; i < _logCount; i++) {
+            Detection& d = _log[i];
+            if (d.type != t || memcmp(d.mac, mac, 6) != 0) continue;
+            const bool first = (d.told & bits) != bits;
+            d.told |= bits;
+            return first;
+        }
+        return false;
+    }
     uint16_t countByType(DetectionType t) const { return _typeCounts[(uint8_t)t]; }
     // New devices of this type since boot (not cut by the RAM ring or by
     // going quiet): the total half of CLEAR's LIVE/TOTAL tiles. Fork extra.
@@ -363,19 +376,17 @@ public:
     // call for every advert; it returns immediately for anything that is
     // not a Remote ID message.
     //
-    // Only ONE aircraft is kept, the most recent, and it resets whenever a
-    // different MAC starts talking. A drone sends Basic ID, Location and
-    // System as separate adverts, so a single accumulating record is what
-    // turns three partial messages into one useful answer -- and one
-    // record is the right number for a screen this size, where the
-    // question is "what is that thing" rather than "catalogue the sky".
     // Remote ID, one record per aircraft (rid_tracker.h, fork extra). Each
     // merges the message into that aircraft's record and hands back a copy
     // of it in `decoded`; false when there was no Remote ID in it.
-    bool mergeRemoteId(const uint8_t* mac, const uint8_t* payload, uint8_t len,
+    bool mergeRemoteId(const uint8_t* mac, const uint8_t* payload, uint16_t len,
                        RemoteId::Info* decoded = nullptr);
     bool mergeRemoteIdBeacon(const uint8_t* mac, const uint8_t* ies, uint16_t len,
                              RemoteId::Info* decoded = nullptr);
+    // The WiFi NAN form (upstream, Dec 29): `body` is the action frame after
+    // its 24-byte header. Kept with the beacon form's records.
+    bool mergeRemoteIdNan(const uint8_t* mac, const uint8_t* body, uint16_t len,
+                          RemoteId::Info* decoded = nullptr);
     // This address's record, from whichever transport heard it last.
     bool remoteIdFor(const uint8_t* mac, RemoteId::Info& out) const;
     uint8_t remoteIdCount() const;                       // aircraft heard in the last 30 s
@@ -451,6 +462,10 @@ public:
     bool     detectionPaused() const;
     void     startUpdateRadio();
     void     stopUpdateRadio();
+    // More received packets at once, for a download on a board that keeps to two (detection.cpp). Between
+    // startUpdateRadio() and the join; back to two once the download is over and the frame is home.
+    void     wifiRoom(bool more);
+    static bool wifiRoomy();
     // The watch's duty cycle: WiFi off (and BLE scanning too, if asked)
     // until wakeRadios(). False when something else owns the radio.
     bool     restRadios(bool bleToo);
@@ -981,6 +996,7 @@ private:
 #endif
     Detection        _sdQ[SD_Q_CAP];
     volatile uint8_t _sdQHead = 0, _sdQTail = 0;
+    volatile uint16_t _sdDropped = 0;
 
     // Sightings owed to the black box. Not the Detection itself: the entry
     // is read back from the log when it is written, a second and a half

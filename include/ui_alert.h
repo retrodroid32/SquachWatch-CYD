@@ -1,10 +1,10 @@
-// SquachWatch-CYD — full-screen ALERT screen: the Trail card.
+// SquachWatch-CYD — the full-screen ALERT card.
 //
-// Two colour tabs (the verdict, the type) with the owner and met-before
-// chips beside them; a transit line of the stops the device was heard at,
-// with the times, the distances and the tag on the line behind HERE; a row
-// of ticks saying why; the last minute of signal as a ladder; four rows of
-// facts; and five equal buttons: RING (or HUNT), WATCH, SNOOZE, IGNORE, INFO.
+// What it is, how near and which way it is going, the last minute of signal,
+// where to look for it and what to do about it; or, for something that came
+// along with you, the way it took. Five buttons: RING (or HUNT), WATCH,
+// SNOOZE, IGNORE, INFO. How it looks is Settings > APPEARANCE > ALERT CARD
+// (alert_skin.h); police gear has a card of its own (police_card.h).
 #pragma once
 #include <TFT_eSPI.h>
 #include <stdint.h>
@@ -25,7 +25,7 @@ void uiAlertSetNight(bool night);
 // says so, on the alert it is spending.
 void uiAlertSetLastFree(bool lastFree);
 // This alert is a spam flood's one announcement (see spam_watch.h): the
-// verdict tab says SPAM FLOOD and the chip says how many fakes so far.
+// title says SPAM FLOOD and the card how many fakes so far.
 void uiAlertSetSpam(bool spam, uint16_t fakes);
 // How many catches wait behind this card (the +N MORE chip). 0 hides it.
 // BACK TO SCAN, NEXT: MY KEYS: the queue button's place when nothing is in
@@ -69,6 +69,7 @@ bool uiAlertHitSnooze(int x, int y, int screenW, int screenH);
 bool uiAlertHitIgnore(int x, int y, int screenW, int screenH);
 bool uiAlertRingShown();
 bool uiAlertHitRing(int x, int y, int screenW, int screenH);
+bool uiAlertHitSayHi(int x, int y, int w, int h);    // the same slot, on a Pwnagotchi's card (say_hi.h)
 bool uiAlertRingCentre(int screenW, int screenH, int& cx, int& cy);
 void uiAlertSetRinging(bool on);
 // The +N MORE chip, when a queue is showing.
@@ -89,6 +90,9 @@ void uiAlertSetFrame(uint8_t* buf, int w, int h);
 // FOLLOWING whatever the trail engine would say about a row it has never seen.
 void uiAlertMakeSample(Detection& d);
 void uiAlertSetPreview(bool on);
+// Squachy comes up close with this card for its first second. The caller says
+// when (DetectionEngine::firstCard); never on one opened by hand.
+void uiAlertSetArrive(bool on);
 bool uiAlertPreviewing();
 // The style browser's strip along the bottom: the style's name, which of the
 // twelve, and an arrow in each corner. A tap on an arrow steps the style (and
@@ -97,4 +101,5 @@ bool uiAlertPreviewArrow(int x, int y, int screenW, int screenH);
 // A card opened by hand -- holding a LOG row -- rather than by a catch. For a
 // tracker its third button is HUNT instead of SNOOZE: the first is RING, and
 // hunting a tag you looked up on purpose is likelier than snoozing it.
+bool uiAlertPolice();   // the card on screen is police gear, and came up by itself
 void uiAlertSetByHand(bool on);

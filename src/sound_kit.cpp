@@ -49,6 +49,11 @@ static const Part SHOW_JINGLE[] = { BEEP(784, 0, 90, TRI, 10), BEEP(988, 0, 90, 
 static const Part SHOW_SIREN[] = { BEEP(880, 0, 220, SAW, 0), BEEP(660, 0, 220, SAW, 0), BEEP(880, 0, 220, SAW, 0), BEEP(660, 0, 220, SAW, 0) };
 static const Part SHOW_OUTRO[] = { BEEP(392, 0, 170, TRI, 10), BEEP(494, 0, 170, TRI, 10), BEEP(587, 0, 170, TRI, 10),
                                    BEEP(494, 0, 170, TRI, 10), BEEP(392, 0, 360, TRI, 0) };
+// PR 80's two for the Waveshare C5 2.8", from bobsdinner-cell: a drone going
+// past, and an oink.
+static const Part DRONE[]      = { { AIR, 0, 0, 0, 540, 0, 30, 45, 120, { 300, 2800, 1100, 250 }, {}, { 0.8f } } };
+static const Part OINK[]       = { BEEP(330, 190, 130, SAW, 45), { NOISE, 0, WITH, 0, 130, 45, 4, 60, 30 },
+                                   BEEP(380, 210, 170, SAW, 0),  { NOISE, 0, WITH, 0, 170, 0, 4, 60, 30 } };
 #undef BEEP
 // The Bigfoot whoop, twice, echoing through the trees.
 static const Part WATCH_HIT[]  = {
@@ -100,6 +105,7 @@ static const Recipe EXTRAS[X_COUNT] = {
     { SND(LAND_YETI), 0, 0, 0, 0, "" }, { SND(WD_TICK), 0, 0, 0, 0.35f, "" },
     { SND(SHOW_STING), 80, 0.25f, 0.3f, 0, "" }, { SND(SHOW_JINGLE), 0, 0, 0, 0, "" },
     { SND(SHOW_SIREN), 0, 0, 0, 0.6f, "" }, { SND(SHOW_OUTRO), 60, 0.2f, 0.25f, 0, "" },
+    { SND(DRONE), 0, 0, 0, 0, "" }, { SND(OINK), 0, 0, 0, 0, "" },
 };
 #undef SND
 
@@ -119,9 +125,10 @@ Event eventFor(DetectionType t) {
     switch (t) {
         case DetectionType::AIRTAG: case DetectionType::SAMSUNG_TAG:
         case DetectionType::GOOGLE_TAG: case DetectionType::TILE:   return EV_TRACKER;
-        case DetectionType::FLOCK: case DetectionType::ALPR: case DetectionType::CAMERA:
+        case DetectionType::CAMERA:
+        case DetectionType::FLOCK: case DetectionType::ALPR:
         case DetectionType::RING: case DetectionType::META:         return EV_CAMERA;
-        case DetectionType::AXON: case DetectionType::RAVEN:        return EV_POLICE;
+        case DetectionType::AXON:                                   return EV_POLICE;   // what gets the police card
         case DetectionType::DRONE:                                  return EV_DRONE;
         case DetectionType::HACKER: case DetectionType::SKIMMER:
         case DetectionType::DEAUTH: case DetectionType::EVILTWIN:   return EV_HACKER;
@@ -201,6 +208,17 @@ static float envRing(const Part& st, int n, int N, float ringS) {
     return e;
 }
 
+// SQW_SOUND_INT: a chip that would have to work out every decimal by hand.
+#ifndef SQW_SOUND_INT
+#if defined(__riscv) && !defined(__riscv_flen)
+#define SQW_SOUND_INT 1
+#else
+#define SQW_SOUND_INT 0
+#endif
+#endif
+#if SQW_SOUND_INT
+#include "sound_fast.inc"
+#else
 static void renderTone(const Part& st, float* out, int N, uint32_t& lcg, float& lp) {
     const float lv = st.lv / 100.0f;
     float ph = 0;
@@ -299,6 +317,8 @@ static void renderPluck(const Part& st, float* out, int N) {
         out[n] += v * 1.1f * envLin(st, n, N) * lv;
     }
 }
+
+#endif  // SQW_SOUND_INT
 
 float envelope(const Part& st, int n, int N) {
     if (st.kind == BELL) return envRing(st, n, N, st.k[2] / 1000.0f);

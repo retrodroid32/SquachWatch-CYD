@@ -30,9 +30,9 @@
 //
 // The Waveshare ESP32-C5-Touch-LCD-2.8 has no LED at all, and its GPIO27 is
 // the codec's I2S data in: it gets nothing.
-#if defined(ESP32) && !defined(CYD35) && !defined(AWOK) && !defined(SQW_S3) && !defined(CROWPANEL7) && !defined(NM_CYD_C5) && !defined(TAB5)
+#if defined(ESP32) && !defined(CYD35) && !defined(AWOK) && !defined(SQW_S3) && !defined(CROWPANEL7) && !defined(NM_CYD_C5) && !defined(TAB5) && !defined(M5TOUGH) && !defined(CROWPANEL28)   // the CrowPanel 2.8: GPIO4 is the screen bus's MISO; the Tough: GPIO4 is the SD card's CS, 16/17 the PSRAM
 #define STATUS_LIGHT_HW 1
-#elif defined(WAVESHARE_C5)
+#elif defined(WAVESHARE_C5) || defined(WS_S3_35)   // WS_S3_35: no addressable LED on the Waveshare S3 3.5"
 #define STATUS_LIGHT_HW 0
 #elif defined(FREENOVE_S3) || defined(FREENOVE_S3_35) || defined(MEOWKIT) || (defined(NM_CYD_C5) && !defined(MARAUDER_V8) && !defined(WS_C5_35) && !defined(ZLX_ESP32_2))
 #define STATUS_LIGHT_HW 2
@@ -54,7 +54,8 @@
 
 namespace StatusLight {
 
-#if defined(FREENOVE32)
+#if defined(FREENOVE32) || defined(E32R28T)
+// The E32R28T has the same LED and amplifier pin assignment.
 // The Freenove 3.2": its schematic puts the RGB LED on 22, 16 and 17 (common
 // anode, lit low, like the Sunton's) and GPIO4 on the audio amplifier's
 // enable. Red on 4 would have switched the amp with every breath of the light.
@@ -302,6 +303,18 @@ static Want lower(uint32_t now, const Context& c) {
     return idleColour(level);
 }
 
+// 1 red, 2 blue, 0 dark. Without colour (TERMINAL MODE, a one-colour light)
+// it is on and off.
+static Want cop(uint8_t side) {
+#if STATUS_LIGHT_HW == 3
+    return white(side == 1 ? 255 : 0);
+#else
+    if (Settings::boringMode()) return white(side == 1 ? 255 : 0);
+    Want w = { (uint8_t)(side == 1 ? 255 : 0), 0, (uint8_t)(side == 2 ? 255 : 0), 255 };
+    return w;
+#endif
+}
+
 static Want evaluate(uint32_t now, const Context& c) {
     if (!Settings::lightOn() || c.quiet) return white(0);
 
@@ -321,6 +334,7 @@ static Want evaluate(uint32_t now, const Context& c) {
     if (c.update == 2) { Want w = { 0, 255, 0, 255 }; return w; }
     if (c.update == 3) { Want w = { 255, 0, 0, 255 }; return w; }
 
+    if (c.police && Settings::lightAlerts()) return cop((now / 500) & 1 ? 2 : 1);
     if (c.alert && Settings::lightAlerts()) {
         const uint32_t dt = now - s_alertSince;
         if (dt < ALERT_FLASH_MS) return tinted(c.alertColor, ((dt / 100) & 1) ? 0 : 255);
@@ -328,6 +342,7 @@ static Want evaluate(uint32_t now, const Context& c) {
     }
 
     Want under = lower(now, c);
+    if (c.policeNear && Settings::lightAlerts() && now % 3000 < 600) return cop(now % 3000 < 300 ? 1 : 2);
     if (s_fading) {
         const uint32_t dt = now - s_fadeAt;
         if (dt < FADE_MS) {

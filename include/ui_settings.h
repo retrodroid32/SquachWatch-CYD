@@ -1,6 +1,7 @@
 // SquachWatch-CYD — settings screen (theme, background, invert,
 // brightness, alert confidence filter, calibration entry, reset stats)
 #pragma once
+#include "ui_cards.h"
 #include "sdr_radio.h"
 #include <TFT_eSPI.h>
 #include "detection.h"
@@ -10,7 +11,7 @@
 // The speaker's two rows: on the boards with one, and in the emulator, where
 // they are listed only with SQUACHSIM_SPEAKER set (for the release clip) so
 // the web emulator never offers a sound it cannot make.
-#if SQW_SPEAKER || !defined(ESP32)
+#if SQW_SPEAKER || !defined(ESP32) || defined(CORES3) || defined(WAVESHARE_C5) || defined(M5TOUGH) || defined(NMTECH28)
 #define SQW_SOUND_ROWS 1
 #else
 #define SQW_SOUND_ROWS 0
@@ -25,6 +26,7 @@ enum class SettingsRow : uint8_t {
     RGB_SWAP,
     ROTATION_LOCK,
     BORING_MODE,
+    NEWSROOM,       // the StickS3's way into the show; every other board has MODE
     CONFIDENCE,
     AUTO_QUIET,     // "AUTO SNOOZE": how often one device may interrupt
     DETECTION_FILTER,
@@ -69,7 +71,7 @@ enum class SettingsRow : uint8_t {
     DESK_SQUAD,      // on the DESK MODE page: the squad under the clock, on or off
     DESK_CROWD,      // on the DESK MODE page: how many of them
     DESK_VISIT,      // on the DESK MODE page: one visitor chats, or does the whole visit
-    CLOCK_FONT,      // on the DESK MODE page: segments or Bangers
+    CLOCK_FONT,      // on the DESK MODE page: which of the four clocks
     CLOCK_SIZE,      // on the DESK MODE page: small, medium, large, extra-large
     CLOCK_BACKDROP,  // on the DESK MODE page: what plays inside the clock
     DESK_ALERT,      // on the DESK MODE page: a catch is a small card, a big card, or the full ALERT
@@ -111,7 +113,7 @@ enum class SettingsRow : uint8_t {
     LAST_RUN,        // the CYD boards: how long the previous boot ran, on the SYSTEM page
     PRIVACY,         // PRIVACY MODE: addresses and names masked on screen, on the SYSTEM page
     EXT_SCREEN,      // the Cardputer ADV only: a second panel on the EXT header
-    DET_STYLE,       // on the APPEARANCE page: XP or CLASSIC detection counters
+    DET_STYLE,       // TOP BOXES: the counts on the home screen as ICONS, WORDS or CLASSIC rows
     LAVA_LAMP,       // on the APPEARANCE page, boards with a battery: the home screen's lamp, on or off
     SEASONAL,        // on the APPEARANCE page: AUTO (the December look, Dec 1-26) or OFF
     CLOCK_FORMAT,    // on the DESK MODE page: 12-hour or 24-hour time
@@ -123,7 +125,9 @@ enum class SettingsRow : uint8_t {
     FONT_XP,         // on the FONTS page: the XP counter tiles, 1x or 2x
     FONT_PETS,       // on the FONTS page: the pets' balloons
     FONT_TERMINAL,   // on the FONTS page: TERMINAL MODE's LOG
+    TEXT_SPEED,      // on the FONTS page: how long words stay up
     FONT_PREVIEW,    // on the FONTS page: a sample of the last kind moved, at its size
+    SHARE_LOGS,      // on the SYSTEM page (-DSQW_LOG_SHARE=1 builds): the logs to a computer over WiFi
     ALERT_CARD,      // on the APPEARANCE page: opens the ALERT CARD page
     ALERT_STYLE,     // on the ALERT CARD page: opens the style browser (a live card, arrows to step)
     ALERT_MOTION,    // on the ALERT CARD page: OPEN WITH ANIMATION, yes or no
@@ -159,6 +163,7 @@ enum class SettingsRow : uint8_t {
     FREE_ROLL,       // READY, or how long until the next: selecting it rolls
     JOURNAL_0, JOURNAL_1, JOURNAL_2, JOURNAL_3, JOURNAL_4, JOURNAL_5, JOURNAL_6, JOURNAL_7, JOURNAL_8,
     JOURNAL_9,
+    DAILY_RECAP,      // ALERTS: the last 24 hours by kind, on a card at an hour (daily_recap.h)
     NEWS_FEED,        // on the SYSTEM page: real headlines for NEWSROOM, fetched at boot
     RESTORE_DEFAULTS, // on the SYSTEM page: every setting back to new; data and unlocks stay (asks first)
     SERIOUS,          // SERIOUS MODE, first on the main page
@@ -167,6 +172,11 @@ enum class SettingsRow : uint8_t {
     SHOW_ALL,         // last on the main page: the rows this mode has no use for
     BACK,
     TURNED_OFF,      // first on the list, only while a kind of detection has been switched off by hand
+    RADIO_TOOLS,     // under TOOLS on the button pages: HUMAN SENSING and SPECTRUM, which take the radio
+    BIG_BUTTONS,     // BIGGER BUTTONS on those pages
+    BUTTON_LOOK,     // BUTTON STYLE: how every button is drawn
+    SD_SAVE,         // on the SYSTEM page: CARD BACKUP, a copy of settings and unlocks on the SD card
+    SD_LOAD,         // ...and LOAD A SAVE, only with a card in (asks first)
     COUNT,
     NONE = 255
 };
@@ -177,8 +187,12 @@ enum class SettingsRow : uint8_t {
 enum class SettingsFrom : uint8_t { HOME, DESK, NEWSROOM };
 void uiSettingsFrom(SettingsFrom f);
 void uiSettingsToggleShowAll();    // the SHOW ALL row; off again at the next visit
+// A mode without Squachy, and SHOW ALL is not on: what only he uses is left out.
+bool uiSettingsFunHidden();
 
 void uiSettingsInit(TFT_eSPI& t);
+// The switch its rows end in, for a row somewhere else: ends at xRight, over `under`.
+void uiSettingsSwitch(TFT_eSPI& t, int xRight, int cy, bool on, uint16_t c, uint16_t under);
 // Back from one of Settings' own screens: same page, same scroll (main.cpp
 // decides which of the two applies).
 void uiSettingsResume(TFT_eSPI& t);
@@ -205,8 +219,8 @@ void    uiSettingsBarHeld(uint8_t part);
 // one ends its snooze. After upstream's SOUND pages.
 enum class SettingsPage : uint8_t { MAIN = 0, APPEARANCE = 1, SYSTEM = 2, DESK = 3, WATCH = 4, FONTS = 5, ALERT_CARD = 6, WARDRIVE = 7, JOURNAL = 8, SOUND = 9, SOUND_EACH = 10, SNOOZES = 11, COUNT };
 constexpr uint8_t SETTINGS_PAGE_COUNT = (uint8_t)SettingsPage::COUNT;   // ui_settings.cpp keeps one scroll per page
-// Where UP goes from a page: FONTS sits inside APPEARANCE, SOUND_EACH inside
-// SOUND, the rest inside MAIN.
+// Where UP goes from a page: SOUND_EACH sits inside SOUND and, on the list,
+// FONTS inside APPEARANCE; the rest inside MAIN.
 SettingsPage uiSettingsParentPage();
 void         uiSettingsOpenPage(SettingsPage p);
 bool uiSettingsWentUp();     // the last page change was to the parent of the one before
@@ -291,3 +305,18 @@ SettingsRow        uiSettingsConfirmRow();
 SettingsConfirmTap uiSettingsHitConfirm(int x, int y, int screenW, int screenH);
 // The same, but only on the two drawn buttons (NONE everywhere else).
 SettingsConfirmTap uiSettingsConfirmButtonAt(int x, int y, int screenW, int screenH);
+
+#if SQW_GRID
+// Settings as buttons (ui_settings_grid.inc), instead of the list above. A
+// tap is settled by uiCardsPress(); this is what it does: the row to act on,
+// or NONE when it was the page's own business. `out`: BACK, out of Settings.
+SettingsRow uiSettingsGridTap(TFT_eSPI& t, int x, int y, bool& out);
+SettingsRow uiSettingsGridChose();   // a choice just picked from a page of them, once
+bool        uiSettingsGridBack();    // one level up; true when that is out of Settings
+uint8_t     uiSettingsGridPlace();   // which page is up, and how deep it is
+uint8_t     uiSettingsGridDepth();
+// MODE's menu: every mode as a button, on the same pages.
+enum class GridMode : uint8_t { HOME, NEWS, TERM, DESK, SERIOUS, NONE };
+void        uiSettingsGridModes(GridMode now);
+GridMode    uiSettingsGridModeTaken();
+#endif

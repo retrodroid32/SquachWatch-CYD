@@ -76,6 +76,7 @@ BOARDS = {
     # GT911 touch, keyboard, trackball, SX1262, GPS. Native USB with its MAC as
     # the serial number. Its factory image was read off first
     # (sim/out/tdeck_plus/tdeck_plus_factory.bin). Bring-up began 2026-10-12.
+    "b8:1f:3f:d0:50:14": ("wio-tracker-l2-pro", "Seeed Wio Tracker L2 Pro (LCD), ESP32-S3, native USB (first run here 2026-12-30)"),
     "30:ed:a0:a5:c3:f8": ("tdeck-plus",  "LilyGo T-Deck Plus, ESP32-S3, native USB"),
     # The retail MeowKit (MeowKit-S3, the Kickstarter unit): ESP32-S3-WROOM-1-
     # N16R8, ST7789 320x240, FT6336, AXP173, PCA9557. Its USB-C goes to a
@@ -116,6 +117,16 @@ PIO  = os.path.join(PENV, "pio.exe")
 # esptool has gone back to 4.5 before (a PlatformIO update), and 4.5 stops at
 # "Unexpected chip ID value 23" on a C5 -- so that is tried second.
 C5_PY = os.path.join(os.path.expanduser("~"), ".pioarduino", "penv", "Scripts", "python.exe")
+
+
+def pioarduino_core(env):
+    """The folder a pioarduino board builds from. The C5 boards and the Tab5 pin
+    different releases (platformio.ini says why), and one folder for both would
+    download a gigabyte again at every switch, so the C5s get their own when it
+    is there."""
+    home = os.path.expanduser("~")
+    c5 = os.path.join(home, ".pioarduino313")
+    return c5 if env != "tab5" and os.path.isdir(c5) else os.path.join(home, ".pioarduino")
 
 
 def read_mac(port):
@@ -159,6 +170,31 @@ def next_twins():
             for v in x: walk(v)
     walk(d)
     return out
+
+
+def flash_c5_updater(port, env):
+    """The 8 MB C5 boards' updater layout (partitions_updater_8mb.csv): both
+    programs, built by the C5's own toolchain and written with its esptool."""
+    core = pioarduino_core(env)
+    pio  = os.path.join(core, "penv", "Scripts", "pio.exe")
+    if not os.path.exists(pio):
+        sys.exit("the C5 builds from %s; make that venv first (pip install pioarduino)" % pio)
+    e = {k: v for k, v in os.environ.items() if k != "MSYSTEM"}   # see main(): its installer refuses an MSys shell
+    e["PLATFORMIO_CORE_DIR"] = core
+    e["PYTHONIOENCODING"] = "utf-8"
+    updir = os.path.join(ROOT, ".pio", "updater")
+    for what, extra in (("build", {}), ("updater build", {"SQW_UPDATER": "1", "PLATFORMIO_BUILD_DIR": updir})):
+        if subprocess.run([pio, "run", "-e", env], cwd=ROOT, env=dict(e, **extra)).returncode != 0:
+            sys.exit(what + " failed")
+    build = os.path.join(ROOT, ".pio", "build", env)
+    boot_app0 = os.path.join(core, "packages", "framework-arduinoespressif32", "tools", "partitions", "boot_app0.bin")
+    return subprocess.run([sys.executable, "-m", "esptool", "--chip", "esp32c5", "--port", port, "--baud", "460800",
+                           "--before", "default-reset", "--after", "hard-reset", "write-flash", "-z",
+                           "0x2000", os.path.join(build, "bootloader.bin"),
+                           "0x8000", os.path.join(build, "partitions.bin"),
+                           "0xe000", boot_app0,
+                           "0x10000", os.path.join(updir, env, "firmware.bin"),
+                           "0x190000", os.path.join(build, "firmware.bin")], cwd=ROOT, env=e).returncode
 
 
 def flash_next(port, twin):
@@ -220,6 +256,8 @@ def main():
         return
     if twin:
         sys.exit(flash_next(port, twin))
+    if env in ("marauder-v8", "zlx-esp32-2"):
+        sys.exit(flash_c5_updater(port, build_env))
     if env == "twatch-s3":
         # Native USB: PlatformIO's bundled esptool 4.5 loses the link when its
         # stub changes speed, and fails "Unable to verify flash chip" even
@@ -238,13 +276,13 @@ def main():
                             "0x8000", os.path.join(build, "partitions.bin"),
                             "0xe000", boot_app0,
                             "0x10000", os.path.join(build, "firmware.bin")], cwd=ROOT)
-    elif env in ("nm-cyd-c5", "marauder-v8", "tab5"):
+    elif env in ("nm-cyd-c5", "tab5"):
         # The C5's toolchain (pioarduino) installs its own core into whatever
         # penv runs it, and run from the shared one it broke `pio` for every
         # board (2026-10-02). It lives in a core dir of its own, and its
         # installer refuses an MSys shell, so MSYSTEM is dropped from the
         # environment it sees.
-        core = os.path.join(os.path.expanduser("~"), ".pioarduino")
+        core = pioarduino_core(env)
         pio  = os.path.join(core, "penv", "Scripts", "pio.exe")
         if not os.path.exists(pio):
             sys.exit("the C5 builds from %s; make that venv first (pip install pioarduino)" % pio)

@@ -18,7 +18,7 @@
 // relative to it. File-scope (not local to setup()) so the Settings >
 // INVERT row handler in loop() can use the same XOR instead of
 // clobbering this baseline with an absolute call.
-#if defined(WAVESHARE_C5)
+#if defined(WAVESHARE_C5) || defined(M5TOUGH)
 // Waveshare's own ST7789 init sends INVON (0x21). UNCONFIRMED by eye until
 // the board is looked at; INVERT in Settings flips it if wrong.
 constexpr bool PANEL_NEEDS_INVERSION = true;
@@ -35,7 +35,15 @@ constexpr bool PANEL_NEEDS_INVERSION = true;
 // Confirmed on the stick 2026-10-04.
 constexpr bool PANEL_NEEDS_INVERSION = true;
 #elif defined(WIO_TRACKER_L2_PRO)
-constexpr bool PANEL_NEEDS_INVERSION = true;
+// Inversion OFF (0x20). LovyanGFX's NV3031B driver ignores its own config's
+// `invert`, so Meshtastic, which sets it, runs this panel with inversion off
+// too. true here sent 0x21: every colour inverted, seen on a real board
+// 2026-12-30.
+constexpr bool PANEL_NEEDS_INVERSION = false;
+#elif defined(WS_S3_35B)
+// Waveshare's AXS15231B sequence leaves inversion off (invertDisplay(false)).
+// A 3.5B owner reports the colours look right with it off (#177).
+constexpr bool PANEL_NEEDS_INVERSION = false;
 #elif defined(FREENOVE_S3_35)
 // Fork: Freenove's init for the 3.5" ST77922 turns inversion on (0x21), but on
 // an FNK0104N that came out inverted: black and white swapped. Confirmed by
@@ -48,6 +56,10 @@ constexpr bool PANEL_NEEDS_INVERSION = false;
 constexpr bool PANEL_NEEDS_INVERSION = true;
 #elif defined(MEOWKIT)
 // The maker's own panel setup for the MeowKit's IPS ST7789 turns inversion on.
+constexpr bool PANEL_NEEDS_INVERSION = true;
+#elif defined(NMTECH28)
+// The stock firmware's init sends 0x21, and red/green/blue/white came out
+// right with it on the bench 2026-10-20.
 constexpr bool PANEL_NEEDS_INVERSION = true;
 #elif defined(TDECK_PLUS)
 // LilyGo's T-Deck setup turns inversion on for its ST7789. UNCONFIRMED by
@@ -112,7 +124,11 @@ constexpr uint8_t MADCTL_BGR = 0x08;
 // ILI9341 and ST7796's tables happen to be identical; ST7789's is its
 // own.
 inline uint8_t madctlRotationBits(uint8_t rotation) {
-#if defined(ST7789_DRIVER)
+#if defined(M5STACK) || defined(M5TOUGH)
+    constexpr uint8_t BITS[4] = {
+        MADCTL_MY | MADCTL_MV, 0, MADCTL_MX | MADCTL_MV, MADCTL_MX | MADCTL_MY
+    };
+#elif defined(ST7789_DRIVER)
     constexpr uint8_t BITS[4] = {
         0, MADCTL_MX | MADCTL_MV, MADCTL_MX | MADCTL_MY, MADCTL_MV | MADCTL_MY
     };

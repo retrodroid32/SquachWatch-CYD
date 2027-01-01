@@ -62,6 +62,11 @@ int words(TFT_eSPI& t, const char* s, int x, int y, int maxW, int lineH, int max
     return rows;
 }
 
+void button(bool yes, int16_t& x, int16_t& y, int16_t& w, int16_t& h) {
+    const Rect& r = yes ? s_yes : s_no;
+    x = r.x; y = r.y; w = r.w; h = r.h;
+}
+
 void draw(TFT_eSPI& t, const Q& q) {
     const int w = t.width(), h = t.height();
     const bool big = Theme::large(), slim = w < 200, low = h < 200;
@@ -86,9 +91,9 @@ void draw(TFT_eSPI& t, const Q& q) {
     s_box = { (int16_t)((w - pw) / 2), (int16_t)((h - ph) / 2), (int16_t)pw, (int16_t)ph };
     const int x = s_box.x + m;
     int y = s_box.y + m;
-    t.fillRect(s_box.x, s_box.y, pw, ph, Theme::BG);
-    t.drawRect(s_box.x, s_box.y, pw, ph, edge);
-    t.drawRect(s_box.x + 1, s_box.y + 1, pw - 2, ph - 2, Theme::blend(Theme::BG, edge, 96));
+    t.fillRoundRect(s_box.x, s_box.y, pw, ph, 8, Theme::BG);
+    t.drawRoundRect(s_box.x, s_box.y, pw, ph, 8, edge);
+    t.drawRoundRect(s_box.x + 1, s_box.y + 1, pw - 2, ph - 2, 7, Theme::blend(Theme::BG, edge, 96));
 
     t.setTextFont(1); t.setTextSize(ts);
     t.setTextColor(edge, Theme::BG);

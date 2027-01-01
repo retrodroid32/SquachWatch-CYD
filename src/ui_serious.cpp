@@ -1,4 +1,5 @@
 // SERIOUS MODE's screens. See serious.h.
+#include "ui_cards.h"
 #include "plain_words.h"
 #include "serious.h"
 #if SQW_SERIOUS
@@ -86,13 +87,13 @@ constexpr uint32_t T(DetectionType d) { return 1u << (uint8_t)d; }
 using D = DetectionType;
 // Worst first: the order of the list, and which one the headline names.
 const Group GROUPS[] = {
-    { "POLICE GEAR",   T(D::AXON) | T(D::RAVEN) },
+    { "POLICE GEAR",   T(D::AXON) },
     { "PLATE READERS", T(D::FLOCK) | T(D::ALPR) },
     { "TRACKERS",      T(D::AIRTAG) | T(D::SAMSUNG_TAG) | T(D::GOOGLE_TAG) | T(D::TILE) | T(D::IBEACON) },
     { "HACKING GEAR",  T(D::HACKER) | T(D::DEAUTH) | T(D::EVILTWIN) | T(D::SKIMMER) },
     { "SMART GLASSES", T(D::META) },
     { "DRONES",        T(D::DRONE) },
-    { "CAMERAS, MICS", T(D::CAMERA) | T(D::RING) | T(D::LISTENER) },
+    { "CAMERAS, MICS", T(D::CAMERA) | T(D::RING) | T(D::LISTENER) | T(D::RAVEN) },
     { "MY ALERTS",     T(D::MINE) | T(D::LORAWAN) },
 };
 const char* const SHORT[] = { "POLICE", "PLATES", "TRACKERS", "HACKING", "GLASSES", "DRONES", "CAMERAS", "MINE" };
@@ -107,8 +108,10 @@ void palette() {
     Theme::BG = INK; Theme::TASKBAR = PAN; Theme::PURPLE = LIN; Theme::CYAN = TXT; Theme::PINK = AMB; Theme::VAPOR_PINK = MID;
     Theme::VAPOR_PURPLE = TXT; Theme::VAPOR_BLUE = COOL; Theme::VAPOR_YELLOW = AMB; Theme::GREEN = OKG; Theme::AMBER = AMB; Theme::RED = RED;
 }
+static bool s_plain = false;
+void plain(bool on) { s_plain = on; }
 uint16_t look(uint16_t c) {
-    const uint8_t k = Settings::seriousLook(); if (!k) return c;
+    const uint8_t k = Settings::seriousLook(); if (!k || s_plain) return c;
     const int r = (c >> 11) * 255 / 31, g = (c >> 5 & 63) * 255 / 63, b = (c & 31) * 255 / 31, l = (r * 77 + g * 150 + b * 29) >> 8;
     const bool hi0 = r > 200 && g < 60;      // the red of a warning, which has little light of its own
     if (k == 1) { const int v = l < 80 ? l * 7 / 10 : 100 + (l - 80) * 155 / 160 + (hi0 ? 120 : 0); return (uint16_t)((v > 255 ? 31 : v < 0 ? 0 : v >> 3) << 11); }      // night red: brightness only
@@ -335,6 +338,8 @@ void tour(TFT_eSPI& t) {
         { "LOG",  "What it caught, newest first",          "What it caught" },
 #if defined(STICKS3)
         { "HOLD THE SIDE BUTTON", "Back to this home screen, from anywhere", "Home, from anywhere" },
+#elif SQW_GRID
+        { "MODE", "Live log, desk clock, radio tools",     "Every other screen" },
 #else
         { "MODE", "Summary, live log or desk clock",       "Changes the screen" },
 #endif

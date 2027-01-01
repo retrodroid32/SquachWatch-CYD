@@ -46,6 +46,7 @@
 #include "font16_data.h"
 #include "font32_data.h"
 #include "gfxff/gfxfont.h"
+#include "../include/outline_trace.h"
 
 // The GLCD font's cell, matching the real library exactly. Five glyph
 // columns plus one blank spacer column (6 across), and EIGHT rows, not
@@ -162,6 +163,9 @@ public:
     // the sprite is what every screen draws into.
     virtual void setViewport(int32_t, int32_t, int32_t, int32_t, bool = true) {}
     virtual void resetViewport() {}
+    // include/box_clip.h's fence, in the caller's own coordinates.
+    virtual void fence(int32_t, int32_t, int32_t, int32_t) {}
+    virtual void unfence() {}
     // Read back what is set, so code that saves a viewport, replaces it and
     // puts the original back round-trips here the way it does on the device
     // (drawClockBackdrop does exactly that).
@@ -295,6 +299,7 @@ public:
     // ---- shape primitives, built on the virtuals above (same split
     // real TFT_eSPI uses) ------------------------------------------
     void drawFastHLine(int32_t x, int32_t y, int32_t w, uint32_t color) {
+        OutlineTrace::mark(x, y, w, 1);
         fillSpan(x, y, w, color);
     }
     void drawFastVLine(int32_t x, int32_t y, int32_t h, uint32_t color) {
@@ -392,14 +397,16 @@ public:
         int32_t minX = std::min({x0, x1, x2}), maxX = std::max({x0, x1, x2});
         int32_t minY = std::min({y0, y1, y2}), maxY = std::max({y0, y1, y2});
         for (int32_t y = minY; y <= maxY; y++) {
+            int32_t first = maxX + 1, last = minX - 1;
             for (int32_t x = minX; x <= maxX; x++) {
                 int32_t w0 = edge(x1, y1, x2, y2, x, y);
                 int32_t w1 = edge(x2, y2, x0, y0, x, y);
                 int32_t w2 = edge(x0, y0, x1, y1, x, y);
                 bool neg = (w0 < 0) || (w1 < 0) || (w2 < 0);
                 bool pos = (w0 > 0) || (w1 > 0) || (w2 > 0);
-                if (!(neg && pos)) drawPixel(x, y, color);
+                if (!(neg && pos)) { drawPixel(x, y, color); if (x < first) first = x; last = x; }
             }
+            OutlineTrace::mark(first, y, last - first + 1, 1);
         }
     }
     void drawTriangle(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, uint32_t color) {
@@ -654,6 +661,11 @@ public:
         _vpX = x; _vpY = y; _vpW = w; _vpH = h; _vpActive = true; _vpDatum = datum;
     }
     void resetViewport() override { _vpActive = false; }
+    void fence(int32_t x, int32_t y, int32_t w, int32_t h) override {
+        if (_vpActive && _vpDatum) { x += _vpX; y += _vpY; }
+        _fx0 = x; _fy0 = y; _fx1 = x + w; _fy1 = y + h;
+    }
+    void unfence() override { _fx0 = _fy0 = -100000; _fx1 = _fy1 = 100000; }
     int32_t getViewportX()      override { return _vpActive && _vpDatum ? _vpX : 0; }
     int32_t getViewportY()      override { return _vpActive && _vpDatum ? _vpY : 0; }
     int32_t getViewportWidth()  override { return _vpActive ? _vpW : width(); }
@@ -699,6 +711,7 @@ public:
             if (x >= _vpW + _vpX || y >= _vpH + _vpY) return;
         }
         if (x < 0 || y < 0 || x >= _w || y >= _h) return;
+        if (x < _fx0 || y < _fy0 || x >= _fx1 || y >= _fy1) return;
         g_simPix++;
         _buf[(size_t)y * _w + x] =
             (_depth == 8) ? q332((uint16_t)color) : (uint16_t)color;
@@ -719,9 +732,11 @@ public:
             if (y >= _vpH + _vpY) return;
             if (hi > _vpW + _vpX) hi = _vpW + _vpX;
         }
-        if (y < 0 || y >= _h) return;
+        if (y < 0 || y >= _h || y < _fy0 || y >= _fy1) return;
         if (lo < 0) lo = 0;
         if (hi > _w) hi = _w;
+        if (lo < _fx0) lo = _fx0;
+        if (hi > _fx1) hi = _fx1;
         if (hi <= lo) return;
         g_simPix += (unsigned long long)(hi - lo);
         const uint16_t c = (_depth == 8) ? q332((uint16_t)color) : (uint16_t)color;
@@ -732,6 +747,7 @@ public:
         for (int32_t i = 0; i < w; i++) drawPixel(x + i, y, src[i]);
     }
     uint16_t readPixel(int32_t x, int32_t y) override {
+        if (_vpActive && _vpDatum) { x += _vpX; y += _vpY; }     // the library moves this one too
         if (x < 0 || y < 0 || x >= _w || y >= _h) return 0;
         return _buf[(size_t)y * _w + x];
     }
@@ -760,4 +776,5 @@ private:
     int32_t _vpX = 0, _vpY = 0, _vpW = 0, _vpH = 0;
     bool    _vpDatum = true;
     bool _vpActive = false;
+    int32_t _fx0 = -100000, _fy0 = -100000, _fx1 = 100000, _fy1 = 100000;
 };

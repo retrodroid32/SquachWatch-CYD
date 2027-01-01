@@ -1,5 +1,6 @@
 // SquachWatch-CYD — learned Meshtastic names. See include/lora_names.h.
 #include "lora_names.h"
+#include "psram_array.h"   // the tables in PSRAM on boards with it
 #include <string.h>
 
 namespace Lora {
@@ -16,7 +17,7 @@ struct Entry {
     uint32_t used;      // a counter, not a time: newest learned = biggest
 };
 
-Entry    s_e[CAP];
+SQW_PSRAM_ARRAY(Entry, s_e, CAP);
 uint8_t  s_n = 0;
 uint32_t s_clock = 0;
 bool     s_dirty = false;
@@ -74,7 +75,7 @@ bool lookup(uint32_t num, char* tag, size_t tagCap, char* name, size_t nameCap) 
 }
 
 uint8_t count() { return s_n; }
-void clear() { s_n = 0; s_clock = 0; s_dirty = false; memset(s_e, 0, sizeof s_e); }
+void clear() { s_n = 0; s_clock = 0; s_dirty = false; s_e.wipe(); }
 bool dirty() { return s_dirty; }
 void markSaved() { s_dirty = false; }
 

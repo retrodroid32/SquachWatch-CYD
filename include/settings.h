@@ -24,7 +24,7 @@
 #if defined(SQW_SMALL)
 #define PET_WHERE "Settings > PET"
 #else
-#define PET_WHERE "Settings > APPEARANCE"
+#define PET_WHERE "Settings > SQUACHY"
 #endif
 
 namespace Settings {
@@ -72,8 +72,14 @@ namespace Settings {
     // ALLEY CAT mode: while she is the pet (and her card is in), background()
     // is ALLEY on every screen and the edge taps do not change it. The
     // question is asked of src/alley/alley_mode.cpp, which registers itself.
-    void setAlleyModeProvider(bool (*fn)());
+    void setAlleyModeProvider(bool (*fn)(), void (*leave)());
     bool alleyMode();
+    // Her cat put away, and the background that was there before her alley.
+    // Every way of picking another background does this first.
+    void leaveAlley();
+    // While true, everything here answers as if she were not out: the list of
+    // backgrounds is read this way, or ALLEY would be the only one on it.
+    void alleyAside(bool on);
     const char* backgroundName(Background b);
 
     // Reads all fields from NVS (namespace "settings"), falling back to
@@ -83,6 +89,11 @@ namespace Settings {
     void load();
 
     uint8_t    paletteIndex();
+    bool       bigButtons();          // BIGGER BUTTONS on the pages of buttons (ui_settings_grid.inc)
+    void       toggleBigButtons();
+    uint8_t    buttonLook();          // BUTTON STYLE: a Theme::ButtonLook
+    void       cycleButtonLook();
+    void       rehearse(bool on);     // while on, a setting can be stepped without being saved
     void       cyclePalette();       // advances+wraps, persists, applies to Theme
     // The Settings screen's folded groups (one bit per group), and the board
     // defaults its changed-dots compare against.
@@ -227,7 +238,8 @@ namespace Settings {
     // top, Squachy on the button bar) or CLASSIC (the NEARBY headline and
     // the full counter rows at the bottom, as before v1.31.0).
     bool       detXp();
-    void       toggleDetXp();
+    bool       pillWords();           // TOP BOXES set to WORDS: names, no pictures
+    void       cycleDetStyle();       // TOP BOXES: ICONS, WORDS, CLASSIC (detXp off)
     // LAVA LAMP on the APPEARANCE page, on boards with a battery: the home
     // screen's battery lamp, on (the default) or off (issue #132).
     bool       lavaLamp();
@@ -372,7 +384,7 @@ namespace Settings {
     void       cycleCpuMhz();
 
     // The watch's two battery knobs, both only while POWER SAVER is on.
-    // BLE LISTEN: how much of each 100 ms the Bluetooth receiver is open,
+    // BLE LISTEN: how much of the time the Bluetooth receiver is open,
     // 25, 50 or 75 percent. The receiver is the watch's whole battery story
     // (about 100 mA whenever it is open), and a tracker announcing itself
     // every second or two is still caught within seconds at 25. Off the
@@ -517,8 +529,6 @@ namespace Settings {
     // values are kept everywhere, like the buzzer's.
     uint8_t     loraMode();
     void        cycleLoraMode();
-    // Which band plan the sniffer listens to: 0 AUTO (the Americas' time
-    // zones get US 915, everywhere else EU 868), 1 EU, 2 US. Read at boot.
     // The watch's LORA row: 0 OFF, 1 MESHTASTIC, 2 MESHCORE, 3 BOTH (the
     // default: the radio takes turns between the two). Applied by
     // Lora::applyListen().
@@ -531,6 +541,9 @@ namespace Settings {
     uint8_t     loraTxDbm();
     void        cycleLoraTx();         // OFF -> 10 dBm -> 20 dBm -> 22 dBm -> OFF
     const char* loraTxName();
+    // Saved band plan at boot: 0 AUTO (time zone), 1 EU, 2 US, 3 AU, 4 TW, 5 JP.
+    constexpr uint8_t LORA_REGION_TW = 4;
+    constexpr uint8_t LORA_REGION_JP = 5;
     uint8_t     loraRegion();
     void        setLoraRegion(uint8_t r);
     uint8_t     loraFocus();
@@ -588,6 +601,11 @@ namespace Settings {
     // HOPS: the hop limit (and hop start) on every Meshtastic frame this board
     // sends, texts and the NodeInfo. 1-7, 3 by default. Key "loraHops".
     uint8_t     loraHops();
+    // MeshCore PATH HASH: bytes of its key each repeater adds to a flood this
+    // board starts, 1-3 (MeshCore's path hash mode + 1). 1 by default, which
+    // every repeater reads; 2-3 need newer ones. Key "loraPathHash". #255.
+    uint8_t     loraPathHash();
+    void        cycleLoraPathHash();
     void        cycleLoraHops();                 // 3 -> 4 ... 7 -> 1 ... 3
     // MESSAGE SOUND: the ding (T-Deck) or buzz (watch) for a new LoRa chat
     // message. ON by default. Key "loraMsgSnd".
@@ -669,6 +687,14 @@ namespace Settings {
     const char* banterName();
     void        cycleBanter();
     float       banterScale();
+    // TEXT SPEED, on the FONTS page: how long words stay up, for anybody who
+    // wants longer to read them. 0 NORMAL, 1 SLOW (half as long again), 2
+    // SLOWER (twice as long). His bubbles, the pets', pop-up notes, alert
+    // cards, and the NEWSROOM's own clock, which slows a scene with its words.
+    uint8_t     textSpeed();
+    const char* textSpeedName();
+    void        cycleTextSpeed();
+    uint32_t    readingMs(uint32_t ms);   // a time meant for reading, at that speed
     const char* lightIdleName();
     uint8_t     lightColor();            // 0 THEME, 1..9 fixed colours, 10 BACKGROUND
     void        cycleLightColor();
@@ -701,6 +727,12 @@ namespace Settings {
     // 2 WHEN TYPING (on with a key, off a few seconds after the last).
     uint8_t     keyLight();
     void        cycleKeyLight();
+
+    // CARD BACKUP: a copy of the settings and unlocks on the SD card, kept up
+    // to date (sd_save.h). On from the start: it is no use to anybody who
+    // only finds it after losing them.
+    bool        sdSave();
+    void        toggleSdSave();
 
     // NEWS FEED: while the boot check is on the saved WiFi, also fetch real
     // headlines for NEWSROOM from news.squachwatch.com (news_feed.h). Off

@@ -5,16 +5,22 @@
 #include "ui_light.h"
 #include "ui_scroll.h"
 #include "theme.h"
+#include "ui_cards.h"
 #include "settings.h"
+#include "ui_settings.h"
 #include "status_light.h"
 #include <Arduino.h>
 
 static const int TOP_MARGIN = 16;
 static int g_scroll = 0;
 
-static uint8_t rowCount() { return (uint8_t)LightRow::COUNT; }
-static LightRow rowAt(uint8_t i) { return (LightRow)i; }
+// The light rests dark in TERMINAL and SERIOUS MODE (status_light.cpp), so what
+// it does at idle is left out there.
+static bool idleHidden() { return uiSettingsFunHidden(); }
+static uint8_t rowCount() { return (uint8_t)LightRow::COUNT - (idleHidden() ? 2 : 0); }
+static LightRow rowAt(uint8_t i) { return (LightRow)(idleHidden() && i >= (uint8_t)LightRow::IDLE ? i + 2 : i); }
 
+#if !SQW_GRID
 static void computeGeom(TFT_eSPI& t, int screenH, int& top, int& bodyBottom, int& rowH) {
     top = TOP_MARGIN + Theme::listHeadingH();
     bodyBottom = screenH - Theme::pinnedBackH(t.width()) - 2;
@@ -24,6 +30,7 @@ static void computeGeom(TFT_eSPI& t, int screenH, int& top, int& bodyBottom, int
     // fit above the BACK strip in landscape.
     rowH = t.fontHeight() + Theme::listRowPad();
 }
+#endif
 
 void uiLightInit(TFT_eSPI& t) {
     g_scroll = 0;
@@ -78,6 +85,11 @@ static void rowContent(LightRow r, char* valBuf, size_t valBufN,
     }
 }
 
+#if SQW_GRID
+static void cardGet(uint8_t i, UiCard& c) {
+    rowContent(rowAt(i), c.buf, sizeof c.buf, c.label, c.value, c.dim);
+}
+#else
 static void drawRow(TFT_eSPI& t, int w, int y, int hgt, LightRow r, bool compact) {
     char buf[16];
     const char* label = "";
@@ -102,8 +114,13 @@ static void drawRow(TFT_eSPI& t, int w, int y, int hgt, LightRow r, bool compact
     }
     t.setTextFont(1);
 }
+#endif
 
 void uiLightTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
+#if SQW_GRID
+    (void)eng;
+    uiCardsPage(t, now, "STATUS LIGHT", StatusLight::available() ? nullptr : "NONE FOUND HERE", Theme::BI_BULB, Theme::CYAN, rowCount(), cardGet, g_scroll);
+#else
     int w = t.width(), h = t.height();
     int top, bodyBottom, rowH;
     computeGeom(t, h, top, bodyBottom, rowH);
@@ -166,9 +183,15 @@ void uiLightTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
 
     Theme::drawScrollbar(t, w - 4, top, bodyBottom - top, n, visibleCount, g_scroll);
     Theme::drawPinnedBack(t);
+#endif
 }
 
 LightRow uiLightHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
+#if SQW_GRID
+    (void)t; (void)screenW; (void)screenH;
+    const int i = uiCardsHit(x, y);
+    return i < 0 ? LightRow::NONE : rowAt((uint8_t)i);
+#else
     (void)x; (void)screenW;
     int top, bodyBottom, rowH;
     computeGeom(t, screenH, top, bodyBottom, rowH);
@@ -184,4 +207,5 @@ LightRow uiLightHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
         idx++;
     }
     return LightRow::NONE;
+#endif
 }

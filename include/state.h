@@ -253,7 +253,8 @@ struct Detection {
     uint16_t       stopLastMin[STOPS_N];
     uint8_t        stops;
     // Whether its owner is about: 0 unknown, 1 with its owner, 2 away from
-    // its owner, as the tracker's own advert says (trackers only). ownerMin
+    // its owner, 3 not set up with anybody's phone, as the tracker's own
+    // advert says (trackers only). ownerMin
     // is the minute of uptime the state was first seen.
     uint8_t        owner;
     // What it matched on (fork extra): see EvidenceKind.
@@ -285,9 +286,10 @@ inline void detectionRevisit(Detection& d, uint32_t now) {
 
 // Detection::told. ALONG: this tag's "it came along with you" card has been
 // asked for. SURER: a weak match has just become a strong one, and its next
-// card says so.
-enum : uint8_t { TOLD_ALONG = 1, TOLD_SURER = 2 };
-enum : uint8_t { OWNER_UNKNOWN = 0, OWNER_WITH = 1, OWNER_AWAY = 2 };
+// card says so. CARD: it has had a card. CARD_ALONG: one that said it came
+// along with you.
+enum : uint8_t { TOLD_ALONG = 1, TOLD_SURER = 2, TOLD_CARD = 4, TOLD_CARD_ALONG = 8 };
+enum : uint8_t { OWNER_UNKNOWN = 0, OWNER_WITH = 1, OWNER_AWAY = 2, OWNER_NONE = 3 };
 
 // A detection's vendor, safe to print. A record is zeroed before it is
 // filled, so "no vendor" arrives here as a null pointer.
@@ -380,12 +382,16 @@ enum class AppState : uint8_t {
     FORK_EXTRAS      = 55, // Settings > FORK EXTRAS (TRIAL-43). See ui_fork_pages.h.
     RECAP            = 56, // DAILY RECAP: the last 24 hours by kind
     SQUAD_MAP        = 57, // the squad's pins around this board
-    SNAKE            = 58  // the ARCADE's own game
+    SNAKE            = 58, // the ARCADE's own game
+    SAVE_ASK         = 59, // after boot, on an empty board: a save was found on the SD card (upstream's 50). See sd_save.h
+    SAY_HI           = 60, // a short message for a Pwnagotchi's own screen (upstream's 51). See say_hi.h
+    LOG_SHARE        = 61  // SHARE LOGS, from the WIFI page (upstream's 52). See ui_logshare.h.
 };
 
 enum class ButtonId : uint8_t {
     NONE  = 255,
     SCAN  = 0,
     LOG   = 1,
-    CLR   = 2
+    CLR   = 2,
+    LORA  = 3    // the T-Deck's and the L2 Pro's, while their radio is on
 };

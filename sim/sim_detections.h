@@ -86,6 +86,8 @@ inline const SimDetectionProfile kSimProfiles[] = {
     // RAVEN, AIRTAG, DRONE
     { DetectionType::RAVEN,       {0x02, 0x31, 0x00}, "Raven",       "Gunshot Sensor", -79, false, "Raven gunshot sensor" },
     { DetectionType::AIRTAG,      {0x02, 0x00, 0x4C}, "Apple",       "AirTag",         -42, false, "Apple AirTag" },
+    { DetectionType::AIRTAG,      {0x02, 0x00, 0x55}, "Apple",       "Not set up",     -50, false, "AirTag, not set up" },
+    { DetectionType::AIRTAG,      {0x02, 0x12, 0x4C}, "Find My",     "",               -58, false, "Find My tag" },
     { DetectionType::DRONE,       {0x02, 0xFF, 0xFA}, "DroneID",     "OpenDroneID",    -71, false, "Drone Remote ID" },
     { DetectionType::DRONE,       {0xB0, 0x30, 0xC8}, "Teal",        "",               -70, true,  "Teal police drone" },
     // ALPR -- Motorola Solutions, which absorbed Vigilant, and Genetec AutoVu
@@ -152,6 +154,7 @@ inline const SimDetectionProfile kSimProfiles[] = {
     { DetectionType::HACKER,      {0x02, 0xC0, 0xCA}, "Hak5-LA",     "",               -63, true,  "Hak5 address" },
     { DetectionType::HACKER,      {0x06, 0x47, 0x68}, "WardriveESP", "WardriveESP-3F2A", -58, false, "WardriveESP board" },
     { DetectionType::HACKER,      {0x06, 0xB1, 0x5C}, "Biscuit",     "Biscuit",        -61, false, "Biscuit wardriver" },
+    { DetectionType::HACKER,      {0x24, 0x6F, 0x28}, "nyanBOX",     "nyanBOX-1A2B LV 12", -57, false, "nyanBOX" },
     // LORAWAN -- the made-up address Lora::OpAlert::macFor gives an operator,
     // and the operator's name where a device's would be.
     { DetectionType::LORAWAN,     {0x02, 0x4C, 0x57}, "LoRaWAN",     "Oresundskraft",  -97, false, "LoRaWAN operator" },

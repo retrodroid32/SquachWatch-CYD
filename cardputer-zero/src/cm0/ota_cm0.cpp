@@ -86,6 +86,8 @@ uint32_t    written()             { return 0; }
 Fail        finish()              { return Fail::CANCELLED; }
 void        abort()               {}
 
+bool underLauncher() { return false; }
+bool online() { return true; }
 bool updaterLayout() { return false; }   // no updater slot on Linux (v1.54.0)
 // No fresh install to confirm here, so the one-time MOVE + UPDATE prompt never
 // fires (as in sim/ota_sim.cpp). main.cpp calls it since 888a085.
@@ -167,6 +169,7 @@ bool        moving()                   { return false; }   // no storage-map mov
 bool        refreshing()               { return false; }   // no updater to refresh on Linux
 void        setNoteHook(void (*)(const char*)) {}
 void        install()                  {}
+bool        idle()                     { return true; }
 bool        canTryAgain()              { return false; }   // OK only: trying again would say the same
 void        tryAgain()                 {}
 uint8_t     percent()                  { return 0; }

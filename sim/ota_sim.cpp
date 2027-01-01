@@ -75,6 +75,8 @@ void        refreshOther()                     {}
 const char* otherVersion()                     { return "v1.7.0"; }
 Fail        switchToOther()                    { restartSoon(3000); return Fail::NONE; }
 // The emulator plays a two-slot board; the updater layout is the CYD's real flash.
+bool underLauncher() { return false; }
+bool online() { return true; }
 bool        updaterLayout()                    { return false; }
 // No fresh install to confirm here, so the one-time MOVE + UPDATE prompt never fires.
 bool        takeJustConfirmed()                { return false; }
@@ -247,6 +249,7 @@ bool        moving()        { return false; }   // the emulator is never on the 
 bool        refreshing()    { return false; }   // and has no updater to refresh
 void        setNoteHook(void (*)(const char*)) {}
 void        install()       { if (s_state == State::READY) { s_state = State::DOWNLOADING; s_t0 = millis(); } }
+bool        idle()          { return s_state == State::OFF; }
 bool        canTryAgain()   { return s_state == State::FAILED; }
 void        tryAgain()      { rescan(); }
 

@@ -2,6 +2,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "sd_log.h"
+#include "sd_save.h"
+#include "log_share.h"
 #include <SPI.h>
 #include "outfit_pack.h"
 #include "frame_push.h"   // busLock(): the card shares the panel's bus
@@ -9,6 +11,7 @@
 #include "clock.h"
 #include "alley_bg.h"
 #include "pack_shelf.h"
+#include "gps_find.h"
 #if defined(CYD_GPS)
 #include "gnss.h"
 #endif
@@ -59,6 +62,12 @@ static const bool LOOP_SD = true;
 #else
 static const bool LOOP_SD = false;
 #endif
+// Fork (TRIAL-50): no room for the monitor task's stack. The Freenove 3.5
+// on upstream's Dec 28 work had under 24 KB of internal RAM left at boot, so
+// its card waited for good (SD WORKER DEFERRED - LOW RAM, ATTEMPTS 0). Then
+// the loop mounts and writes, as on the boards that never have the task, and
+// the task is still tried every ten seconds in case the room comes back.
+static bool s_loopFallback = false;
 
 // This board's slot, if it has one. The T-Watch has none (GPIO19/20 are the
 // S3's USB pins); the CrowPanel's shares GPIO 4/5/6 with the I2S amplifier
@@ -76,9 +85,29 @@ static const bool HAS_SLOT = true;
 static uint8_t s_loopSector[512];
 #endif
 
-bool SdLog::begin() {
+// Upstream's CARD BACKUP (sd_save.cpp) reads a save before anything else is
+// up: early mounts the card and nothing more, and end() lets it go again,
+// so the boot's own begin() starts over as before.
+static bool s_earlyMount = false;
+void SdLog::end() {
+    if (!s_earlyMount) return;
+    FramePush::busLock();
+    SdCardBackend::end();
+    FramePush::busUnlock();
+    s_earlyMount = false;
+    _ready = false;
+}
+
+bool SdLog::begin(bool early) {
     if (_ready) return true;
     if (!HAS_SLOT) return false;
+    if (early) {
+        FramePush::busLock();
+        const bool ok = SdCardBackend::mount(SD_MAX_FILES);
+        FramePush::busUnlock();
+        s_earlyMount = _ready = ok;
+        return ok;
+    }
     _slot=true;
     // There is a slot: SD FILES, the SD icon and DIAGNOSTICS' SD line show
     // from here on, mounted or not. Left at NO_SLOT, a card that waited for
@@ -141,8 +170,14 @@ bool SdLog::mount() {
         return false;
     }
 #elif SQW_SDMMC_BACKEND
-    if (freeHeap<20000u || largest<8192u) {
-        _statusDetail="SDMMC DEFERRED - LOW RAM"; return false;
+    // 14000/6144 (fork, TRIAL-52): the FAT context and one 4 KB file buffer
+    // fit in that with room over. 20000/8192 kept the Freenove 3.5's card off
+    // after upstream's Dec 28 work. The numbers are shown, as on the CYD.
+    if (freeHeap<14000u || largest<6144u) {
+        static char why[48];
+        snprintf(why, sizeof why, "SDMMC DEFERRED - LOW RAM %luK/%luK",
+                 (unsigned long)(freeHeap/1000), (unsigned long)(largest/1000));
+        _statusDetail=why; return false;
     }
 #endif
     Serial.printf("[sd] mount internal=%lu largest=%lu\n",(unsigned long)freeHeap,(unsigned long)largest);
@@ -360,7 +395,15 @@ void SdLog::wipe() {
         dir.close();
         if (!n) break;
         int removed=0;
-        for (int i=0;i<n;++i) if (CARD.remove(victims[i])) ++removed;
+        for (int i=0;i<n;++i) {
+#if SQW_SD_SAVE
+            // A save (sd_save.h) is scrubbed before it goes, as upstream does.
+            char full[48];
+            snprintf(full,sizeof full,"/sd%s",victims[i]);
+            if (!strncmp(victims[i],"/squachwatch-save-",18)) SdSave::scrub(full);
+#endif
+            if (CARD.remove(victims[i])) ++removed;
+        }
         if (!removed) break;
         vTaskDelay(1);
     }
@@ -435,7 +478,12 @@ void SdLog::tick() {
         }
         if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(s_loopSector); }
 #else
-        if (_rescan && !_ready && LOOP_SD) { _rescan=false; remount(nullptr); }
+        if (s_loopFallback && !_ready && !_released && !_rescan) {
+            static uint32_t fbAt=0;
+            const bool noCard=!strcmp(_statusDetail,"NO CARD RESPONSE");
+            if (now-fbAt>=(noCard?30000u:10000u)) { fbAt=now; _rescan=true; }
+        }
+        if (_rescan && !_ready && (LOOP_SD || s_loopFallback)) { _rescan=false; remount(nullptr); }
 #endif
         serviceWritesLocked(); unlock();
     }
@@ -460,6 +508,7 @@ void SdLog::startMonitor() {
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<24000u ||
         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<12000u) {
         if (!_ready) _statusDetail="SD WORKER DEFERRED - LOW RAM";
+        if (!s_loopFallback) { s_loopFallback=true; _rescan=true; }   // the loop mounts it meanwhile
         return;
     }
     if (!_mutex) _mutex=(void*)xSemaphoreCreateMutex();
@@ -603,3 +652,8 @@ bool SdLog::wipeAllFiles() {
     Serial.printf("[sd] wipe all: %s\n", _wipeError);
     return ok;
 }
+
+#if SQW_LOG_SHARE
+// SHARE LOGS (upstream, Dec 29) serves the files straight off the card.
+fs::FS* SdLog::card() { return SQW_CARD.cardType() == CARD_NONE ? nullptr : &SQW_CARD; }
+#endif

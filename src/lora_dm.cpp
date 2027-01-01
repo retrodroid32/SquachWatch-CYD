@@ -1,5 +1,6 @@
 // SquachWatch-CYD — Meshtastic direct messages. See include/lora_dm.h.
 #include "lora_dm.h"
+#include "psram_array.h"   // the tables in PSRAM on boards with it
 #include "lora_crypto.h"
 #include <string.h>
 
@@ -46,9 +47,9 @@ bool     s_ready = false;
 uint32_t s_me = 0;
 uint8_t  s_priv[32], s_pub[32];
 RandomFn s_rnd = nullptr;
-Peer     s_peer[PEERS];
+SQW_PSRAM_ARRAY(Peer, s_peer, PEERS);
 bool     s_keysDirty = false;
-Pending  s_out[OUTBOX];
+SQW_PSRAM_ARRAY(Pending, s_out, OUTBOX);
 static const uint8_t OWED = 8;
 Owed     s_owed[OWED];
 StateFn  s_onState = nullptr;
@@ -117,7 +118,7 @@ void oweNodeInfo(uint32_t num, uint8_t hops, bool wantResponse, uint32_t now) {
 void reset() {
     s_ready = false; s_me = 0; s_rnd = nullptr; s_onState = nullptr;
     memset(s_priv, 0, sizeof s_priv); memset(s_pub, 0, sizeof s_pub);
-    memset(s_peer, 0, sizeof s_peer); memset(s_out, 0, sizeof s_out); memset(s_owed, 0, sizeof s_owed);
+    s_peer.wipe(); s_out.wipe(); memset(s_owed, 0, sizeof s_owed);
     s_keysDirty = false;
 }
 
@@ -183,7 +184,7 @@ bool forgetKey(uint32_t num) {
 uint8_t keyCount() { uint8_t n = 0; for (auto& p : s_peer) if (p.num && !isZero(p.pub)) n++; return n; }
 bool    keysDirty() { return s_keysDirty; }
 void    keysSaved() { s_keysDirty = false; }
-void    clearKeys() { memset(s_peer, 0, sizeof s_peer); s_keysDirty = true; }
+void    clearKeys() { s_peer.wipe(); s_keysDirty = true; }
 
 // Saved as a version byte, then 36 bytes a key: node number LE, public key.
 size_t keysBytesNeeded() { return 1 + (size_t)PEERS * 36; }

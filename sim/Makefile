@@ -65,6 +65,7 @@ CXXFLAGS := -std=c++17 -DSQW_BATTERY=1 -O1 -g -Wall -Wno-unused-parameter $(EXTR
 
 UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/fork_backgrounds.cpp \
+            $(SRC)/art_shelf.cpp \
             $(SRC)/theater.cpp \
             $(SRC)/alley_bg.cpp \
             $(SRC)/outfit_pack.cpp \
@@ -104,8 +105,10 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/signatures.cpp \
             $(SRC)/remote_id.cpp \
             $(SRC)/clock.cpp \
+            $(SRC)/draw_band.cpp \
             $(SRC)/blackbox.cpp \
             $(SRC)/fork_layout.cpp \
+            $(SRC)/fastmem.cpp \
             $(SRC)/log_index.cpp \
             $(SRC)/bingo.cpp \
             $(SRC)/ui_bingo.cpp \
@@ -146,9 +149,9 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/ui_spectrum.cpp \
             $(SRC)/spectrum_model.cpp $(SRC)/spectrum_sigs.cpp \
             $(SRC)/ui_outfit.cpp \
-            $(SRC)/ui_outfit_unlock.cpp \
+            $(SRC)/ui_outfit_unlock.cpp $(SRC)/daily_recap.cpp \
             $(SRC)/ignore_list.cpp \
-            $(SRC)/ui_ignorelist.cpp $(SRC)/ui_watchlist.cpp $(SRC)/ui_targets.cpp $(SRC)/ui_fork_pages.cpp $(SRC)/fork_extras.cpp $(SRC)/fork_squad.cpp $(SRC)/ui_notice.cpp $(SRC)/ui_busy.cpp $(SRC)/ui_battery.cpp $(SRC)/plain_words.cpp $(SRC)/police_card.cpp \
+            $(SRC)/ui_ignorelist.cpp $(SRC)/ui_watchlist.cpp $(SRC)/ui_targets.cpp $(SRC)/ui_fork_pages.cpp $(SRC)/fork_extras.cpp $(SRC)/fork_squad.cpp $(SRC)/ui_notice.cpp $(SRC)/ui_busy.cpp $(SRC)/ui_battery.cpp $(SRC)/say_hi.cpp $(SRC)/ui_sayhi.cpp $(SRC)/plain_words.cpp $(SRC)/police_card.cpp $(SRC)/card_text.cpp \
             $(SRC)/ui_detfilter.cpp \
             $(SRC)/ui_rawscan.cpp \
             $(SRC)/ui_watchalert.cpp \
@@ -159,6 +162,8 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/ui_wifipass.cpp \
             $(SRC)/ui_sysprops.cpp \
             $(SRC)/ui_wifinets.cpp \
+            $(SRC)/ui_logshare.cpp \
+            $(SRC)/log_share.cpp \
             $(SRC)/ui_myalerts.cpp \
             $(SRC)/ui_alertrules.cpp \
             $(SRC)/my_alerts.cpp \
@@ -170,6 +175,9 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/wardrive_seen.cpp \
             $(SRC)/wardrive_sd.cpp \
             $(SRC)/sd_row.cpp \
+            $(SRC)/save_file.cpp \
+            $(SRC)/store_room.cpp \
+            $(SRC)/sd_save.cpp \
             $(SIM_DIR)/ota_sim.cpp \
             $(SIM_DIR)/sd_browser_sim.cpp
 

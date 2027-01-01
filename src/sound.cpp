@@ -1,6 +1,7 @@
 // SquachWatch-CYD — audio output implementations.
 //
 // Freenove S3 boards: ES8311 codec and I2S.
+// E32R28T: hardware cosine generator on DAC2, active-low amplifier enable.
 // ZLX-ESP32-2: PWM output and amplifier enable.
 //
 // The hardware, from Freenove's schematics and their Sketch_07.1_Music: an
@@ -33,7 +34,12 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <math.h>
-#if !defined(ZLX_ESP32_2)
+#if defined(E32R28T)
+#include <driver/dac.h>
+#include <driver/gpio.h>
+#elif defined(SQW_PDM_SPEAKER)
+#include <driver/i2s_pdm.h>
+#elif !defined(ZLX_ESP32_2)
 #include <driver/i2s.h>
 #endif
 #include <esp_heap_caps.h>
@@ -43,15 +49,23 @@
 #include "sound_kit.h"
 #if defined(MEOWKIT)
 #include "meowkit_board.h"
+#elif defined(CORES3)
+#include "cores3_board.h"
 #endif
 #if defined(TAB5)
 #include <M5GFX.h>
 #include "tab5_board.h"
 #endif
+#if defined(M5TOUGH)
+#include "m5tough_board.h"
+#endif
+#if defined(WAVESHARE_C5)
+#include "waveshare_c5_board.h"
+#endif
 
 namespace Sound {
 
-#if !defined(ZLX_ESP32_2)
+#if !defined(ZLX_ESP32_2) && !defined(E32R28T)
 // Board pinout. The Freenove 2.8" and 3.5" wiring differs; the 3.5" pins
 // come straight from Freenove's own 06.1_PlayMusic sketch. StickS3 has an
 // ES8311 too, on its own pins and with no separate amp-enable line (the
@@ -59,7 +73,25 @@ namespace Sound {
 // Cardputer-Adv puts an ES8311 on G41/G42/G43 with no MCLK (the codec derives
 // its clock from BCLK) and routes the amp enable through an AW9523B I2C
 // expander at 0x58 (port 0 bit 2, active high — see es8311Init).
-#if defined(FREENOVE_S3_35)
+#if defined(SQW_PDM_SPEAKER)
+// The NM-CYD-C5: an SC8002B amp straight on one pin (GPIO26), always awake,
+// into the board's SPEAK socket. No codec and no clocks: the chip turns the
+// samples into a fast stream of ones and zeros and the amp hears the average.
+static const int PIN_AMP = -1;
+#define SOUND_NO_CODEC 1
+#elif defined(WS_S3_35)
+// The Waveshare 3.5": ES8311 on the shared I2C bus (0x18), NS4150B amp whose
+// enable is the expander's EXIO7, held high from ws35PowerUp(); no MCU pin.
+// I2S per Waveshare's BSP: MCLK 12, BCLK 13, LRCK 15, data to the codec 16.
+#if defined(WS_S3_35B)
+// The 3.5B: GPIO12 is the display's chip select there, so the master clock
+// moves to GPIO44 (Waveshare's 01_i2s_audio example); the rest is the same.
+static const int PIN_MCK = 44, PIN_BCK = 13, PIN_WS = 15, PIN_DOUT = 16;
+#else
+static const int PIN_MCK = 12, PIN_BCK = 13, PIN_WS = 15, PIN_DOUT = 16;
+#endif
+static const int PIN_AMP = -1;
+#elif defined(FREENOVE_S3_35)
 static const int PIN_MCK = 17, PIN_BCK = 18, PIN_WS = 21, PIN_DOUT = 15;
 static const int PIN_AMP = 1;
 #elif defined(STICKS3)
@@ -77,9 +109,21 @@ static const int PIN_AMP = -1;
 static const int PIN_MCK = -1, PIN_BCK = 41, PIN_WS = 43, PIN_DOUT = 42;
 static const int PIN_AMP = -1;
 #pragma GCC diagnostic ignored "-Wunused-function"
+#elif defined(CORES3)
+static const int PIN_MCK = -1, PIN_BCK = 34, PIN_WS = 33, PIN_DOUT = 13;
+static const int PIN_AMP = -1;
+#define SOUND_NO_CODEC 1   // AW88298 setup is part of amp enable
 #elif defined(WIO_TRACKER_L2_PRO)
 static const int PIN_MCK = 10, PIN_BCK = 11, PIN_WS = 12, PIN_DOUT = 16;
 static const int PIN_AMP = -1;
+#elif defined(NMTECH28)
+// The NMTech 2.8: an ES8311 at 0x18 on the touch bus, I2S MCLK 12 / BCK 13 /
+// WS 15 / DOUT 16 (the stock firmware's speaker test), and the amplifier's
+// enable not a GPIO but P7 of the TCA9554 expander, HIGH to play -- set
+// through main.cpp, which owns the expander (P1 of it is the panel's reset).
+static const int PIN_MCK = 12, PIN_BCK = 13, PIN_WS = 15, PIN_DOUT = 16;
+static const int PIN_AMP = -1;
+#define SOUND_AMP_ON_EXPANDER 1
 #elif defined(TDECK_PLUS)
 // The T-Deck Plus: a MAX98357A class-D amp straight on I2S (LilyGo's
 // BOARD_I2S_BCK 7 / WS 5 / DOUT 6). No codec to set up, no master clock, and
@@ -110,6 +154,23 @@ static const int PIN_AMP = -1;
 // locks the bus for the length of a transfer. Pins from M5Unified.
 static const int PIN_MCK = 30, PIN_BCK = 27, PIN_WS = 29, PIN_DOUT = 26;
 static const int PIN_AMP = -1;
+#elif defined(WAVESHARE_C5)
+// Waveshare C5 2.8": ESP32-C5 -> I2S -> ES8311 (0x18 on the board I2C) ->
+// NS4150B amp -> onboard speaker. No external MCLK net: the codec clocks off
+// BCLK (see codecInit). DOUT is GPIO26 -- the BSP's 27 is silent here, 26
+// plays, by ear. The amp enable is not a GPIO: it is the CH32 expander's
+// EXIO3, driven through WsC5::setAmp (see amp()).
+static const int PIN_MCK = -1, PIN_BCK = 24, PIN_WS = 25, PIN_DOUT = 26;
+static const int PIN_AMP = -1;
+#elif defined(M5TOUGH)
+// The M5Stack Tough: an NS4168 class-D amp straight on I2S, no codec and no
+// master clock (M5GFX's board setup: BCLK 12, LRCK 0, DATA 2). Its enable is
+// the power chip's GPIO2, not a pin of ours: M5Tough::speaker(), switched on
+// once in begin() and left on (see amp() below). GPIO0 and GPIO12 are strapping
+// pins, which only matters at reset; the I2S driver takes them after boot.
+static const int PIN_MCK = -1, PIN_BCK = 12, PIN_WS = 0, PIN_DOUT = 2;
+static const int PIN_AMP = -1;
+#define SOUND_NO_CODEC 1
 #else
 static const int PIN_MCK = 4,  PIN_BCK = 5,  PIN_WS = 7,  PIN_DOUT = 8;
 static const int PIN_AMP = 1;
@@ -117,16 +178,27 @@ static const int PIN_AMP = 1;
 #ifndef SOUND_NO_CODEC
 #define SOUND_NO_CODEC 0
 #endif
+// The clocks stop between sounds, except on the Waveshare C5 2.8": its ES8311
+// clocks off BCK and does not survive losing it (tested on the board, PR 80).
+#if defined(WAVESHARE_C5)
+#define CLOCKS_OFF()
+#else
+#define CLOCKS_OFF() i2s_stop(PORT)
+#endif
 static const uint8_t    CODEC   = 0x18;
 static const i2s_port_t PORT    = I2S_NUM_0;
 static const int        CHUNK   = 256;        // frames per write, 16 ms
 
 static bool          s_ok      = false;
+#if defined(SOUND_AMP_ON_EXPANDER)
+static bool          s_ampLow  = false;       // P7 HIGH plays
+#else
 static bool          s_ampLow  = true;        // the amp plays with the pin LOW
+#endif
 static volatile bool s_hush    = false;
 static QueueHandle_t s_q       = nullptr;
 static TaskHandle_t  s_task    = nullptr;
-#endif  // !defined(ZLX_ESP32_2)
+#endif  // I2S boards
 
 // ---- the sounds ------------------------------------------------------------
 // The recipes and the maths are in sound_kit.cpp. A request is one byte on the
@@ -183,19 +255,56 @@ static const Recipe* resolve(uint8_t id, float& mul) {
         case Id::SHOW_JINGLE: return &SoundKit::extra(SoundKit::X_SHOW_JINGLE);
         case Id::SHOW_SIREN:  return &SoundKit::extra(SoundKit::X_SHOW_SIREN);
         case Id::SHOW_OUTRO:  return &SoundKit::extra(SoundKit::X_SHOW_OUTRO);
+        case Id::DRONE:       return &SoundKit::extra(SoundKit::X_DRONE);
+        case Id::OINK:        return &SoundKit::extra(SoundKit::X_OINK);
         default: return nullptr;
     }
 }
 
-#if defined(ZLX_ESP32_2)
-// ZLX-ESP32-2: PWM audio on GPIO8 (AUDIOPWM) and active-HIGH amplifier enable on GPIO24 (AMP_EN).
-static const int PIN_PWM = 8;
-static const int PIN_AMP = 24;
+#if defined(ZLX_ESP32_2) || defined(E32R28T)
+// Both outputs are monophonic. Share the recipe timing, queue and hunt ticks.
 static bool          s_ok     = false;
-static bool          s_ampLow = false;       // ZLX-ESP32-2 manual: HIGH-level enable
 static volatile bool s_hush   = false;
 static QueueHandle_t s_q      = nullptr;
 static TaskHandle_t  s_task   = nullptr;
+
+#if defined(E32R28T)
+static const gpio_num_t PIN_AMP = GPIO_NUM_4;
+static bool s_ampLow = true;
+static void amp(bool on) { gpio_set_level(PIN_AMP, on != s_ampLow); }
+static bool outputBegin() {
+    // Set the latch before enabling the output to avoid a pop at startup.
+    gpio_set_level(PIN_AMP, 1);
+    gpio_config_t cfg = {};
+    cfg.pin_bit_mask = 1ULL << PIN_AMP;
+    cfg.mode = GPIO_MODE_OUTPUT;
+    if (gpio_config(&cfg) != ESP_OK) return false;
+    if (dac_output_enable(DAC_CHANNEL_2) != ESP_OK) return false;
+    if (dac_output_voltage(DAC_CHANNEL_2, 128) == ESP_OK) return true;
+    dac_output_disable(DAC_CHANNEL_2);
+    return false;
+}
+static void stopTone() {
+    dac_cw_generator_disable();
+    dac_output_voltage(DAC_CHANNEL_2, 128);
+}
+static uint8_t toneLevel(uint8_t volume) { return volume; }
+static void setTone(uint32_t hz, uint8_t volume) {
+    if (!volume || !hz) { stopTone(); return; }
+    dac_cw_config_t tone = {};
+    tone.en_ch = DAC_CHANNEL_2;
+    tone.phase = DAC_CW_PHASE_0;
+    tone.freq = hz;
+    // Four hardware attenuations, one for each nonzero volume step.
+    tone.scale = volume <= 25 ? DAC_CW_SCALE_8 : volume <= 50 ? DAC_CW_SCALE_4 :
+                 volume <= 75 ? DAC_CW_SCALE_2 : DAC_CW_SCALE_1;
+    if (dac_cw_generator_config(&tone) != ESP_OK || dac_cw_generator_enable() != ESP_OK)
+        stopTone();
+}
+#else
+static const int PIN_PWM = 8;
+static const int PIN_AMP = 24;
+static bool s_ampLow = false;       // ZLX-ESP32-2 manual: HIGH-level enable
 static void amp(bool on) {
     digitalWrite(PIN_AMP, (on == !s_ampLow) ? HIGH : LOW);
 }
@@ -211,7 +320,7 @@ static const uint32_t PWM_COUNTS = (1UL << PWM_BITS);
 // the requested amplitude.
 //
 // 100% volume = 50% duty (maximum fundamental amplitude).
-static uint16_t pwmDutyForVolume(uint8_t percent) {
+static uint16_t toneLevel(uint8_t percent) {
     if (percent == 0) return 0;
     if (percent > 100) percent = 100;
     const float p = (float)percent / 100.0f;
@@ -225,15 +334,30 @@ static uint16_t pwmDutyForVolume(uint8_t percent) {
     if (duty > maxDuty) duty = maxDuty;
     return (uint16_t)duty;
 }
+static bool outputBegin() {
+    pinMode(PIN_AMP, OUTPUT);
+    amp(false);
+    if (!ledcAttach(PIN_PWM, 1000, PWM_BITS)) {
+        Serial.printf("[sound] PWM attach failed on GPIO%d\n", PIN_PWM);
+        return false;
+    }
+    ledcWrite(PIN_PWM, 0);
+    return true;
+}
+static void stopTone() { ledcWrite(PIN_PWM, 0); }
+static void setTone(uint32_t hz, uint16_t duty) {
+    ledcWrite(PIN_PWM, ledcChangeFrequency(PIN_PWM, hz, PWM_BITS) ? duty : 0);
+}
+#endif
 // One voice only: the parts are played along the sound's own timeline, each one
 // cut short when the next begins, so an arpeggio of overlapping notes is still
 // heard as its notes. Parts that start together give way to the first.
-static void playPwm(uint8_t id) {
+static void playMono(uint8_t id) {
     float mul;
     const Recipe* snd = resolve(id, mul);
     const uint8_t vol = Settings::soundVolume();
     if (!snd || vol == 0) return;
-    const uint16_t duty = pwmDutyForVolume(vol);
+    const auto level = toneLevel(vol);
     int start[SoundKit::PARTS_MAX];
     SoundKit::layOut(*snd, start);
     const uint8_t parts = snd->n < SoundKit::PARTS_MAX ? snd->n : SoundKit::PARTS_MAX;
@@ -251,10 +375,10 @@ static void playPwm(uint8_t id) {
         for (int k = 0; k < steps; k++) {
             float f = st.p[0] ? SoundKit::along(st.p, (float)(k * 8) / st.ms) : 1200.0f - 800.0f * k / steps;
             if (st.kind != SoundKit::AIR && st.kind != SoundKit::NOISE) f *= mul;
-            ledcWrite(PIN_PWM, ledcChangeFrequency(PIN_PWM, (uint32_t)f, PWM_BITS) ? duty : 0);
+            setTone((uint32_t)f, level);
             delay(ms / steps > 0 ? ms / steps : 1);
         }
-        ledcWrite(PIN_PWM, 0);
+        stopTone();
         t = end;
     }
     amp(false);
@@ -267,30 +391,27 @@ static void playTicks() {
     while (uint16_t every = s_tickEvery) {
         if (uxQueueMessagesWaiting(s_q)) break;             // a real sound first, then back to it
         s_tickN = (uint8_t)(s_tickN + 1);
-        if (ledcChangeFrequency(PIN_PWM, s_tickHz, PWM_BITS)) ledcWrite(PIN_PWM, pwmDutyForVolume(Settings::soundVolume()));
+        setTone(s_tickHz, toneLevel(Settings::soundVolume()));
         delay(10);
-        ledcWrite(PIN_PWM, 0);
+        stopTone();
         for (uint16_t e = 10; e < every && s_tickEvery && !uxQueueMessagesWaiting(s_q); e += 15) { delay(15); every = s_tickEvery; }
     }
-    ledcWrite(PIN_PWM, 0);
+    stopTone();
     amp(false);
 }
 static void soundTask(void*) {
     uint8_t id;
     for (;;) {
         if (xQueueReceive(s_q, &id, portMAX_DELAY) != pdTRUE) continue;
-        if (id != WAKE) playPwm(id);
+        if (id != WAKE) playMono(id);
         if (s_tickEvery) playTicks();
     }
 }
 void begin() {
-    pinMode(PIN_AMP, OUTPUT);
-    amp(false);
-    if (!ledcAttach(PIN_PWM, 1000, PWM_BITS)) {
-        Serial.printf("[sound] PWM attach failed on GPIO%d\n", PIN_PWM);
+    if (!outputBegin()) {
+        Serial.println("[sound] output setup failed");
         return;
     }
-    ledcWrite(PIN_PWM, 0);
     s_q = xQueueCreate(4, sizeof(uint8_t));
     if (!s_q) {
         Serial.println("[sound] queue allocation failed");
@@ -306,10 +427,14 @@ void begin() {
         return;
     }
     s_ok = true;
+#if defined(E32R28T)
+    Serial.println("[sound] DAC2 GPIO26, AMP GPIO4 (LOW=on), ready");
+#else
     Serial.printf(
         "[sound] PWM audio ready: PWM GPIO%d, AMP_EN GPIO%d\n",
         PIN_PWM, PIN_AMP
     );
+#endif
 }
 void ticking(uint16_t everyMs, uint16_t hz) {
     if (!s_ok) return;
@@ -323,7 +448,7 @@ void quiet() {
     if (!s_ok) return;
     s_tickEvery = 0;
     xQueueReset(s_q);
-    ledcWrite(PIN_PWM, 0);
+    stopTone();
     amp(false);
 }
 bool present() { return s_ok; }
@@ -430,8 +555,77 @@ static bool codecInit() {
     v = rd(0x31); wr(0x31, (uint8_t)(v & 0x9F));           // DAC unmuted
     return ok;
 }
+#elif defined(WAVESHARE_C5)
+// Waveshare C5 2.8": esp_codec_dev's own es8311 sequence, verbatim and in its
+// order -- open(), set_fs() for 16 kHz 16-bit with use_mclk false, start() in
+// DAC mode, unmute -- the sequence Waveshare's BSP runs. No MCLK line, so the
+// codec clocks off SCLK (BCLK x8 = 256 x 16 kHz), which begin() has running
+// before this. This is the 2.8"'s own sequence, not the 3.5"'s.
+static bool codecInit() {
+    if (!wr(0x44, 0x08)) return false;      // open()
+    wr(0x01, 0x30);
+    wr(0x02, 0x00);
+    wr(0x03, 0x10);
+    wr(0x16, 0x24);
+    wr(0x04, 0x10);
+    wr(0x05, 0x00);
+    wr(0x0B, 0x00);
+    wr(0x0C, 0x00);
+    wr(0x10, 0x1F);
+    wr(0x11, 0x7F);
+    wr(0x00, 0x80);                         // slave
+    wr(0x01, 0xBF);                         // clocks on, MCLK from SCLK (no MCLK line)
+    wr(0x13, 0x10);
+    wr(0x1B, 0x0A);
+    wr(0x1C, 0x6A);
+    wr(0x44, 0x58);
+    // set_fs(): the 4.096 MHz / 16 kHz row, pre_multi forced to x8 for SCLK.
+    wr(0x02, (uint8_t)((rd(0x02) & 0x07) | 0x18));
+    wr(0x05, 0x00);
+    wr(0x03, 0x10);
+    wr(0x04, 0x20);
+    wr(0x07, (uint8_t)(rd(0x07) & 0xC0));
+    wr(0x08, 0xFF);
+    wr(0x06, (uint8_t)((rd(0x06) & 0xE0) | 0x03));
+    wr(0x09, (uint8_t)(((rd(0x09) & ~0x1C) | 0x0C) & 0xFC));   // 16-bit, I2S
+    wr(0x0A, (uint8_t)(((rd(0x0A) & ~0x1C) | 0x0C) & 0xFC));
+    // start(), DAC mode.
+    wr(0x00, 0x80);
+    wr(0x01, 0xBF);
+    wr(0x09, (uint8_t)(rd(0x09) & ~0x40));  // SDP in un-muted
+    wr(0x0A, (uint8_t)(rd(0x0A) | 0x40));   // SDP out muted: no ADC here
+    wr(0x17, 0xBF);
+    wr(0x0E, 0x02);
+    wr(0x12, 0x00);
+    wr(0x14, 0x1A);
+    wr(0x0D, 0x01);
+    wr(0x15, 0x40);
+    wr(0x37, 0x08);
+    wr(0x45, 0x00);
+    wr(0x31, (uint8_t)(rd(0x31) & 0x9F));   // unmute
+    wr(0x32, 0xD8);                         // volume: loudness is in the samples
+    return true;
+}
 #else
 static bool codecInit() {
+#if defined(NMTECH28)
+    // The stock firmware's speaker test, register for register (decompiled
+    // from its flash): the same 16 kHz, MCLK 256x, slave, 16-bit I2S as below,
+    // plus the analog reference and power registers (10, 11, 14, 17, 44) the
+    // shorter sequence leaves at their reset values -- and with those, this
+    // board's speaker stayed silent (2026-10-20).
+    static const uint8_t seq[][2] = {
+        {0x44, 0x08}, {0x44, 0x08}, {0x01, 0x30}, {0x02, 0x00}, {0x03, 0x10}, {0x16, 0x24},
+        {0x04, 0x20}, {0x05, 0x00}, {0x0B, 0x00}, {0x0C, 0x00}, {0x10, 0x1F}, {0x11, 0x7F},
+        {0x00, 0x80}, {0x01, 0x3F}, {0x07, 0x00}, {0x08, 0xFF}, {0x06, 0x03}, {0x09, 0x0C},
+        {0x0A, 0x0C}, {0x13, 0x10}, {0x1B, 0x0A}, {0x1C, 0x6A}, {0x44, 0x58}, {0x17, 0xBF},
+        {0x0E, 0x02}, {0x12, 0x00}, {0x14, 0x1A}, {0x0D, 0x01}, {0x15, 0x40}, {0x31, 0x00},
+        {0x37, 0x08}, {0x45, 0x00}, {0x32, 0xD3},
+    };
+    for (const auto& r : seq)
+        if (!wr(r[0], r[1])) return false;
+    return true;
+#endif
     if (!wr(0x00, 0x1F)) return false;      // reset everything
     delay(20);
     wr(0x00, 0x00);
@@ -477,6 +671,8 @@ static void amp(bool on) {
     Wire.write(0x11); Wire.write(v);
     Wire.endTransmission();
 }
+#elif defined(CORES3)
+static void amp(bool on) { CoreS3::speakerPower(on); }
 #elif defined(MEOWKIT)
 // The expander's IO3, over I2C (meowkit_board.cpp keeps its output byte).
 static void amp(bool on) { MeowKit::amp(on); }
@@ -487,8 +683,25 @@ static void amp(bool on) {
     if (on) lgfx::i2c::bitOn(1, TAB5_PI4IOE1, 0x05, 1u << 1, 400000);
     else    lgfx::i2c::bitOff(1, TAB5_PI4IOE1, 0x05, 1u << 1, 400000);
 }
+#elif defined(WAVESHARE_C5)
+// The amp enable is the CH32 expander's EXIO3, not a GPIO (WsC5::setAmp). Only
+// ever driven on; the NS4150B quiets on its own while the samples are silence.
+static void amp(bool on) { if (on) WsC5::setAmp(true); }
+#elif defined(SOUND_AMP_ON_EXPANDER)
+}  // namespace Sound
+void nmtechExpanderSet(uint8_t mask, bool high);   // main.cpp
+namespace Sound {
+static void amp(bool on) { nmtechExpanderSet(0x80, on != s_ampLow); }
+#else
+#if defined(M5TOUGH)
+// The Tough's enable lives on the power chip, over I2C -- and the loop task owns
+// that bus (touch is polled on it), while this runs on the sound task. So begin()
+// enables the amp once, from setup(), and it stays enabled; "off" is the I2S
+// clocks stopping, which every other board here does as well.
+static void amp(bool on) { (void)on; }
 #else
 static void amp(bool on) { if (PIN_AMP >= 0) digitalWrite(PIN_AMP, (on == s_ampLow) ? LOW : HIGH); }
+#endif
 #endif
 
 // ---- rendering -------------------------------------------------------------
@@ -497,6 +710,51 @@ static void amp(bool on) { if (PIN_AMP >= 0) digitalWrite(PIN_AMP, (on == s_ampL
 // 150 KB), parts added on top of each other, then the echo and a soft limiter,
 // then it streams out 256 frames at a time, the same sample in both slots
 // (the codec takes the left). Rendering the longest one takes a few ms.
+#if defined(SQW_PDM_SPEAKER)
+// The driver's four calls, for one bare pin. The stream rests at 0 V and plays
+// around half the supply, and the amp never sleeps, so going from one to the
+// other at once is a loud pop: it climbs there and back over 64 ms instead.
+static i2s_chan_handle_t s_tx = nullptr;
+static int16_t climb(int i) { const int k = 1024 - i; return (int16_t)-((32767LL * k * k * (3072 - 2 * k)) >> 30); }   // 0..1024: low to the middle
+static void i2s_start(i2s_port_t) {
+    int16_t b[CHUNK];
+    size_t done;
+    for (int at = 0; at < 1024; at += CHUNK) {
+        for (int i = 0; i < CHUNK; i++) b[i] = climb(at + i);
+        i2s_channel_preload_data(s_tx, b, sizeof(b), &done);
+    }
+    i2s_channel_enable(s_tx);
+}
+static void i2s_stop(i2s_port_t) {
+    int16_t b[CHUNK];
+    size_t done;
+    for (int at = 0; at < 1024 * 2 + CHUNK; at += CHUNK) {   // down, then low until all four buffers are
+        for (int i = 0; i < CHUNK; i++) b[i] = at < 1024 ? climb(1024 - at - i) : -32767;
+        i2s_channel_write(s_tx, b, sizeof(b), &done, portMAX_DELAY);
+    }
+    i2s_channel_disable(s_tx);
+}
+static void i2s_zero_dma_buffer(i2s_port_t) {}
+static void i2s_write(i2s_port_t, int16_t* buf, size_t bytes, size_t* done, uint32_t wait) {
+    const int n = (int)(bytes / 4);
+    for (int i = 0; i < n; i++) buf[i] = buf[i * 2];         // one voice: the left of each pair
+    i2s_channel_write(s_tx, buf, (size_t)n * 2, done, wait);
+}
+static bool pdmBegin() {
+    i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(PORT, I2S_ROLE_MASTER);
+    cc.dma_desc_num  = 4;
+    cc.dma_frame_num = CHUNK;
+    cc.auto_clear    = true;
+    if (i2s_new_channel(&cc, &s_tx, nullptr) != ESP_OK) return false;
+    i2s_pdm_tx_config_t pc = {
+        .clk_cfg  = I2S_PDM_TX_CLK_DAC_DEFAULT_CONFIG((uint32_t)RATE),
+        .slot_cfg = I2S_PDM_TX_SLOT_PCM_FMT_DAC_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+        .gpio_cfg = { .clk = GPIO_NUM_NC, .dout = (gpio_num_t)SQW_PDM_SPEAKER, .dout2 = GPIO_NUM_NC, .invert_flags = { .clk_inv = false } },
+    };
+    pc.slot_cfg.hp_en = false;                               // it would flatten the climb
+    return i2s_channel_init_pdm_tx_mode(s_tx, &pc) == ESP_OK;
+}
+#endif
 static void writeFrames(int16_t* buf, int frames) {
     size_t done = 0;
     i2s_write(PORT, buf, (size_t)frames * 4, &done, portMAX_DELAY);
@@ -596,7 +854,7 @@ static void playNow(uint8_t id) {
     amp(false);
     silence(buf, 24);
     i2s_zero_dma_buffer(PORT);
-    i2s_stop(PORT);
+    CLOCKS_OFF();
 }
 #else
 // The whole sound, at full level (free() it). nullptr: silent, or no memory.
@@ -612,7 +870,14 @@ static float* renderSound(uint8_t id, int& total, float& gain) {
 static void playNow(uint8_t id) {
     int total = 0;
     float g = 1.0f;
+    // One core (the C5): make it level with the screen, not ahead of it.
+#if CONFIG_FREERTOS_UNICORE
+    vTaskPrioritySet(nullptr, 1);
+#endif
     float* mix = renderSound(id, total, g);
+#if CONFIG_FREERTOS_UNICORE
+    vTaskPrioritySet(nullptr, 2);
+#endif
     if (!mix) return;
 
     // The percent squared: the ear hears loudness on a curve, and squaring
@@ -639,7 +904,7 @@ static void playNow(uint8_t id) {
     amp(false);
     silence(buf, 24);         // let the DMA drain before the clocks stop
     i2s_zero_dma_buffer(PORT);
-    i2s_stop(PORT);
+    CLOCKS_OFF();
 }
 
 #if SQW_FILM_SOUND
@@ -677,7 +942,7 @@ static void playFilm() {
     amp(false);
     silence(buf, 24);
     i2s_zero_dma_buffer(PORT);
-    i2s_stop(PORT);
+    CLOCKS_OFF();
     FilmSound::stopped();
 }
 #endif
@@ -718,7 +983,7 @@ static void playTicks() {
     amp(false);
     silence(buf, 24);
     i2s_zero_dma_buffer(PORT);
-    i2s_stop(PORT);
+    CLOCKS_OFF();
 }
 
 static void soundTask(void*) {
@@ -737,6 +1002,9 @@ static void soundTask(void*) {
 void begin() {
     if (PIN_AMP >= 0) pinMode(PIN_AMP, OUTPUT);
     amp(false);
+#if defined(M5TOUGH)
+    M5Tough::speaker(true);               // once, here, in setup(): the loop task has the bus
+#endif
 #if defined(TAB5)
     if (!lgfx::i2c::readRegister8(1, 0x10, 0, 400000).has_value()) { Serial.println("[sound] ES8388 did not answer; no speaker"); return; }
 #elif !SOUND_NO_CODEC
@@ -744,6 +1012,14 @@ void begin() {
     if (Wire.endTransmission() != 0) { Serial.println("[sound] ES8311 did not answer; no speaker"); return; }
 #endif
 
+#if defined(SQW_PDM_SPEAKER)
+    if (!pdmBegin()) { Serial.println("[sound] I2S driver refused"); return; }
+    s_q = xQueueCreate(4, sizeof(uint8_t));
+    xTaskCreatePinnedToCore(soundTask, "sound", 5120, nullptr, 2, &s_task, 0);
+    s_ok = s_q && s_task;
+    Serial.printf("[sound] speaker ready on GPIO%d%s\n", SQW_PDM_SPEAKER, s_ok ? "" : " -- task failed");
+}
+#else
     i2s_config_t cfg = {};
     cfg.mode                 = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
     cfg.sample_rate          = RATE;
@@ -770,17 +1046,21 @@ void begin() {
     // The codec's power-up wants its clocks running; the driver starts them
     // on install. Set the codec up, then park the clocks until a sound.
 #if SOUND_NO_CODEC
-    i2s_stop(PORT);
+    CLOCKS_OFF();
     s_q = xQueueCreate(4, sizeof(uint8_t));
     xTaskCreatePinnedToCore(soundTask, "sound", 5120, nullptr, 2, &s_task, portNUM_PROCESSORS > 1 ? 1 : 0);   // one core on the C5 (#121)
     s_ok = s_q && s_task;
     Serial.printf("[sound] I2S amp ready: BCK %d WS %d DOUT %d%s\n", PIN_BCK, PIN_WS, PIN_DOUT, s_ok ? "" : " -- task failed");
+#if defined(M5TOUGH)
+    // PSRAM is on in this build; say how much heap and PSRAM a sound has to work with.
+    Serial.printf("[sound] heap %u free, largest block %u; PSRAM %u free\n", (unsigned)ESP.getFreeHeap(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), (unsigned)ESP.getFreePsram());
+#endif
 #else
     const bool ok = codecInit();
 #if !defined(TAB5)                          // the ES8388 has no ID to read
     const uint8_t id1 = rd(0xFD), id2 = rd(0xFE);
 #endif
-    i2s_stop(PORT);
+    CLOCKS_OFF();
     if (!ok) { Serial.println("[sound] codec setup failed"); return; }
     s_q = xQueueCreate(4, sizeof(uint8_t));
     xTaskCreatePinnedToCore(soundTask, "sound", 5120, nullptr, 2, &s_task, portNUM_PROCESSORS > 1 ? 1 : 0);   // one core on the C5 (#121)
@@ -796,6 +1076,7 @@ void begin() {
 #endif
 #endif
 }
+#endif  // defined(SQW_PDM_SPEAKER)
 
 
 void ticking(uint16_t everyMs, uint16_t hz) {
@@ -820,7 +1101,7 @@ void ampLow(bool activeLow) { s_ampLow = activeLow; amp(false); }
 
 
 }  // namespace Sound
-#endif  // defined(ZLX_ESP32_2)
+#endif  // monophonic outputs vs I2S
 
 namespace Sound {
 // The rules, for both kinds of board. `alert` is a sound ALERTS plays too.
@@ -840,7 +1121,14 @@ void newDevice(uint8_t type, bool mustHear) {
     const SoundKit::Event ev = SoundKit::eventFor((DetectionType)type);
     // A kind that is set to SILENT does not use up the quiet between two sounds.
     if (Settings::soundPick(ev) == SoundKit::PICK_OFF || !mayNow(true, false)) return;
-    if (SoundKit::mayPlay(gate, Settings::soundOften(), ev, mustHear, millis())) ask((uint8_t)(EVENT + ev));
+    if (!SoundKit::mayPlay(gate, Settings::soundOften(), ev, mustHear, millis())) return;
+#if defined(WAVESHARE_C5)
+    // Its owner's two: a drone swooshes past, and an Axon body camera oinks
+    // before the sound every police find makes.
+    if (type == (uint8_t)DetectionType::DRONE) { ask((uint8_t)Id::DRONE); return; }
+    if (type == (uint8_t)DetectionType::AXON) ask((uint8_t)Id::OINK);
+#endif
+    ask((uint8_t)(EVENT + ev));
 }
 void sampleEvent(uint8_t ev) { if (ev < SoundKit::EV_COUNT) ask((uint8_t)(EVENT + ev)); }
 #if SQW_FILM_SOUND

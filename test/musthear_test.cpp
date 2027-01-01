@@ -43,6 +43,12 @@ int main() {
                                          MustHear::rank(DetectionType::AXON, Confidence::LOW_CONF) > MustHear::rank(DetectionType::META, Confidence::HIGH_CONF));
     ck("not an AirTag, however sure", !is(DetectionType::AIRTAG, Confidence::HIGH_CONF));
 
+    suite("What gets the police card");
+    ck("a body camera", MustHear::police(DetectionType::AXON, Confidence::HIGH_CONF) && MustHear::police(DetectionType::AXON, Confidence::MED_CONF));
+    ck("not a prefix that is only a guess", !MustHear::police(DetectionType::AXON, Confidence::LOW_CONF));
+    for (uint8_t i = 0; i < (uint8_t)DetectionType::COUNT; i++) if ((DetectionType)i != DetectionType::AXON)
+        ck(detectionTypeName((DetectionType)i), !MustHear::police((DetectionType)i, Confidence::HIGH_CONF));
+
     suite("An AirTag right behind it does not hide it");
     eng.clearLog();
     eng.postBle(make(DetectionType::AXON, 1));
@@ -147,6 +153,21 @@ int main() {
         ck("a Flipper goes behind the other Flippers", MustHear::linePlace(mixed, 4, 4, 1) == 3);
         ck("a line of Flippers makes room for a camera", MustHear::linePlace(geeks, 4, 4, 2) == 0);
         ck("four of its own kind: it waits, still owed", MustHear::linePlace(full, 4, 4, 2) == -1);
+    }
+
+    suite("Squachy brings a device's first card, and not the ones after");
+    eng.clearLog();
+    {
+        const Detection tag = make(DetectionType::AIRTAG, 1), other = make(DetectionType::AIRTAG, 2);
+        eng.postBle(tag); eng.postBle(other);
+        ck("the first card", eng.firstCard(tag.mac, tag.type, false));
+        ck("not the second", !eng.firstCard(tag.mac, tag.type, false));
+        ck("another tag has its own", eng.firstCard(other.mac, other.type, false));
+        ck("again when it turns out to have come along", eng.firstCard(tag.mac, tag.type, true));
+        ck("once", !eng.firstCard(tag.mac, tag.type, true) && !eng.firstCard(tag.mac, tag.type, false));
+        ck("nothing for a device not on the log", !eng.firstCard(make(DetectionType::AIRTAG, 3).mac, tag.type, false));
+        eng.surerSaid(tag.mac, tag.type);
+        ck("NOW SURE being said does not make it new", !eng.firstCard(tag.mac, tag.type, false));
     }
 
     suite("The Wi-Fi queue keeps places for what a signature knows");

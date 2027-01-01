@@ -15,7 +15,8 @@
 #include "ota_move.h"     // SQW_MOVE: the WiFi move onto the updater layout
 #include "news_feed.h"    // NEWS FEED: headlines while the boot check is joined
 #if defined(SQW_SHARE_HEADS) && !defined(SQW_UPDATER)
-#include "updater_screen.h"   // the updater refresh: are its close-ups this build's?
+#include "updater_screen.h"
+#include "art_shelf.h"   // the updater refresh: are its close-ups this build's?
 #include <esp_partition.h>
 #include <esp_ota_ops.h>
 #include <esp_image_format.h>
@@ -693,12 +694,12 @@ Fail writeUpdater(const esp_partition_t* up) {
     s_size = size;
     Serial.printf("[ota] updater refresh: %lu bytes into the updater's slot\n", (unsigned long)size);
     // From here the slot is incomplete until every check below has passed.
-    const uint32_t BLK = 64 * 1024, room = (size + BLK - 1) / BLK * BLK;
+    Shelf::forget(true);   // the show reads its letters out of this slot
+    // Erased a block ahead of the writing, not all of it first: that is two and a half seconds of
+    // nothing on the bar while the site is already sending.
+    const uint32_t BLK = 64 * 1024;
+    uint32_t erased = 0;
     Fail f = Fail::NONE;
-    for (uint32_t a = 0; a < room && f == Fail::NONE; a += BLK) {
-        if (esp_partition_erase_range(up, a, BLK) != ESP_OK) f = Fail::WRITE_ERROR;
-        vTaskDelay(1);
-    }
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
     sqw_sha256_starts(&sha, 0);
@@ -722,6 +723,11 @@ Fail writeUpdater(const esp_partition_t* up) {
         const int n = c.read(buf, want);
         if (n <= 0) continue;
         if (got == 0 && buf[0] != 0xE9) { f = Fail::NOT_FIRMWARE; break; }   // not an ESP32 program
+        while (f == Fail::NONE && erased < got + (uint32_t)n) {
+            if (esp_partition_erase_range(up, erased, BLK) != ESP_OK) f = Fail::WRITE_ERROR;
+            erased += BLK;
+        }
+        if (f != Fail::NONE) break;
         if (esp_partition_write(up, got, buf, (size_t)n) != ESP_OK) { f = Fail::WRITE_ERROR; break; }
         sqw_sha256_update(&sha, buf, (size_t)n);
         got += (uint32_t)n;
@@ -752,7 +758,8 @@ Fail writeUpdater(const esp_partition_t* up) {
     if (f == Fail::NONE && !updaterVerifies(up)) f = Fail::DAMAGED;
     if (f != Fail::NONE) {
         spoil(up);
-        Serial.printf("[ota] updater refresh: stopped at %lu of %lu bytes (fail %u); the slot is marked unusable, the next try writes it again\n",
+        Shelf::forget();
+        Serial.printf("[ota] updater refresh: stopped at %lu of %lu bytes (fail %u); next try starts over\n",
                       (unsigned long)got, (unsigned long)size, (unsigned)f);
     } else {
         UpdScreen::forgetArt();
@@ -781,7 +788,7 @@ void refreshUpdater(const char* siteLatest) {
     Preferences pr;
     if (works && pr.begin("sqwart", false)) {
         const uint8_t n = pr.getString("tryv", "") == bare(FIRMWARE_VERSION) ? pr.getUChar("tryn", 0) : 0;
-        if (n >= 3) { pr.end(); Serial.println("[ota] updater refresh: three tries for this release, no more"); return; }
+        if (n >= 3) { pr.end(); Serial.println("[ota] updater refresh: three tries, no more"); return; }
         pr.putString("tryv", bare(FIRMWARE_VERSION));
         pr.putUChar("tryn", (uint8_t)(n + 1));
         pr.end();
@@ -1079,6 +1086,12 @@ void download() {
         s_state = State::DONE;
         return;
     }
+#if defined(OTA_ONE_SLOT)
+    // A 4 MB board's build is too big for any slot but the updater layout's
+    // own, so there is no other way in, and the installer below is left out
+    // of it. (The 8 MB boards keep it: some are still on their old layout.)
+    fail(Fail::WRITE_ERROR);
+#else
     s_state = State::DOWNLOADING;
     s_downloadStarted = true;
     s_rx = 0;
@@ -1163,6 +1176,7 @@ void download() {
     if (f != Fail::NONE) { fail(f); return; }
     s_state = State::DONE;
     OtaCore::restartSoon(4000);
+#endif
 }
 
 void run(void*) {
@@ -1705,6 +1719,7 @@ bool        moving()        { return refreshing(); }
 #endif
 void        install()       { if (s_state == State::READY) s_install = true; }
 
+bool idle() { return s_state == State::OFF && !s_task; }
 bool canTryAgain() { return s_state == State::FAILED && !s_downloadStarted && !s_task; }
 void tryAgain() {
     if (!canTryAgain()) return;

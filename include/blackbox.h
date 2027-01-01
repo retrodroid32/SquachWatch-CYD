@@ -161,12 +161,18 @@ uint8_t  crashesKept();
 bool     lastCrash(BootRecord& out);    // the newest crash kept, if any
 bool     isCrash(uint8_t reason);
 const char* reasonName(uint8_t reason); // "PANIC", "TASK WDT", ...
+// What a Tab5 boot really was: its power-up reads as a watchdog. crumbHeld is
+// whether RTC RAM still had the breadcrumb.
+uint8_t  tab5BootReason(uint8_t reason, bool crumbHeld);
 
 // The security wipe: every sector, really erased.
 void wipe();
 
 // BLACKBOX on the console: both rings, as text.
 void dump();
+// The same text, a line at a time (each with its '\n'), to anywhere: the
+// WiFi log share (log_share.cpp) sends it to a browser as blackbox.csv.
+void dumpTo(void (*line)(const char* s, void* ctx), void* ctx);
 
 #ifdef BLACKBOX_TEST
 // test/blackbox_test.cpp only: forget what is in RAM and scan again, as a

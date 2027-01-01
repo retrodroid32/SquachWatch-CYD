@@ -178,26 +178,44 @@ verified them against a physical Raven device. Likely works.
 
 ## Apple AirTag / FindMy — `AIRTAG` — **High confidence**
 
-**Why it works:** AirTags broadcast a manufacturer data payload
-from Apple (`0x004C`) with a known subtype byte. Originally
-documented here as `0x12` ("near owner") / `0x1E` ("separated") per
-the Apple FindMy spec — but a real AirTag test (registered to an
-Apple ID whose iPhone no longer exists, battery freshly reinserted)
-showed it broadcasting subtype `0x07` ("Proximity Pairing", the same
-message used for "Connect to AirTag?" setup prompts) rather than
-`0x12`/`0x1E`, which only start once a tag has been in "separated"
-state for a while. `0x07` is now matched too, so a tag is caught
-before it reaches full lost-mode — at the cost of some false-positive
-risk, since other Apple accessories (AirPods, etc.) also use `0x07`.
+**Why it works:** an AirTag, and any other tag on Apple's Find My network,
+broadcasts Apple's company ID (`0x004C`) with message type `0x12`:
 
-**Source:** Apple FindMy spec (public) + the
-[ESP32Marauder AirTag sniffer](https://github.com/justcallmekoko/ESP32Marauder)
-+ the [Eye Spy](https://simeononsecurity.com/articles/eye-spy-passive-surveillance-detector-esp32-2026/) scoring table.
+| Bytes | What it is |
+|---|---|
+| `4C 00 12 19 <status> <key...>` | The full frame, once the tag is away from its owner |
+| `4C 00 12 02 <status> <hint>` | The short frame, while the owner's phone is close |
+| `4C 00 07 19 xx 00 55` | An AirTag that is **not set up**: out of the box, or reset |
 
-**Confidence in v1.0:** **Medium** — the `0x12`/`0x1E` match alone
-would be High, but including `0x07` for faster detection trades some
-of that away (see above). Note: AirTags rotate their address
-frequently, so detection may flicker in and out.
+**Phones are not tags.** Every iPhone, iPad, Mac and pair of AirPods sends
+type `0x12` as well, so the type alone proves nothing. Two bits of the status
+byte (`0x30`) say what is sending, and only two of the four answers count:
+
+| `status & 0x30` | Sender | Reported? |
+|---|---|---|
+| `0x00` | iPhone, iPad, Mac | no |
+| `0x10` | AirTag | yes |
+| `0x20` | Another brand's Find My tag, or a newer AirTag | yes, as `Find My` |
+| `0x30` | AirPods | no |
+
+Up to v1.56.0 that byte was read but not used, and any 30-byte Apple advert
+counted too, so iPhones and Macs turned up as `AIRTAG`. In our own bench logs
+42 of the 43 frames that had been called an AirTag came from a phone or a Mac.
+
+**Not set up.** That AirTag is still caught. Its card says `NOT SET UP`, its
+LOG row says so, and it has its own INFO page: it is not linked to a phone, so
+nobody can follow it yet.
+
+**Source:** [AirGuard](https://github.com/seemoo-lab/AirGuard) (the status
+bits, `DeviceManager.kt`), the
+[ESP32Marauder AirTag sniffer](https://github.com/justcallmekoko/ESP32Marauder),
+the [Eye Spy](https://simeononsecurity.com/articles/eye-spy-passive-surveillance-detector-esp32-2026/)
+scoring table, and captures from a real AirTag for the not-set-up frame.
+
+**Known gap:** headphones from other brands that are on Find My can use the
+same `0x20` as a tag. The ones that follow it with a pairing block are dropped;
+the rest show up as `Find My`. Tags also change their address, so one tag can
+make more than one LOG row over a day.
 
 ---
 
@@ -220,7 +238,11 @@ no real drone was ever reported before then. It reads the service data
 now. Drones also put Remote ID in their **WiFi beacons**, as an
 ASD-STAN vendor element (`FA:0B:BC`, type `0x0D`) carrying a pack of
 messages; since v1.24.0 those are logged as `DRONE` too, named by the
-serial in the pack.
+serial in the pack. A third kind speaks over **WiFi NAN** (also called
+WiFi Aware) on channel 6: a service discovery frame for
+`org.opendroneid.remoteid` with the same pack inside. That one is read too.
+Parrot's drones send the pack in their beacons as well, but under Parrot's own
+address block (`90:3A:E6`); those are read since v2.0.
 
 **Source:** [ASTM F3411 spec](https://www.astm.org/f3411-22.html) +
 [Eye Spy](https://simeononsecurity.com/articles/eye-spy-passive-surveillance-detector-esp32-2026/).
@@ -235,17 +257,27 @@ Offsets and scaling taken from
 [opendroneid-core-c](https://github.com/opendroneid/opendroneid-core-c);
 coordinates are degrees x 10^7, altitude is half-metres offset by 1000.
 
-The full decode — position, altitude, the operator — comes from the
-Bluetooth form. A WiFi beacon names the drone by its serial in the log.
+Every form gets the full decode — position, altitude, the operator —
+on the drone's INFO page. The last three aircraft are remembered, so one
+drone talking over WiFi and Bluetooth at once does not wipe its own
+record. The WiFi forms are checked against frames built by
+opendroneid-core-c itself.
 
-**What it cannot reach:** Bluetooth 5 Long Range. That is out of scope
-permanently on the original board — the ESP32-WROOM is BLE 4.2 and
-Espressif document no hardware support for Coded PHY or extended
-advertising — and no build listens for it on the newer chips either.
-Bluetooth *Legacy* and WiFi beacons are both heard.
+**Bluetooth 5 Long Range:** the ESP32-S3 boards with PSRAM (the Freenove
+S3s, CrowPanel 7", T-Deck Plus, T-Watch S3, StickS3, MeowKit, Wio Tracker
+L2 Pro) give it a second and a half every twenty, and read the longer adverts
+all the time. A look is skipped while HUNT is following something and while
+a squad message or invite is on its way. Nothing else changes: the squad
+still talks the old way, so every board hears every other.
+
+**What it cannot reach:** the same signal on the other boards. The original
+ESP32 is Bluetooth 4.2 and has no such radio. The ESP32-C5 has one, but
+listening costs about 7 KB of internal memory those boards do not have
+(measured on the Marauder V8, 2026-12-29). They all still hear Bluetooth
+*Legacy*, WiFi beacons and WiFi NAN.
 
 **Confidence:** **Medium**. Compliance is rolling out so detection is
-opportunistic, and the Long Range transport is unreachable per above.
+opportunistic, and Long Range is heard only by the boards above.
 
 ---
 
@@ -523,23 +555,43 @@ copied between detectors until it reads as fact. Neither is shipped, and
 
 ### Pwnagotchi — the strongest signature here, because it volunteers
 
-A pwnagotchi finds other pwnagotchis by putting a JSON blob into a vendor
-information element in its own beacon frames. It is not obfuscated: the
-blob is plain ASCII carrying the unit's **name, version, uptime, handshake
-count and whether deauth is enabled**.
+A pwnagotchi finds other pwnagotchis by putting a JSON blob into its own
+beacon frames, in elements numbered 222. It is not obfuscated: the blob is
+plain text carrying the unit's **name, identity, face, settings, uptime and
+handshake count**. An element holds 255 bytes and the blob is about 650, so
+it arrives in three pieces.
 
 We do not parse JSON — pulling a parser into the promiscuous callback would
-cost heap and time on every beacon in the air. Two byte scans do the job:
-the key `pwnd_tot` is what makes this a pwnagotchi rather than any other
-device with a brace in its beacon, and the `name` value is what the log
-row shows. The name is attacker-controlled and lands in a rendered field,
-so anything outside printable ASCII rejects it outright.
+cost heap and time on every beacon in the air. The elements are walked, and
+only a frame with a 222 in it is read further. `pwnd_tot` (the handshake
+count), or the identity and settings together where a frame arrives cut
+short, is what makes this a pwnagotchi rather than any other device with a
+brace in its beacon. The `name` is what the log row shows. It is
+attacker-controlled and lands in a rendered field, so anything outside
+printable ASCII rejects it outright.
 
-This posts the transmitter address rather than the BSSID, and skips the
-evil-twin tracker: the SSID on these frames is throwaway, and feeding it in
-as a network somebody might be impersonating would be wrong twice over.
+Every pwnagotchi beacons from the same address, `de:ad:be:ef:de:ad`, so each
+gets an address of its own here, made from the start of its identity. Two in
+a room are two rows. The evil-twin tracker is skipped: these frames are not
+from a network anybody could be impersonating.
+
+Up to v1.56.0 the search stopped at the 512th byte of the frame. The keys go
+out in alphabetical order, which puts `pwnd_tot` near the 600th, so real
+units were missed.
 
 **Confidence: High.** Nothing else on this device is a self-declaration.
+
+### nyanBOX — exact
+
+A [nyanBOX](https://github.com/jbohack/nyanBOX) tells other nyanBOXes it is
+there. While it sits at its menu it advertises over Bluetooth with a 128-bit
+service ID that spells `nyanBOX-service!`
+(`6e79616e-424f-582d-7365-727669636521`), and nothing else sends that. Its
+reply to a scan adds the name `nyanBOX-` with four hex digits, and its level,
+which the log row shows. The format is read from its own source (MIT).
+
+**Confidence: High** on the service ID, **Medium** on the name alone. It goes
+quiet while one of its tools is running, so one that is busy is not seen.
 
 ### WiFi Pineapple and the deauthers — circumstantial
 
@@ -574,8 +626,8 @@ that no locally-administered row is ever graded above Low.
 
 ### What is deliberately NOT in this bucket
 
-**Bare Espressif and other generic silicon.** A nyanBOX, an ESP32 Marauder,
-an M5Stack and a SquachWatch are the same chip. The Espressif prefixes
+**Bare Espressif and other generic silicon.** An ESP32 Marauder, an M5Stack
+and a SquachWatch are the same chip. The Espressif prefixes
 that once sat under `FLOCK` came out for exactly that reason, and they
 are not coming back here. HACKER takes exact signatures only, and that is
 what makes it worth alerting on.
@@ -588,12 +640,6 @@ Packet Squirrel; and the O.MG cable except while its AP is up.
 **The Pineapple Pager**, for now. It does 2.4/5/6 GHz plus BT/BLE and very
 likely leaks more than the Mark VII, but no signature for it has been
 published and a guess is exactly how the Sonos entry happened.
-
-**nyanBOX**, for now — with a caveat, because it has a genuine hook. Its
-"Device Networking" feature broadcasts the unit's level and version so that
-other nyanBOXes can discover it, which is the Pwnagotchi situation exactly.
-The format is not published, so it needs one capture from real hardware
-before anything ships.
 
 ### On the counter row
 
@@ -611,7 +657,7 @@ plenty of things that are not a Pineapple produce one.
 
 Only on a board with a LoRa radio (`SQUACH_LORA`), and only while that radio
 is listening on a LoRaWAN profile: set **LORA** to LORAWAN (WATCH SETTINGS on
-the T-Watch; Settings > SYSTEM, or LORA SETTINGS > LISTEN, on the T-Deck
+the T-Watch; Settings > TOOLS, or LORA SETTINGS > RADIO > LISTEN TO, on the T-Deck
 Plus). The mesh chats go quiet while it listens there. Everything else on
 this page is WiFi or Bluetooth; this one comes from the sniffer in
 `docs/LORA.md`. Its counter tile reads LWAN.
@@ -860,7 +906,7 @@ SIG's assigned numbers, except where a row says it comes from field captures.
 | `FLOCK` | BLE name | `FS-` and 4-12 hex digits | High | Field capture at Flock sites |
 | `META` | WiFi OUI | `98:59:49` Luxottica Group | Medium | IEEE |
 | `META` | BLE UUIDs / company ID | `0xFEB7`, `0xFEB8` (Meta), `0xFE45` (Snap), `0x060C` (Vuzix) | Medium | SIG |
-| `GOOGLE_TAG` | Find Hub | service data `0xFEAA` with frame `0x40` or `0x41` | Medium | Google FMDN spec |
+| `GOOGLE_TAG` | Find Hub | service data `0xFEAA` with frame `0x40` or `0x41`, and not from a phone (its flags say it speaks classic Bluetooth too) | Medium | Google FMDN spec, AirGuard |
 | `GOOGLE_TAG` | DULT | UUID `0xFCB2`, the cross-maker unwanted-tracker standard | Medium | SIG; AirGuard |
 | `GOOGLE_TAG` | Chipolo | UUIDs `0xFE33`, `0xFE65`; company ID `0x08C3` | Medium | SIG |
 | `TILE` | BLE UUID | `0xFD84` | High | SIG |

@@ -46,8 +46,7 @@ bool atHome();
 const Detection* newFollower(const DetectionEngine& eng);
 void followTold(const uint8_t* mac);
 
-// The recap's hour has come and today has not had one. Marks it shown.
-bool recapDue();
+void migrateRecap();   // after DailyRecap::begin()
 
 // A watched device (its WatchList index) whose arrow has just turned to
 // CLOSER, or -1.

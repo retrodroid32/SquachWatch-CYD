@@ -3,6 +3,7 @@
 #include "ui_power.h"
 #include "ui_scroll.h"
 #include "theme.h"
+#include "ui_cards.h"
 #include "settings.h"
 #include <Arduino.h>
 
@@ -12,6 +13,7 @@ static int g_scroll = 0;
 static uint8_t rowCount() { return (uint8_t)PowerRow::COUNT; }
 static PowerRow rowAt(uint8_t i) { return (PowerRow)i; }
 
+#if !SQW_GRID
 // Same fixed-height-at-size-2 approach Settings and the type filter use --
 // needs a live TFT_eSPI& since it depends on real font metrics, and is
 // shared by drawing and hit-testing so the two cannot drift apart.
@@ -24,6 +26,7 @@ static void computeGeom(TFT_eSPI& t, int screenH, int& top, int& bodyBottom, int
     // fit above the BACK strip in landscape.
     rowH = t.fontHeight() + Theme::listRowPad();
 }
+#endif
 
 void uiPowerInit(TFT_eSPI& t) {
     g_scroll = 0;
@@ -129,6 +132,12 @@ static void rowContent(PowerRow r, char* valBuf, size_t valBufN,
     }
 }
 
+#if SQW_GRID
+static void cardGet(uint8_t i, UiCard& c) {
+    rowContent(rowAt(i), c.buf, sizeof c.buf, c.label, c.value, c.dim);
+    if (rowAt(i) == PowerRow::DIM_LEVEL) { c.label = "DIM TO"; c.step = true; }
+}
+#else
 static void drawRow(TFT_eSPI& t, int w, int y, int hgt, PowerRow r, bool compact) {
     char buf[16];
     const char* label = "";
@@ -161,8 +170,13 @@ static void drawRow(TFT_eSPI& t, int w, int y, int hgt, PowerRow r, bool compact
     }
     t.setTextFont(1);
 }
+#endif
 
 void uiPowerTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng) {
+#if SQW_GRID
+    (void)eng;
+    uiCardsPage(t, now, "POWER SAVER", nullptr, Theme::BI_BATTERY, Theme::VAPOR_PURPLE, rowCount(), cardGet, g_scroll);
+#else
     int w = t.width(), h = t.height();
     int top, bodyBottom, rowH;
     computeGeom(t, h, top, bodyBottom, rowH);
@@ -222,9 +236,15 @@ if (!Theme::stillBackdrop(t)) switch (Settings::background()) {
 
     Theme::drawScrollbar(t, w - 4, top, bodyBottom - top, n, visibleCount, g_scroll);
     Theme::drawPinnedBack(t);
+#endif
 }
 
 PowerRow uiPowerHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
+#if SQW_GRID
+    (void)t; (void)screenW; (void)screenH;
+    const int i = uiCardsHit(x, y);
+    return i < 0 ? PowerRow::NONE : rowAt((uint8_t)i);
+#else
     (void)x; (void)screenW;
     int top, bodyBottom, rowH;
     computeGeom(t, screenH, top, bodyBottom, rowH);
@@ -240,4 +260,5 @@ PowerRow uiPowerHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
         idx++;
     }
     return PowerRow::NONE;
+#endif
 }

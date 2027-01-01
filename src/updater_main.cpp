@@ -30,11 +30,13 @@
 #include <WiFi.h>
 #include <Preferences.h>
 #include "panel_colors.h"
+#include "serial_flush.h"
 #include <TFT_eSPI.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include "ota_core.h"
 #include "updater_screen.h"
+#include "art_shelf.h"
 
 #ifndef OTA_WIFI_BASE
 #define OTA_WIFI_BASE "http://squachwatch.com/"
@@ -361,7 +363,7 @@ bool startApp(const char* why) {
     headline("STARTING", GREEN);
     detail("SquachWatch");
     noBar();
-    Serial.flush();
+    serialFlush();
     delay(s_fancy ? 5000 : 1200);   // long enough to read why
     ESP.restart();
     return true;
@@ -402,6 +404,9 @@ void applyPanelColours() {
 
 void setup() {
     Serial.begin(SERIAL_BAUD);
+    // Carried for SquachWatch, which reads it out of this program's flash.
+    // Naming it here also keeps the linker from dropping it.
+    Serial.printf("[upd] the shelf: %.8s, %lu bytes\n", (const char*)Shelf::g_base, (unsigned long)Shelf::SIZE);
     delay(30);
     Serial.printf("\n[upd] SquachWatch updater %s for %s\n", FIRMWARE_VERSION, SQW_ENV);
     tft.init();
@@ -455,7 +460,7 @@ void setup() {
             headline("INSTALLED", GREEN);
             detail(r.to[0] ? r.to : "");
             noBar();
-            Serial.flush();
+            serialFlush();
             delay(s_fancy ? 5000 : 1500);   // "we now return you..."
             ESP.restart();
         }

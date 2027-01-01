@@ -1,3 +1,7 @@
+#if defined(ESP32)
+#include <esp_heap_caps.h>
+#endif
+#include <stdlib.h>
 #include "lora_board.h"   // fork: SQW_LORA_PAGES / SQW_LORA_TOUCH
 // SquachWatch-CYD — LORA CHATS. See include/ui_lorachat.h.
 //
@@ -25,9 +29,11 @@
 #include "lora_meshtastic.h"
 #include "lora_meshcore.h"
 #include "lora_channels.h"
+#include "lora_profiles.h"
 #include "lora_dm.h"
 #include "settings.h"
 #include "theme.h"
+#include "mesh_ui.h"
 #include "privacy.h"
 #if SQW_LORA_PAGES || SQUACH_LORA_FAKE
 #define LORACHAT_COMPOSE 1
@@ -55,8 +61,30 @@ struct Row {
 };
 
 const uint8_t  KEEP  = 24;       // the newest this many of the open tab
-Row            s_rows[KEEP];
-uint8_t        s_rowN   = 0;
+// Fork: in the big memory chip where there is one, taken the first time it
+// is wanted. Twelve kilobytes of internal RAM between this list and the
+// other LoRa page's sat there on a Freenove with no LoRa add-on fitted, and
+// the 3.5" ran out of internal RAM after upstream's Dec 28 work (its SD log,
+// SPECTRUM and the Bluetooth scan all short).
+Row* rowsBuf() {
+    static Row* b = nullptr;
+    if (!b) {
+#if defined(ESP32) && defined(BOARD_HAS_PSRAM)
+        b = (Row*)heap_caps_calloc(KEEP, sizeof(Row), MALLOC_CAP_SPIRAM);
+#endif
+        if (!b) b = (Row*)calloc(KEEP, sizeof(Row));
+    }
+    return b;
+}
+#define s_rows (rowsBuf())
+uint16_t       s_rowN   = 0;
+// Fork (asked for 2026-12-31): the ring keeps up to 256 messages but only
+// KEEP rows are copied out, so the rows are a window that follows the scroll.
+// s_rows[0] is the view's message number s_base (0 = the newest), and
+// s_viewN is how many the view has in all, which is how far it scrolls.
+uint16_t       s_base   = 0;
+uint16_t       s_viewN  = 0;
+uint32_t       s_anchorMs = 0;   // looking back: the newest shown message's time, to keep it in place
 uint8_t        s_tab    = 0;     // 0 Meshtastic, 1 MeshCore, 2 DMs
 uint32_t       s_peer   = 0;     // the DMs tab: the open conversation, 0 = the list
 Lora::Proto    s_peerProto = Lora::Proto::MESHTASTIC;
@@ -65,6 +93,7 @@ uint32_t       s_sig    = 0xFFFFFFFFu;
 uint8_t        s_sigTab = 0xFF;
 uint32_t       s_sigPeer = 0;
 uint32_t       s_sigAt  = 0;
+uint16_t       s_sigBase = 0;
 uint16_t       s_count[3] = { 0, 0, 0 };
 uint16_t       s_dmUnread = 0;
 // The ring's running total when the chats were last looked at; the unread
@@ -72,7 +101,8 @@ uint16_t       s_dmUnread = 0;
 uint32_t       s_seenTotal = 0;
 // Where each drawn row is, for a tap: its top and bottom on screen.
 int            s_rowTop[KEEP], s_rowBot[KEEP];
-uint8_t        s_rowsDrawn = 0, s_rowsFrom = 0;
+uint8_t        s_rowsDrawn = 0;
+uint16_t       s_rowsFrom = 0;
 // The open conversation's header line: where "< ALL" was drawn.
 int            s_headY = -100;
 
@@ -96,16 +126,15 @@ void markSeen(uint32_t peer, uint32_t now) {
 
 const int TAB_H = 22;
 #if LORACHAT_COMPOSE
-// The compose line: what is typed, and a short status in its place after Enter.
-const int COMPOSE_H = 22;
+// What is typed, and a word about it after Enter: over the buttons, and only
+// while there is something to show.
 char     s_compose[161] = { 0 };
 uint8_t  s_composeN = 0;
 char     s_status[40] = { 0 };
 uint32_t s_statusAt = 0;
-// The channel chip at the compose line's right end, where it was drawn, for
-// uiLoraChatHit; the longest name it shows before it cuts one and ends "..".
-int      s_chipX = 0, s_chipY = -100, s_chipW = 0, s_chipH = 0;
-const size_t CHIP_CHARS = 14;
+const int TABS_H = 20;
+int  tabTop()  { return MeshUi::headH() + 3; }
+bool saying(uint32_t now) { return s_status[0] && now - s_statusAt < 2500; }
 #endif
 
 uint16_t dmCol() { return Theme::VAPOR_YELLOW; }
@@ -130,23 +159,68 @@ uint16_t netCol(Lora::Proto p) { return p == Lora::Proto::MESHCORE ? Theme::PINK
 // Walk the ring newest first, count every tab, and copy the open tab's
 // newest KEEP. Only when something changed -- or, in a conversation, every
 // half second, because an ACK moves a mark without moving the ring.
+// A message of the open view (a channel tab, or one DM conversation).
+bool inView(const Lora::Msgs::Msg& m) {
+    if (isDm(m)) return s_tab == 2 && s_peer && m.peer == s_peer && m.proto == s_peerProto;
+    const uint8_t c = m.proto == Lora::Proto::MESHTASTIC ? 0 : m.proto == Lora::Proto::MESHCORE ? 1 : 0xFF;
+    return c == s_tab;
+}
+bool talkView() { return s_tab != 2 || s_peer; }
+
+// The row for the view's message i, or nullptr when it is outside the window.
+const Row* rowAt(int i) {
+    if (i < (int)s_base || i >= (int)s_base + (int)s_rowN) return nullptr;
+    return &s_rows[i - s_base];
+}
+
+// Looking back and new ones came in: the newest shown message moves down the
+// list by as many, so the scroll follows it instead of the page jumping.
+void followAnchor(uint16_t n) {
+    if (!s_scroll || !s_anchorMs || !talkView()) return;
+    Lora::Msgs::Msg m;
+    int newer = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        if (!Lora::msgAt(i, m)) return;   // the radio had the lock: leave it
+        if (inView(m) && m.ms > s_anchorMs && m.saved != Lora::Msgs::SAVED_UNDATED) newer++;
+    }
+    s_scroll = newer;
+}
+
+// Where the window starts for the scroll: a few newer than it, the rest older.
+uint16_t baseFor(int scroll) { return scroll > 4 ? (uint16_t)(scroll - 4) : 0; }
+
 void refresh(uint32_t now) {
     const uint32_t sig = ringTotal();
     const bool stale = s_tab == 2 && now - s_sigAt > 500;
-    if (sig == s_sig && s_sigTab == s_tab && s_sigPeer == s_peer && !stale) return;
-    s_sig = sig; s_sigTab = s_tab; s_sigPeer = s_peer; s_sigAt = now;
+    const bool same = s_sigTab == s_tab && s_sigPeer == s_peer;
+    if (sig != s_sig && same) followAnchor(Lora::msgCount());
+    const uint16_t base = talkView() ? baseFor(s_scroll) : 0;
+    if (sig == s_sig && same && base == s_sigBase && !stale) return;
+    const uint16_t hadN = s_rowN, hadBase = s_base, hadViewN = s_viewN;
+    const uint16_t had[4] = { s_count[0], s_count[1], s_count[2], s_dmUnread };
+    s_sig = sig; s_sigTab = s_tab; s_sigPeer = s_peer; s_sigAt = now; s_sigBase = base;
+    s_base = base; s_viewN = 0;
     s_rowN = 0; s_count[0] = s_count[1] = s_count[2] = 0; s_dmUnread = 0;
     const uint16_t n = Lora::msgCount();
     Lora::Msgs::Msg m;
     for (uint16_t i = 0; i < n; i++) {
-        if (!Lora::msgAt(i, m)) break;
+        if (!Lora::msgAt(i, m)) {
+            // The radio had the lock: what was here stays up, and this comes
+            // round again next time.
+            s_sig = sig + 1;
+            if (!same) return;
+            if (s_rowN < hadN) { s_rowN = hadN; s_base = hadBase; s_viewN = hadViewN; }
+            s_count[0] = had[0]; s_count[1] = had[1]; s_count[2] = had[2]; s_dmUnread = had[3];
+            return;
+        }
         if (isDm(m)) {
             s_count[2]++;
             const bool unread = !m.mine && !m.saved && m.ms > seenMs(m.peer) && !(s_tab == 2 && s_peer == m.peer && s_peerProto == m.proto);
             if (unread) s_dmUnread++;
             if (s_tab != 2) continue;
             if (s_peer) {
-                if (m.peer != s_peer || m.proto != s_peerProto || s_rowN >= KEEP) continue;
+                if (m.peer != s_peer || m.proto != s_peerProto) continue;
+                if (s_viewN++ < base || s_rowN >= KEEP) continue;
                 Row& r = s_rows[s_rowN++];
                 snprintf(r.sender, sizeof r.sender, "%s", m.mine ? "YOU" : (m.sender[0] ? m.sender : "?"));
                 r.chan[0] = '\0';
@@ -157,7 +231,7 @@ void refresh(uint32_t now) {
             } else {
                 // The list: one row a conversation, its newest line.
                 Row* r = nullptr;
-                for (uint8_t k = 0; k < s_rowN; k++) if (s_rows[k].peer == m.peer && s_rows[k].proto == m.proto) { r = &s_rows[k]; break; }
+                for (uint16_t k = 0; k < s_rowN; k++) if (s_rows[k].peer == m.peer && s_rows[k].proto == m.proto) { r = &s_rows[k]; break; }
                 if (!r) {
                     if (s_rowN >= KEEP) continue;
                     r = &s_rows[s_rowN++];
@@ -179,7 +253,8 @@ void refresh(uint32_t now) {
         const uint8_t c = m.proto == Lora::Proto::MESHTASTIC ? 0 : m.proto == Lora::Proto::MESHCORE ? 1 : 0xFF;
         if (c > 1) continue;
         s_count[c]++;
-        if (c != s_tab || s_rowN >= KEEP) continue;
+        if (c != s_tab) continue;
+        if (s_viewN++ < base || s_rowN >= KEEP) continue;
         Row& r = s_rows[s_rowN++];
         snprintf(r.sender, sizeof r.sender, "%s", m.sender[0] ? m.sender : "?");
         chanName(m.proto, m.chan, r.chan, sizeof r.chan);
@@ -191,6 +266,7 @@ void refresh(uint32_t now) {
         r.mine = false; r.dmState = 0; r.unread = 0;
         r.saved = m.saved;
     }
+    if (!talkView()) s_viewN = s_rowN;   // the DMs list: a row a conversation, all in
 }
 
 void age(uint32_t now, uint32_t ms, char* out, size_t cap, uint8_t saved = 0) {
@@ -270,75 +346,133 @@ void drawMark(TFT_eSPI& t, int x, int y, uint8_t st) {
 }
 
 #if LORACHAT_COMPOSE
-// The compose line, above the BACK bar: the typed text with a cursor, the
-// tail of it when it is longer than the line; a status for a moment after
-// Enter; the way to switch it on when LORA TX is off. At its right end, the
-// chip: on a channel tab, the channel Enter sends on, outlined on the
-// network's default, filled in its colour on any other, a tap steps it; in a
-// conversation, PRIVATE, filled, which no tap changes.
-void drawCompose(TFT_eSPI& t, int w, int y, uint32_t now) {
-    const uint16_t accent = tabCol(s_tab);
-    const uint16_t bg = Theme::blend(Theme::BG, Theme::WHITE, 18);
-    t.fillRoundRect(4, y, w - 8, COMPOSE_H, 4, bg);
-    t.drawRoundRect(4, y, w - 8, COMPOSE_H, 4, Theme::blend(Theme::BG, accent, 150));
-    t.setTextSize(1);
-    const int ty = y + (COMPOSE_H - t.fontHeight()) / 2;
+const uint16_t FRESH_MS = 15000;          // how long a new one stands out
 
+// The three tabs under the title, the open one filled.
+void drawTabs(TFT_eSPI& t, int y, int h) {
+    static const char* const N[3] = { "MESHTASTIC", "MESHCORE", "PRIVATE" };
+    const int w = (t.width() - 8 + 4) / 3;
+    t.setTextFont(1); t.setTextSize(1);
+    for (uint8_t i = 0; i < 3; i++) {
+        const int x = 4 + i * w;
+        const bool hot = i == 2 && s_dmUnread && s_tab != 2, on = i == s_tab || hot;
+        const uint16_t fill = on ? tabCol(i) : MeshUi::face();
+        t.fillRoundRect(x, y, w - 4, h, 5, fill);
+        char b[24];
+        if (hot) snprintf(b, sizeof b, "PRIVATE %u NEW", (unsigned)s_dmUnread);
+        else     snprintf(b, sizeof b, "%s %u", N[i], (unsigned)s_count[i]);
+        t.setTextColor(on ? Theme::labelOn(fill) : tabCol(i));
+        t.setCursor(x + (w - 4 - t.textWidth(b)) / 2, y + (h - 7) / 2);
+        t.print(b);
+    }
+}
+
+// The buttons: BACK, the channel it goes out on, SEND.
+void drawFoot(TFT_eSPI& t) {
+    const bool talk = s_tab != 2 || s_peer;
     char chip[24];
-    bool filled;
-    if (s_tab == 2) {
-        snprintf(chip, sizeof chip, "PRIVATE");
-        filled = s_peer != 0;
-    } else {
+    if (s_tab == 2) snprintf(chip, sizeof chip, "%s", s_peer ? "PRIVATE" : "TAP A NAME");
+    else {
         const Lora::Proto p = tabProto(s_tab);
         Lora::Chan::txName(p, Lora::Chan::txPick(p), chip, sizeof chip);
-        if (strlen(chip) > CHIP_CHARS) { chip[CHIP_CHARS - 2] = '.'; chip[CHIP_CHARS - 1] = '.'; chip[CHIP_CHARS] = '\0'; }
-        filled = !Lora::Chan::txIsDefault(p);
     }
-    s_chipH = COMPOSE_H - 6;
-    s_chipW = t.textWidth(chip) + 12;
-    if (s_chipW < 36) s_chipW = 36;
-    s_chipX = w - 4 - 3 - s_chipW;
-    s_chipY = y + 3;
-    const uint16_t cbg = filled ? accent : Theme::blend(Theme::BG, accent, 40);
-    t.fillRoundRect(s_chipX, s_chipY, s_chipW, s_chipH, 3, cbg);
-    t.drawRoundRect(s_chipX, s_chipY, s_chipW, s_chipH, 3, accent);
-    t.setTextColor(filled ? Theme::BG : accent, cbg);
-    t.setCursor(s_chipX + (s_chipW - t.textWidth(chip)) / 2, ty);
-    t.print(chip);
+    const MeshUi::Rect r = MeshUi::bar(t, 1, 3);
+    MeshUi::button(t, MeshUi::bar(t, 0, 3), "BACK");
+    MeshUi::key(t, r.x, r.y, r.w, r.h, chip, false, tabCol(s_tab), 1);
+    if (talk) MeshUi::button(t, MeshUi::bar(t, 2, 3), "SEND");
+}
 
-    // The text, kept left of the chip.
-    const int maxW = s_chipX - 6 - 10;
-    char line[168];
-    const char* msg = nullptr;
-    uint16_t col = Theme::WHITE;
-    if (s_status[0] && now - s_statusAt < 2500) { msg = s_status; col = Theme::VAPOR_YELLOW; }
-    else if (!Settings::loraTxDbm() && !s_composeN) { msg = "TYPE HERE  (LORA TX IS OFF: SETTINGS)"; col = Theme::blend(Theme::BG, Theme::WHITE, 120); }
-    else if (s_tab == 2 && !s_peer) { msg = "TAP A NAME TO MESSAGE THEM"; col = Theme::blend(Theme::BG, accent, 170); }
-#if SQW_LORA_TOUCH
-    if (!msg && !s_composeN) msg = "TAP TO WRITE";
-#endif
-    if (msg) {
-        snprintf(line, sizeof line, "%s", msg);
-        size_t n = strlen(line);
-        while (n && t.textWidth(line) > maxW) line[--n] = '\0';
-        t.setTextColor(col, bg);
-        t.setCursor(10, ty); t.print(line);
-        return;
-    }
-    snprintf(line, sizeof line, "%s_", s_compose);
+// What is being typed, its end kept in sight; or what became of it.
+void drawTyped(TFT_eSPI& t, uint32_t now) {
+    const bool say = saying(now);
+    const int y = MeshUi::bar(t, 0, 3).y - 27, w = t.width() - 8;
+    t.fillRoundRect(4, y, w, 24, 6, say ? Theme::VAPOR_YELLOW : MeshUi::face(110));
+    if (!say) t.drawRoundRect(4, y, w, 24, 6, tabCol(s_tab));
+    MeshUi::textOn(t);
+    char line[164];
+    snprintf(line, sizeof line, "%s%s", say ? s_status : s_compose, say || (now / 450) % 2 ? "" : "_");
     const char* q = line;
-    while (*q && t.textWidth(q) > maxW) q++;           // the tail that fits
-    t.setTextColor(Theme::WHITE, bg);
-    t.setCursor(10, ty); t.print(q);
+    while (*q && t.textWidth(q) > w - 18) q++;
+    t.setTextColor(say ? Theme::labelOn(Theme::VAPOR_YELLOW) : Theme::WHITE);
+    t.setCursor(12, y + (24 - t.fontHeight()) / 2); t.print(q);
+    t.setTextFont(1);
+}
+
+void note(uint8_t k, int top, int bot) { if (k < KEEP) { s_rowTop[k] = top; s_rowBot[k] = bot; s_rowsDrawn = k + 1; } }
+
+// Everybody's bubbles, the newest at the bottom.
+// Fork: the newest at the top and older ones under it, as the fork's list
+// always was (upstream's chat puts the newest at the bottom; asked for
+// 2026-12-31). s_scroll is how many of the newest are scrolled past.
+void drawTalk(TFT_eSPI& t, uint32_t now, int top, int foot) {
+    int y = top + 2;
+    uint8_t k = 0;
+    const int maxW = t.width() - 52;
+    for (int i = s_scroll; i < s_viewN; i++, k++) {
+        const Row* rp = rowAt(i);
+        if (!rp) break;
+        const Row& r = *rp;
+        MeshUi::textOn(t);
+        const int bh = MeshUi::bubbleH(t, maxW, r.text, 6);
+        if (y + 10 + bh + 3 > foot && k) break;   // the next one would not fit (the first always shows)
+        const bool mine = r.mine || !strcmp(r.sender, "YOU"), fresh = !mine && !r.saved && now - r.ms < FRESH_MS;
+        const uint16_t net = s_tab == 2 ? netCol(r.proto) : tabCol(s_tab);
+        t.setTextFont(1);
+        char ago[8], pv[40], head[72];
+        age(now, r.ms, ago, sizeof ago, r.saved);
+        snprintf(head, sizeof head, "%s  %s%s%s", mine ? "YOU" : Privacy::name(r.sender, pv, sizeof pv), ago, r.chan[0] ? "  " : "", r.chan);
+        const int x = mine ? t.width() - 12 - t.textWidth(head) : 12;
+        t.setTextColor(mine ? Theme::GREEN : net);
+        t.setCursor(x, y); t.print(head);
+        if (r.mine) drawMark(t, x - 15, y - 1, r.dmState);
+        MeshUi::textOn(t);
+        MeshUi::bubble(t, mine ? t.width() - 10 : 10, -(y + 10), maxW, r.text, mine,
+                       fresh ? net : mine ? Theme::blend(Theme::BG, Theme::GREEN, 110) : Theme::blend(Theme::BG, net, 70), 6);
+        note(k, y - 1, y + 10 + bh);
+        y += 10 + bh + 7;
+    }
+}
+
+// Who there is to talk to in private, a card each.
+void drawPeople(TFT_eSPI& t, uint32_t now, int top, int foot) {
+    MeshUi::List l;
+    l.top = top; l.gap = 3; l.fit = 4; l.n = s_rowN;
+    l.rowH = (int16_t)((foot - top + l.gap) / l.fit - l.gap);
+    l.w = (int16_t)(t.width() - 8 - (l.n > l.fit ? 8 : 0));
+    if (s_scroll > l.n - l.fit) s_scroll = l.n - l.fit;
+    if (s_scroll < 0) s_scroll = 0;
+    l.first = s_rowsFrom = s_scroll;
+    for (int i = l.first; i < l.n && i < l.first + l.fit; i++) {
+        const Row& r = s_rows[i];
+        const MeshUi::Rect c = MeshUi::rowOf(l, i);
+        char pv[40], ago[8], u[10];
+        age(now, r.ms, ago, sizeof ago, r.saved);
+        snprintf(u, sizeof u, r.unread ? "%u NEW" : "%s", r.unread ? (unsigned)r.unread : 0u);
+        MeshUi::card(t, c, Privacy::name(r.sender, pv, sizeof pv), r.text, Theme::W95_LIGHT, Theme::BI_BUBBLE, netCol(r.proto), false, 54);
+        if (r.unread) MeshUi::tag(t, c.x + c.w - 8, c.y + c.h / 2, u, Theme::VAPOR_YELLOW);
+        else {
+            t.setTextColor(Theme::W95_LIGHT);
+            t.setCursor(c.x + c.w - 9 - t.textWidth(ago), c.y + c.h / 2 - 3); t.print(ago);
+        }
+        note((uint8_t)(i - l.first), c.y, c.y + c.h);
+    }
+    MeshUi::scrollbar(t, l);
 }
 #endif
 
 }  // namespace
 
 void uiLoraChatInit(TFT_eSPI& t) {
-    s_scroll = 0;
+    s_scroll = 0; s_anchorMs = 0;
     s_sig = 0xFFFFFFFFu;
+    s_seenTotal = ringTotal();
+    t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
+}
+
+// Fork: back from something that covered the chats (an alert): the same tab
+// and the same place in it, not the top (asked for 2026-12-31).
+void uiLoraChatResume(TFT_eSPI& t) {
+    s_sig = 0xFFFFFFFFu;   // redraw; refresh() moves the scroll past what came in
     s_seenTotal = ringTotal();
     t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
 }
@@ -367,8 +501,12 @@ uint16_t uiLoraChatDmUnread() {
 
 void uiLoraChatScroll(int delta) {
     s_scroll += delta;
-    if (s_scroll > (int)s_rowN - 1) s_scroll = (int)s_rowN - 1;
+    if (s_scroll > (int)s_viewN - 1) s_scroll = (int)s_viewN - 1;
     if (s_scroll < 0) s_scroll = 0;
+    // The window follows on the next refresh (baseFor); the anchor is the
+    // newest message shown, for when more arrive while looking back.
+    const Row* r = rowAt(s_scroll);
+    s_anchorMs = s_scroll && r && r->saved != Lora::Msgs::SAVED_UNDATED ? r->ms : 0;
 }
 
 #if !SQUACH_LORA_FAKE   // the emulator's own drives the LORA page's badge
@@ -380,18 +518,105 @@ uint16_t uiLoraChatUnread() {
 }
 #endif
 
+#if LORACHAT_COMPOSE
+void uiLoraChatTick(TFT_eSPI& t, uint32_t now) {
+    refresh(now);
+    s_seenTotal = ringTotal();   // looking at it is reading it
+    if (s_tab == 2 && s_peer) markSeen(s_peer, now);
+    const bool talk = s_tab != 2 || s_peer, typed = s_composeN || saying(now);
+    const int top = tabTop() + TABS_H + 4, foot = MeshUi::bar(t, 0, 3).y - 4 - (typed ? 26 : 0);
+    s_rowsDrawn = 0; s_rowsFrom = (uint16_t)s_scroll;
+    MeshUi::page(t, now, MeshUi::headH());
+    if (s_rowN) { if (talk) drawTalk(t, now, top, foot); else drawPeople(t, now, top, foot); }
+    else {
+        MeshUi::List l;
+        memset(&l, 0, sizeof l);
+        l.top = top;
+        const char* says = s_tab == 2 ? (s_peer ? "Nothing yet. Say hello! Only they can read it." : "Nobody yet. Tap somebody's line under MESHTASTIC and talk to them in private.")
+                         : s_tab ? "Quiet on MeshCore so far. Public and # channels land here." : "Quiet on Meshtastic so far. The LongFast channel lands here.";
+        MeshUi::empty(t, now, l, says, says);
+    }
+    if (typed) drawTyped(t, now);
+    if (talk && s_scroll) {                                 // looking back: how far
+        char b[20];
+        snprintf(b, sizeof b, "%d NEWER", s_scroll);
+        MeshUi::tag(t, t.width() - 6, top + 6, b, Theme::VAPOR_YELLOW);   // fork: the newer ones are above
+    }
+    t.fillRect(0, MeshUi::headH(), t.width(), TABS_H + 5, Theme::BG);
+    drawTabs(t, tabTop(), TABS_H);
+    if (s_tab == 2 && s_peer) {
+        char nm[24], pv[40];
+        Lora::nodeName(s_peerProto, s_peer, nm, sizeof nm);
+        const bool mc = s_peerProto == Lora::Proto::MESHCORE;
+        MeshUi::header(t, Privacy::name(nm, pv, sizeof pv), Lora::dmHasKey(s_peerProto, s_peer) ? (mc ? "MESHCORE" : "MESHTASTIC") : mc ? "NOT A CONTACT" : "NO KEY YET", Theme::BI_LOCK);
+    } else {
+        static const char* const L[5] = { "THE RADIO IS OFF", "HEARS MESHTASTIC", "HEARS MESHCORE", "HEARS BOTH", "LORAWAN: NO CHATS" };
+        const uint8_t v = Settings::loraListen();
+        MeshUi::header(t, "LORA CHATS", !Settings::loraTxDbm() && v ? "SENDING IS OFF" : L[v < 5 ? v : 3], Theme::BI_BUBBLE);
+    }
+    drawFoot(t);
+}
+
+// ---- the LORA page's share of it ----
+uint8_t uiLoraChatTab() { return s_tab; }
+void uiLoraChatSay(const char* s, uint32_t now) { snprintf(s_status, sizeof s_status, "%s", s); s_statusAt = now; }
+
+void uiLoraChatBrief(TFT_eSPI& t, uint32_t now, int tabsY, int tabsH) {
+    s_scroll = 0; s_anchorMs = 0;   // the newest, so the window starts at the top
+    refresh(now);
+    const int rowH = 18, y0 = tabsY + tabsH + 3, foot = MeshUi::bar(t, 0, 3).y;
+    const bool typed = s_composeN || saying(now);
+    const int n = (foot - (typed ? 27 : 0) - y0) / rowH;
+    s_rowsDrawn = 0; s_rowsFrom = 0;
+    for (int i = 0; i < n && i < s_rowN; i++) {
+        const Row& r = s_rows[i];
+        const int y = y0 + i * rowH;
+        const uint16_t net = s_tab == 2 ? netCol(r.proto) : tabCol(s_tab);
+        const bool fresh = !r.mine && !r.saved && strcmp(r.sender, "YOU") && now - r.ms < FRESH_MS;
+        t.fillRoundRect(4, y, t.width() - 8, rowH - 1, 4, fresh ? Theme::blend(Theme::BG, net, 80) : i ? Theme::BG : MeshUi::face(90));
+        char pv[40], ago[10];
+        if (r.unread) snprintf(ago, sizeof ago, "NEW"); else age(now, r.ms, ago, sizeof ago, r.saved);
+        MeshUi::textOn(t, 17);
+        const int ty = y + (rowH - 1 - t.fontHeight()) / 2, agoX = t.width() - 9 - t.textWidth(ago);
+        int x = 9;
+        // The name keeps to a third of the line, the words get the rest.
+        for (int k = 0; k < 2; k++) {
+            char b[64];
+            snprintf(b, sizeof b, "%s", k ? r.text : Privacy::name(r.sender, pv, sizeof pv));
+            const int room = k ? agoX - 6 - x : 100;
+            size_t len = strlen(b);
+            while (len && t.textWidth(b) > room) b[--len] = '\0';
+            t.setTextColor(k ? Theme::WHITE : net);
+            t.setCursor(x, ty); t.print(b);
+            x += t.textWidth(b) + 8;
+        }
+        t.setTextColor(r.unread ? Theme::VAPOR_YELLOW : Theme::blend(Theme::BG, Theme::WHITE, 170));
+        t.setCursor(agoX, ty); t.print(ago);
+        note((uint8_t)i, y, y + rowH - 1);
+    }
+    if (!s_rowN) {
+        MeshUi::textOn(t, 17);
+        const int y = MeshUi::words(t, t.width() / 2, y0 + 6, t.width() - 24, s_tab == 2 ? "Nobody yet. Tap a dot on the radar, or a name in the chats."
+                                    : s_tab ? "Quiet on MeshCore so far." : "Quiet on Meshtastic so far.", Theme::W95_LIGHT, 2);
+        // REGION on AUTO goes by the time zone, and a new board has none: it
+        // listens to Europe's band, wherever it is, and hears nobody.
+        if (s_tab < 2 && Settings::loraRegion() == 0 && !strcmp(Settings::timeZoneName(), "UTC") && Lora::region() == Lora::REGION_EU)
+            MeshUi::words(t, t.width() / 2, y + 3, t.width() - 24, "This is Europe's band. Not there? SETTINGS, RADIO, REGION.", Theme::AMBER, 2);
+    }
+    if (typed) drawTyped(t, now);
+    t.setTextFont(1);
+    drawTabs(t, tabsY, tabsH);
+    drawFoot(t);
+}
+#else
 void uiLoraChatTick(TFT_eSPI& t, uint32_t now) {
     refresh(now);
     s_seenTotal = ringTotal();   // looking at it is reading it
     if (s_tab == 2 && s_peer) markSeen(s_peer, now);
     const int w = t.width(), h = t.height();
     int bodyBottom = h - Theme::pinnedBackH(w) - 2;
-#if LORACHAT_COMPOSE
-    bodyBottom -= COMPOSE_H + 4;
-    drawCompose(t, w, bodyBottom + 2, now);
-#endif
     t.fillRect(0, 0, w, bodyBottom, Theme::BG);
-    s_rowsDrawn = 0; s_rowsFrom = (uint8_t)s_scroll; s_headY = -100;
+    s_rowsDrawn = 0; s_rowsFrom = (uint16_t)s_scroll; s_headY = -100;
 
     // The three tabs, the open one filled. A narrow screen drops the counts,
     // then the long names.
@@ -455,8 +680,10 @@ void uiLoraChatTick(TFT_eSPI& t, uint32_t now) {
 
     const uint16_t accent = tabCol(s_tab);
     const int lineH = Theme::bubbleTextH() + 1;
-    for (int i = s_scroll; i < s_rowN && y < bodyBottom - 12; i++) {
-        const Row& r = s_rows[i];
+    for (int i = s_scroll; i < s_viewN && y < bodyBottom - 12; i++) {
+        const Row* rp = rowAt(i);
+        if (!rp) break;
+        const Row& r = *rp;
         const int top = y;
         t.setTextSize(1);
         char ago[8];
@@ -503,6 +730,14 @@ void uiLoraChatTick(TFT_eSPI& t, uint32_t now) {
     }
     Theme::drawPinnedBack(t);
 }
+#endif
+
+// Out of a conversation to the list of them; false when there is none open.
+bool uiLoraChatBack() {
+    if (s_tab != 2 || !s_peer) return false;
+    s_peer = 0; s_scroll = 0; s_sig = 0xFFFFFFFFu;
+    return true;
+}
 
 bool uiLoraChatTap(int x, int y, uint32_t now) {
     (void)x; (void)now;
@@ -510,9 +745,9 @@ bool uiLoraChatTap(int x, int y, uint32_t now) {
     if (s_tab == 2 && s_peer && y >= s_headY - 4 && y < s_headY + 12) { s_peer = 0; s_scroll = 0; s_sig = 0xFFFFFFFFu; return true; }
     for (uint8_t k = 0; k < s_rowsDrawn; k++) {
         if (y < s_rowTop[k] || y > s_rowBot[k]) continue;
-        const uint8_t i = (uint8_t)(s_rowsFrom + k);
-        if (i >= s_rowN) return false;
-        const Row& r = s_rows[i];
+        const Row* rp = rowAt(s_rowsFrom + k);
+        if (!rp) return false;
+        const Row& r = *rp;
         // The DMs list: open that conversation. The MESHTASTIC tab: start (or
         // reopen) one with whoever said that line.
         if (s_tab == 2 && !s_peer) { uiLoraChatOpenDm(r.peer, r.proto); return true; }
@@ -523,25 +758,22 @@ bool uiLoraChatTap(int x, int y, uint32_t now) {
 }
 
 #if LORACHAT_COMPOSE
-void uiLoraChatStepChannel(uint32_t now) {
+bool uiLoraChatStepChannel(uint32_t now) {
     if (s_tab == 2) {
         snprintf(s_status, sizeof s_status, s_peer ? "PRIVATE: ONLY THEY CAN READ IT" : "TAP A NAME FIRST");
         s_statusAt = now;
-        return;
+        return true;
     }
     const Lora::Proto p = tabProto(s_tab);
     const uint8_t was = Lora::Chan::txPick(p);
-    if (Lora::Chan::txStep(p) == was) {
-        snprintf(s_status, sizeof s_status, "NO OTHER CHANNEL: LORA SETTINGS");
-        s_statusAt = now;
-    }
+    return Lora::Chan::txStep(p) != was;
 }
 
 void uiLoraChatKey(char c, uint32_t now) {
     if (c == '\b') { if (s_composeN) s_compose[--s_composeN] = '\0'; return; }
     if (c == '\n') {
-        if (!s_composeN) return;
-        if (!Settings::loraTxDbm()) { snprintf(s_status, sizeof s_status, "LORA TX IS OFF: SETTINGS"); s_statusAt = now; return; }
+        if (!Settings::loraTxDbm()) { snprintf(s_status, sizeof s_status, "SENDING IS OFF: LORA SETTINGS"); s_statusAt = now; return; }
+        if (!s_composeN) { snprintf(s_status, sizeof s_status, s_tab == 2 && !s_peer ? "TAP A NAME FIRST" : "JUST START TYPING"); s_statusAt = now; return; }
         if (s_tab == 2) {
             if (!s_peer) { snprintf(s_status, sizeof s_status, "TAP A NAME FIRST"); s_statusAt = now; return; }
             // Queued: the row shows at once with its dots; the sniffer sends it
@@ -571,24 +803,26 @@ void uiLoraChatKey(char c, uint32_t now) {
 }
 #else
 void uiLoraChatKey(char, uint32_t) {}
-void uiLoraChatStepChannel(uint32_t) {}
+bool uiLoraChatStepChannel(uint32_t) { return true; }
 #endif
 
 LoraChatHit uiLoraChatHit(TFT_eSPI& t, int x, int y) {
 #if LORACHAT_COMPOSE
-    // The chip, with a few pixels of slack round it.
-    if (x >= s_chipX - 4 && x < s_chipX + s_chipW + 4 && y >= s_chipY - 4 && y < s_chipY + s_chipH + 4)
-        return LoraChatHit::CHANNEL;
-#if SQW_LORA_TOUCH
-    if (x >= 4 && x < s_chipX - 4 && y >= s_chipY - 3 && y < s_chipY + s_chipH + 3 && (s_tab != 2 || s_peer))
-        return LoraChatHit::COMPOSE;
-#endif
-#endif
+    return uiLoraChatHit(t, x, y, tabTop(), TABS_H);
+}
+LoraChatHit uiLoraChatHit(TFT_eSPI& t, int x, int y, int tabsY, int tabsH) {
+    if (y >= MeshUi::bar(t, 0, 3).y - 3)
+        return x < MeshUi::bar(t, 1, 3).x - 3 ? LoraChatHit::BACK : x < MeshUi::bar(t, 2, 3).x - 3 ? LoraChatHit::CHANNEL : s_tab != 2 || s_peer ? LoraChatHit::COMPOSE : LoraChatHit::NONE;
+    if (y < tabsY - 3 || y > tabsY + tabsH + 3) return LoraChatHit::NONE;
+    const int tw3 = (t.width() - 4) / 3;
+    return x < 4 + tw3 ? LoraChatHit::TAB_MESHTASTIC : x < 4 + 2 * tw3 ? LoraChatHit::TAB_MESHCORE : LoraChatHit::TAB_DMS;
+#else
     const int tabY = Theme::LIST_TOP;
     if (y < tabY || y > tabY + TAB_H + 4) return LoraChatHit::NONE;
     const int tw = (t.width() - 8) / 3;
     const int k = (x - 4) / tw;
     return k <= 0 ? LoraChatHit::TAB_MESHTASTIC : k == 1 ? LoraChatHit::TAB_MESHCORE : LoraChatHit::TAB_DMS;
+#endif
 }
 
 #if SQW_LORA_TOUCH
