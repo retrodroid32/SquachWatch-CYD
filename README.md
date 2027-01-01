@@ -645,6 +645,11 @@ the Tab5's radio. It is new: the names it gives signals are guesses.
 
 **Settings > FORK EXTRAS:**
 
+<p align="center">
+  <img src="docs/daily-recap.png" width="320"
+       alt="DAILY RECAP for December 16: 13 devices today, NOTHING followed you, a bar for each hour of the day, and cards for a body camera, Flock, AirTag and a hacker tool, with Squachy in a Santa hat saying We had police company today">
+</p>
+
 | Row | What it does |
 |---|---|
 | IT'S FOLLOWING YOU | A card, and a sound, the moment a device has been with you at three of your stops over a quarter hour and at every stop in between. Once per device per power-on. On by default. |
@@ -658,6 +663,15 @@ the Tab5's radio. It is new: the names it gives signals are guesses.
 
 **LoRa, this fork's additions** (the T-Deck, and the Freenoves with the
 LoRa add-on):
+
+<p align="center">
+  <img src="docs/lora-scroll.gif" width="320"
+       alt="LORA CHATS on the Meshtastic tab, newest message at the top, scrolling back through older messages with a yellow 10 NEWER and then 45 NEWER tag in the corner, and back up to the newest">
+</p>
+<p align="center">
+  <img src="docs/lora-fork.png" width="660"
+       alt="Three LoRa screens: MeshCore chats with the newest message at the top; LORA SETTINGS REGION with AUTO, EUROPE, AMERICAS, AUSTRALIA, TAIWAN and JAPAN 921-923 MHz; and SENDING with POWER, HOPS, names and PATH HASH 1 BYTE, MESHCORE: THE USUAL">
+</p>
 
 - **LORA CHATS** show the newest message at the top and scroll back through
   every message the board keeps (up to 256). After an alert the chat comes
