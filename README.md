@@ -4,13 +4,14 @@
 
 **This is retrodroid32's fork** of
 [skizzophrenic/SquachWatch-CYD](https://github.com/skizzophrenic/SquachWatch-CYD).
-v1.24.0 is built on upstream **v1.55.2**, with this fork's own GPS, SD,
-mesh, display and flasher work on top, for the boards listed under
-[Boards](#boards). Flash it from **[this fork's web flasher](https://retrodroid32.github.io/SquachWatch-CYD/)**.
-The next release, v1.25.0, is in test builds now (the flasher's
-[`?lab=1`](https://retrodroid32.github.io/SquachWatch-CYD/?lab=1) page): it brings
-in upstream's v1.56 work, including [Spectrum](#spectrum),
-[Serious Mode](#serious-mode) and squad mail on [NEWSROOM](#newsroom).
+v1.26.0 "Opening Night" is built on upstream's master as of December 30,
+2026 (its v1.56 release and the work after it, including
+[Spectrum](#spectrum), [Serious Mode](#serious-mode), the new LoRa pages and
+the DAILY RECAP), with this fork's own GPS, SD, mesh, display and flasher
+work on top, for the boards listed under [Boards](#boards). Flash it from
+**[this fork's web flasher](https://retrodroid32.github.io/SquachWatch-CYD/)**.
+Test builds of what comes next are on the flasher's
+[`?lab=1`](https://retrodroid32.github.io/SquachWatch-CYD/?lab=1) page.
 
 SquachWatch-CYD sniffs WiFi and Bluetooth for known wireless signatures
 of Flock Safety cameras, Axon body cameras, recording glasses, card
@@ -239,7 +240,7 @@ the T-Deck.
   new layout over WiFi in about a minute and keeps its settings and logs.
   For a tenth of a second it rewrites its storage map, and the screen says
   so: don't unplug it then. If power is lost at that moment, it needs one
-  USB install from the flasher. Or install v1.25.0 over USB straight away.
+  USB install from the flasher. Or install v1.26.0 over USB straight away.
 - After the move, **SWITCH TO** (going back to the previous version) is
   gone; WiFi updates come through the updater.
 
@@ -648,12 +649,25 @@ the Tab5's radio. It is new: the names it gives signals are guesses.
 |---|---|
 | IT'S FOLLOWING YOU | A card, and a sound, the moment a device has been with you at three of your stops over a quarter hour and at every stop in between. Once per device per power-on. On by default. |
 | HOME QUIET | A device first met at home (a place where one of your saved WiFi networks is in earshot) stays quiet while you are home. Met anywhere else, or turning up somewhere else, it alerts as usual. Police gear and ALWAYS ALERT devices always alert. Off by default. |
-| DAILY RECAP | A card at the hour you pick (6, 8, 9 or 10 PM): the last 24 hours by kind, how many followed you, and the device that was with you longest. Tap a kind for its LOG list. Needs the clock set. **SHOW RECAP NOW** opens it any time. |
+| DAILY RECAP | Upstream's DAILY RECAP since v1.26.0 (the same setting as in Settings): a card at the hour you pick (6, 7, 8, 9 or 10 PM) with the last 24 hours by kind, the day hour by hour, and what followed you. Tap a kind for its LOG list. Needs the clock set. **SHOW RECAP NOW** opens it any time, and so does DIARY's TODAY. |
 | CLOSER BUZZ | A sound and a toast when a watched device's arrow turns to closer, at most every 2 minutes per device. |
 | BACKGROUND SHUFFLE | A different background every hour, or at every boot. |
 | SQUAD MAP | Pins from your squad: spots they shared, and where they saw a device you shared (red). **SHARE SPOT** sends yours, on boards with GPS. |
 | EXPORT MAP TO SD | Every sighting with a place, and the squad's pins, to `squachwatch-sightings.kml` at the top of the card, for Google Earth or Google My Maps. Places get positions on boards with GPS. A wipe (the duress PIN, FORGET EVERYTHING) deletes it with the log. |
 | PLAY SNAKE | Also behind every cabinet on the ARCADE background when there's no movie pack on the card. |
+
+**LoRa, this fork's additions** (the T-Deck, and the Freenoves with the
+LoRa add-on):
+
+- **LORA CHATS** show the newest message at the top and scroll back through
+  every message the board keeps (up to 256). After an alert the chat comes
+  back where you were.
+- **LORA SETTINGS > REGION > JAPAN**: the 920.5-923.5 MHz band with
+  Meshtastic's JP LongFast, picked on AUTO by the Japan time zone, sending
+  held to 13 dBm.
+- **LORA SETTINGS > PATH HASH** (under SENDING): 1, 2 or 3 bytes for the
+  MeshCore path hash on floods this board starts. 1 is what most repeaters
+  expect; the bigger ones need newer repeater firmware.
 
 Squad shares ride on squad messages (`WATCH!`, `SEEN!`, `AT!`), so they need
 no new radio format; a board without this fork's code shows them as plain
